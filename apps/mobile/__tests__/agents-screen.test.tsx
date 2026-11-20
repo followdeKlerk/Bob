@@ -1,5 +1,6 @@
 import {menuThemes} from '../menu-theme';
 import {PageSearch} from '../components/page-search';
+jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(async()=>null),setItem:jest.fn(async()=>{}),removeItem:jest.fn(async()=>{})}));
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';

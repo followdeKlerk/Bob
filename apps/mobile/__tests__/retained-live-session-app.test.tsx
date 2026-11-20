@@ -10,6 +10,7 @@ import {SettingsHome} from '../components/settings-home';
 import {DraftInput} from '../components/draft-input';
 import {ChatNavigation} from '../components/chat-navigation';
 import {AgentsScreen} from '../components/agents-screen';
+import {codexCacheKey} from '../components/codex-limits';
 import {NotesScreen} from '../components/notes-screen';
 import {ToolsScreen} from '../components/tools-screen';
 import App from '../App';
@@ -26,7 +27,7 @@ jest.mock('react-native-get-random-values',()=>({}));
 jest.mock('react-native/Libraries/AppState/AppState',()=>({__esModule:true,default:{currentState:'active',addEventListener:jest.fn(()=>({remove:jest.fn()}))}}));
 jest.mock('../global.css',()=>({}));
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
-jest.mock('react-native-svg',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
+jest.mock('react-native-svg',()=>new Proxy({default:require('react-native').View},{get:(exports,name)=>name==='__esModule'?true:exports[name as keyof typeof exports]??(()=>null)}));
 jest.mock('react-native-sse',()=>jest.fn());
 jest.mock('uuid',()=>({v4:jest.fn()}));
 jest.mock('../components/ui/button',()=>({Button:require('react-native').Pressable}));
@@ -1377,7 +1378,7 @@ test('skill save and archive use exact reviewed values; failed readback preserve
  }finally{await app.close();}
 });
 
-test('Codex limits are fetched on demand only from the selected Sessions workstation',async()=>{
+test('Codex rings refresh in Sessions only for the selected workstation, and open the details',async()=>{
  let lateReply:((response:Response)=>void)|undefined,ready=false;
  const app=await mount({cold:true,beforeRender:fetchMock=>{
   const previous=fetchMock.getMockImplementation()!;
@@ -1389,15 +1390,15 @@ test('Codex limits are fetched on demand only from the selected Sessions worksta
  }});
  try{
   const quotaRequests=()=>app.fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/codex-limits'));
-  expect(quotaRequests()).toHaveLength(0);
+  expect(quotaRequests()).toHaveLength(1);
   await act(async()=>button(activeHost(app.tree),'Codex usage limits').props.onPress());
   expect(quotaRequests().map(([url])=>url)).toEqual([a.endpoint+'/v1/codex-limits']);
   expect(app.tree.root.findByType(Modal).props.visible).toBe(true);
   await act(async()=>button(app.tree.root,'Close Codex limits').props.onPress());
-  expect(quotaRequests()[0]?.[1]?.signal?.aborted).toBe(true);
+  expect(quotaRequests()[0]?.[1]?.signal?.aborted).toBe(false);
   await switchBackend(app.tree,b);
   if(!activeHost(app.tree).findByType(AgentsScreen).props.visible)await act(async()=>button(activeHost(app.tree),'Back to Sessions').props.onPress());
-  expect(quotaRequests()).toHaveLength(1);
+  expect(quotaRequests()[0]?.[1]?.signal?.aborted).toBe(true);
   await act(async()=>button(activeHost(app.tree),'Codex usage limits').props.onPress());
   expect(quotaRequests().map(([url])=>url)).toEqual([a.endpoint+'/v1/codex-limits',b.endpoint+'/v1/codex-limits']);
   await act(async()=>lateReply?.({ok:true,json:async()=>({status:'ok',windows:[{minutes:300,remaining:95}]})} as Response));
@@ -1409,9 +1410,35 @@ test('Codex limits are fetched on demand only from the selected Sessions worksta
   ready=true;
   await act(async()=>button(app.tree.root,'Retry Codex limits').props.onPress());
   const limits=modalText();
-  for(const label of ['5-hour','Weekly','95% left','0% left','Resets'])expect(limits).toContain(label);
+  for(const label of ['5-hour','Weekly','95% left','0% left','Resets','Last checked'])expect(limits).toContain(label);
+  expect(button(activeHost(app.tree),'Codex usage limits').props.accessibilityValue.text).toBe('5-hour 95% left, Weekly 0% left');
   await act(async()=>button(app.tree.root,'Close Codex limits').props.onPress());
   await navigateTo(app.tree,'Chat');
   expect(activeHost(app.tree).findAll(node=>node.props.accessibilityLabel==='Codex usage limits')).toHaveLength(0);
+ }finally{await app.close();}
+});
+
+test('persisted Codex limits show both rings and details during refresh; an explicit sign-out clears them',async()=>{
+ const key=codexCacheKey(a.backendId+'\0'+a.endpoint);
+ const windows=[{minutes:300,remaining:91},{minutes:10080,remaining:73}];
+ await AsyncStorage.setItem(key,JSON.stringify({checkedAt:Date.now()-120_000,windows}));
+ let finish:((response:Response)=>void)|undefined;
+ const app=await mount({cold:true,beforeRender:fetchMock=>{
+  const previous=fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url:string,options:any)=>url.endsWith('/codex-limits')?new Promise<Response>(resolve=>{finish=resolve;}):previous(url,options));
+ }});
+ try{
+  const root=activeHost(app.tree),trigger=button(root,'Codex usage limits');
+  expect(trigger.props.accessibilityValue.text).toBe('5-hour 91% left, Weekly 73% left');
+  expect(root.findAllByProps({testID:'codex-ring-300'})).not.toHaveLength(0);
+  expect(root.findAllByProps({testID:'codex-ring-10080'})).not.toHaveLength(0);
+  expect(finish).toBeDefined();
+  await act(async()=>trigger.props.onPress());
+  const details=app.tree.root.findByType(Modal);
+  expect(details.findAllByProps({accessibilityLabel:'Loading Codex limits'})).toHaveLength(0);
+  expect(details.findAllByType(NativeText).map(node=>[node.props.children].flat().join(''))).toEqual(expect.arrayContaining(['91% left','73% left']));
+  await act(async()=>finish?.({ok:true,json:async()=>({status:'signed-out'})} as Response));
+  expect(trigger.props.accessibilityValue.text).toBe('No quota reading yet');
+  expect(await AsyncStorage.getItem(key)).toBeNull();
  }finally{await app.close();}
 });
