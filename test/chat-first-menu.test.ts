@@ -50,9 +50,10 @@ test('Bob menu replaces bottom tabs throughout the app; chat-managed configurati
  assert.match(app,/<ToolsScreen\b/);
  assert.doesNotMatch(app,/<BottomTabs\b/);
  assert.match(app,/<ChatNavigation\b/);
- assert.ok(hasSectionFooterMenu(app),'SectionBody must wire the section menu into its overlay footer');
+ assert.ok(!hasSectionFooterMenu(app),'Settings sections must not expose the app drawer');
  assert.doesNotMatch(app,/<SectionHeading[^>]*menu=/);
- for(const section of ['AgentsScreen','NotesScreen','SchedulesScreen','TerminalScreen','SideDrawer'])assert.ok(hasJsxProp(app,section,'menu'),`${section} must receive its own menu prop`);
+ assert.ok(hasJsxProp(app,'AgentsScreen','menu'));
+ for(const section of ['NotesScreen','SchedulesScreen','TerminalScreen','SideDrawer'])assert.ok(!hasJsxProp(app,section,'menu'),`${section} must not expose the app drawer`);
 });
 
 test('menu wiring inspection tolerates multiline JSX without matching another element or source text',()=>{
@@ -77,4 +78,16 @@ test('model and thinking lives in the composer plus menu, not conversation setti
  assert.doesNotMatch(app,/<SettingsRow[^>]*title="Model & thinking"/);
  assert.match(plus,/label:'Model & thinking'/);
  assert.match(app,/<ConversationSettings/);
+});
+
+test('Sessions owns the app menu; chat exposes only the Sessions back action',()=>{
+ const app=readFileSync('apps/mobile/App.tsx','utf8');
+ const shell=readFileSync('apps/mobile/use-session-shell.ts','utf8');
+ const composer=app.slice(app.indexOf('<KeyboardComposer '),app.indexOf('</KeyboardComposer>'));
+ assert.match(composer,/label="Back to Sessions"/);
+ assert.doesNotMatch(composer,/<ChatNavigation\b/);
+ assert.match(app,/menu=\{screen==='Agents'\?sectionMenu:undefined\}/);
+ assert.match(app,/active&&screen==='Agents'&&!agentTarget\?<ChatNavigation/);
+ assert.equal((app.match(/<ChatNavigation\b/g)??[]).length,1);
+ assert.match(shell,/selectSession\(\{backendId:value.backendId,chat:lastChats\[value.backendId\]\},'Agents',false\)/);
 });

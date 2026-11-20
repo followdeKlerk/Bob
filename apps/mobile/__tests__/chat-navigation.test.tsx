@@ -30,8 +30,7 @@ test('native modal supports Back, backdrop, close and accessibility escape; all 
  const modal=tree.root.findByType(Modal),sheet=tree.root.findByProps({testID:'chat-navigation-sheet'});
  expect(modal.props.visible).toBe(true);expect(modal.props.transparent).toBe(true);
  expect(sheet.props.accessibilityViewIsModal).toBe(true);
- expect(StyleSheet.flatten(sheet.props.style).maxHeight).toBe('85%');
- expect(StyleSheet.flatten(sheet.props.style).height).toBeUndefined();
+ expect(StyleSheet.flatten(sheet.props.style)).toMatchObject({width:'85%',maxWidth:380,height:'100%'});
  const scroll=sheet.findByType(ScrollView);
  expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
  expect(StyleSheet.flatten(scroll.props.style)).toMatchObject({flexGrow:0,flexShrink:1,minHeight:0});

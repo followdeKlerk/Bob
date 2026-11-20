@@ -25,7 +25,7 @@ import './global.css';
 import Animated from 'react-native-reanimated';
 import {Button as KitButton} from './components/ui/button';
 import {Text as KitText} from './components/ui/text';
-import {Plus, ArrowUp, ArrowDown, Square, ChevronRight, ChevronDown, Paperclip, X, RefreshCw} from 'lucide-react-native';
+import {Plus, ArrowUp, ArrowDown, ArrowLeft, Square, ChevronRight, ChevronDown, Paperclip, X, RefreshCw} from 'lucide-react-native';
 import {menuRadii,themed,useTheme,useThemedValue} from './theme';
 import {surfaceAnchors} from './surface-placement';
 import {replyOutputPlacement,replyOutputRows,type ReplyEntry} from './chat-replies';
@@ -54,7 +54,6 @@ import {Bell,Clock3,Volume2,MapPin,SlidersHorizontal,Download,Stethoscope,Users,
 import {AgentsScreen} from './components/agents-screen';
 import {type BottomDestination} from './components/bottom-tabs';
 import {ChatNavigation} from './components/chat-navigation';
-import {menuDestination} from './menu-navigation';
 import {MenuReadCache} from './menu-read-cache';
 import {VoiceInputButton} from './components/voice-input-button';
 import {VoiceChatButton,VoiceChatPanel,SpeechRecoveryControl} from './components/voice-chat-controls';
@@ -247,7 +246,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     [pairing, setPairing] = useState(''),
     [welcomeHelp, setWelcomeHelp] = useState(false),
     [welcomeManual, setWelcomeManual] = useState(false),
-    [screen, setScreen] = useState('Chat'),
+    [screen, setScreen] = useState<string>(()=>destination==='Sessions'?'Agents':destination==='Updates'?'Chat':destination),
     [chatInstructions, setChatInstructions] = useState(''),
     [usesDefaultInstructions,setUsesDefaultInstructions]=useState(true),
     [workingDirectory, setWorkingDirectory] = useState(''),
@@ -409,8 +408,9 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     if(screen==='Agents'&&agentTarget){setChild(undefined);setAgentTarget(undefined);return true;}
     if(drawer){setDrawer(false);return true;}
     if(Keyboard.isVisible())return false;
-    if(screen!=='Chat'){backSection();return true;}
-    return false;
+    if(screen==='Chat'){goSessions();return true;}
+    if(screen==='Agents')return false;
+    backSection();return true;
   },active&&screen!=='Notes');
   async function sessionAction(id:string,action:SessionAction,title?:string){
     const b=backend;if(!b)throw Error('Select a workspace');
@@ -846,6 +846,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     setModelChoice({model:observed.model,thinkingLevel:observed.thinkingLevel});setModelPickerTarget(undefined);
   }
   function showChat(){setNavigationOpen(false);sectionTrail.current=[];sectionRequest.current++;setSectionLoading(false);setScreen('Chat');}
+  function goSessions(){setChild(undefined);setAgentTarget(undefined);setAgentHistory(false);navigate('Agents');}
   function navigate(tab:BottomDestination){
     if(tab==='Sessions')tab='Agents';
     setNavigationOpen(false);
@@ -861,7 +862,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   function backSection(){
     Keyboard.dismiss();
     if(screen==='Skills'&&skillEditing){skillEditorEpoch.current++;setSkillEditing(false);return;}
-    const parent=sectionTrail.current.pop()??'Chat';
+    const parent=sectionTrail.current.pop()??'Agents';
     if(parent==='Chat'){showChat();return;}
     run(()=>openSection(parent,false));
   }
@@ -1095,7 +1096,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     );
   }
   // Root sections keep navigation in the same heading slot as Chat.
-  const sectionMenu=active&&screen!=='Chat'?<ChatNavigation framedTrigger selected={menuDestination(screen,sectionTrail.current)} open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
+  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation framedTrigger selected="Agents" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
   const plusOpen=!!(active&&actions&&!actionsMore&&ordinaryChat&&screen==='Chat');
   const plusOverlay=<MenuTheme><View testID="chat-actions-overlay" accessibilityViewIsModal pointerEvents={plusOpen?'auto':'none'} style={[StyleSheet.absoluteFill,{zIndex:40}]}>
           <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Dismiss chat actions" onPress={()=>setActions(false)}/>
@@ -1194,7 +1195,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
           <KeyboardComposer layout={nativeKeyboardLayout?undefined:composerTransition} testID="chat-composer" pointerEvents={screen==='Chat'&&!composerRecoveryVisible?'box-none':'none'} accessibilityElementsHidden={screen!=='Chat'||composerRecoveryVisible} importantForAccessibility={screen==='Chat'&&!composerRecoveryVisible?'auto':'no-hide-descendants'} onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composer,keyboardInset<=0&&styles.composerCompact,{opacity:screen==='Chat'?1:0,position:'absolute',left:0,right:0,bottom:Math.max(0,keyboardInset-insets.bottom),zIndex:20}]}>
             <View testID="composer-heading" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0&&!voiceGeometry.constrained)setComposerHeadingHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composerHeading,voiceGeometry.constrained&&{height:48}]}>
               <View style={{flex:1,minWidth:0}}>{voiceGeometry.constrained&&composerNotices.length>0?<ComposerStatusIndicator notices={composerNotices} onOpen={openComposerRecovery}/>:<>{voiceGeometry.constrained&&(attachments.length>0||playbackState.phase==='stop-unconfirmed')&&<Text numberOfLines={1} accessibilityLabel={attachments.length?`${attachments.length} draft attachments retained; previews collapsed during voice`:'Audio recovery'} style={{fontSize:13,lineHeight:18,color:colors.muted}}>{attachments.length?`${attachments.length} attached`:'Audio recovery'}</Text>}{ordinaryChat&&!voiceGeometry.constrained&&<PebblePresence active={active&&screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor&&!(btwOpen&&btwIntent?.scope===scope)} scope={scope} activity={pebbleActivity}/>}{draftError&&<View style={{gap:4}}><Text accessibilityLiveRegion="polite" style={styles.caption}>{draftError==='load'?DRAFT_LOAD_WARNING:DRAFT_SAVE_WARNING}</Text><Button label={draftError==='load'?'Retry loading draft':'Retry saving draft'} onPress={retryComposerDraft}/></View>}{readOnly&&<Text testID="read-only-conversation" style={styles.caption}>{readOnlyMessage}</Text>}{!!chat&&!conversationProfile.known&&!!conversationProfile.error&&<Text style={styles.caption}>{conversationProfile.error}</Text>}</>}</View>
-              <ChatNavigation showTrigger={active&&screen==='Chat'} open={active&&navigationOpen&&screen==='Chat'} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>
+              <IconButton icon={ArrowLeft} label="Back to Sessions" onPress={goSessions}/>
             </View>
             <View ref={plusMenuAnchor} collapsable={false} testID="composer-row" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerRowHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={styles.composerRow}>
             <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&styles.composerCapsuleCompact]}>
@@ -1227,17 +1228,17 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
         onSelect={entry=>{setDraft(pickerRequest(entry));setSlashDismissed(true);}}
       />}
       {<AgentsScreen scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} status={childStatus} loading={agentOverview.loading} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
-      <TerminalScreen menuOpen={navigationOpen} menu={screen==='Terminal'?sectionMenu:undefined} key={'terminal:'+scope} visible={active&&screen==='Terminal'} bottomInset={Math.max(0,keyboardInset-insets.bottom)} target={backend&&chat?{backendId:backend.backendId,conversationId:chat,title:listedChat?.meta?.title??'Current conversation'}:undefined} workstation={backend?workstationLabel(backend,backends):undefined} allowed={ordinaryChat&&!listedChat?.meta?.trashed&&!listedChat?.owner} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)}/>
+      <TerminalScreen key={'terminal:'+scope} visible={active&&screen==='Terminal'} bottomInset={Math.max(0,keyboardInset-insets.bottom)} target={backend&&chat?{backendId:backend.backendId,conversationId:chat,title:listedChat?.meta?.title??'Current conversation'}:undefined} workstation={backend?workstationLabel(backend,backends):undefined} allowed={ordinaryChat&&!listedChat?.meta?.trashed&&!listedChat?.owner} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)}/>
       {composerRecoveryVisible&&<ComposerStatusRecovery notices={composerNotices} top={insets.top} bottom={Math.max(0,keyboardInset-insets.bottom)} onClose={()=>{if(composerRecoveryOwner.current===composerRecovery)closeComposerRecovery();}} retry={draftError?{label:draftError==='load'?'Retry loading draft':'Retry saving draft',onPress:()=>{
         if(!recoveryVisible.current||composerRecoveryOwner.current!==composerRecovery||composerRecovery?.visit!==draftVisit.current||!isVisible())return;
         retryComposerDraft();
       }}:undefined}/>}
-      {backend&&<SchedulesScreen menu={screen==='Schedules'?sectionMenu:undefined} key={'schedules:'+backend.backendId} visible={active&&screen==='Schedules'} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)} onCompose={text=>{setDraft(previous=>previous.trim()?`${previous}\n\n${text}`:text);showChat();}} onOpenChat={id=>{setChat(id);showChat();}}/>}
+      {backend&&<SchedulesScreen key={'schedules:'+backend.backendId} visible={active&&screen==='Schedules'} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)} onCompose={text=>{setDraft(previous=>previous.trim()?`${previous}\n\n${text}`:text);showChat();}} onOpenChat={id=>{setChat(id);showChat();}}/>}
       {screen!=='Terminal'&&screen!=='Schedules'&&screen!=='Chat'&&screen!=='Notes'&&screen!=='Workstations'&&screen!=='Agents'&&(
         <MenuTheme><MotionSurface transitionKey={screen} testID="section-overlay" style={[StyleSheet.absoluteFill,{backgroundColor:menuColors.background,zIndex:25,bottom:Math.max(0,keyboardInset-insets.bottom)}]}>
           <SectionViewport>
           <SectionHeading title={screen==='Storage & cache'?'Caching':screen==='Prompts'?'Instructions & templates':screen}/>
-          <SectionBody fadeTop={!['Voice','Conversation settings','Phone & location','Connection','App & updates'].includes(screen)} footer={<SectionActions overlay menu={sectionMenu} onBack={backSection}>{(screen==='Skills'||screen==='Prompts')&&<RoundAction label="Refresh library" icon={RefreshCw} disabled={sectionLoading} onPress={()=>run(()=>openSection(screen,false,true))}/>}</SectionActions>}>{clearance=>
+          <SectionBody fadeTop={!['Voice','Conversation settings','Phone & location','Connection','App & updates'].includes(screen)} footer={<SectionActions overlay onBack={backSection}>{(screen==='Skills'||screen==='Prompts')&&<RoundAction label="Refresh library" icon={RefreshCw} disabled={sectionLoading} onPress={()=>run(()=>openSection(screen,false,true))}/>}</SectionActions>}>{clearance=>
           <ScrollView ref={sectionScroll} testID="section-body" style={{flex:1}} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={[menuStyles.messages,{paddingTop:16,paddingHorizontal:16,paddingBottom:clearance+24,gap:16}]}>
 
           {sectionLoading?<View testID="section-loading-overlay" style={{minHeight:160,alignItems:'center',justifyContent:'center',gap:12}}><ActivityIndicator color={menuColors.accent}/><Text typography="ui" style={menuStyles.caption}>Loading {screen.toLowerCase()}…</Text></View>:<>
@@ -1411,7 +1412,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
       }}/>}
             <ModelPicker loading={modelLoading} visible={active&&ordinaryChat&&!!modelPickerTarget} models={models} current={modelChoice} onClose={()=>{modelRequest.current++;setModelPickerTarget(undefined);}} onApply={applyModelChoice}/>
       {active&&aliasTarget&&<WorkstationAliasEditor key={'alias:'+aliasTarget.backendId} workstation={aliasTarget} onClose={()=>setAliasTarget(undefined)} onSave={value=>saveWorkstationAlias(aliasTarget.backendId,value)}/>}
-      {screen==='Workstations'&&<SideDrawer menu={sectionMenu} key={screen+':'+(backend?.backendId??'')} embedded mode="workstations" workspaceLabel={backend?workstationLabel(backend,backends):undefined} visible onClose={()=>showChat()} disabled={!backend}
+      {screen==='Workstations'&&<SideDrawer onBack={backSection} key={screen+':'+(backend?.backendId??'')} embedded mode="workstations" workspaceLabel={backend?workstationLabel(backend,backends):undefined} visible onClose={()=>navigate('Agents')} disabled={!backend}
         onNew={()=>run(newChat)}
         onSettings={()=>run(()=>openSection('Settings'))}
         onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}}
@@ -1438,15 +1439,12 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
 }
 function WorkstationNotes({backend,shell,active}:{backend:Backend;shell:SessionShell;active:boolean}){
   const styles=useThemedValue(stylesTheme),menuTheme=useMenuTheme();
-  const [menuOpen,setMenuOpen]=useState(false);
   const visible=useRef(active);visible.current=active;
   const target=shell.current;
-  useEffect(()=>{if(!active)setMenuOpen(false);},[active]);
-  const navigate=(destination:BottomDestination)=>{if(visible.current&&target){Keyboard.dismiss();setMenuOpen(false);shell.selectSession(target,destination);}};
-  useBackNavigation(()=>{if(menuOpen){setMenuOpen(false);return true;}if(Keyboard.isVisible())return false;navigate('Chat');return true;},active);
+  const back=()=>{if(visible.current&&target){Keyboard.dismiss();shell.selectSession(target,'Agents');}};
+  useBackNavigation(()=>{if(Keyboard.isVisible())return false;back();return true;},active);
   return <AppMotionProvider active={active}><SafeAreaView edges={Platform.OS==='android'?['left','right','bottom']:undefined} testID={`workspace-notes:${backend.backendId}`} pointerEvents={active?'auto':'none'} accessibilityElementsHidden={!active} importantForAccessibility={active?'auto':'no-hide-descendants'} style={[StyleSheet.absoluteFill,{opacity:active?1:0,zIndex:active?2:0}]}>
-    <MenuTheme><View style={[styles.content,{backgroundColor:menuTheme.colors.background}]}><NotesScreen backendId={backend.backendId} request={(path,method,body)=>requestBackend(path,method,body,backend)} visible={active} topInset={0}
-      menu={<ChatNavigation framedTrigger selected="Notes" open={active&&menuOpen} onOpen={()=>{Keyboard.dismiss();setMenuOpen(true);}} onClose={()=>setMenuOpen(false)} onSelect={navigate} activeAgentCount={shell.context?.activeAgentCount??0} readOnly={!!target?.chat&&!shell.context?.ordinaryChat}/>}/></View></MenuTheme>
+    <MenuTheme><View style={[styles.content,{backgroundColor:menuTheme.colors.background}]}><NotesScreen backendId={backend.backendId} request={(path,method,body)=>requestBackend(path,method,body,backend)} visible={active} topInset={0} onBack={back}/></View></MenuTheme>
   </SafeAreaView></AppMotionProvider>;
 }
 function RetainedSessionApp({shell}:{shell:SessionShell}){

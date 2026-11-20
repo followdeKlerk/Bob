@@ -28,8 +28,9 @@ const backends=[
 function activeRoot(tree:Renderer.ReactTestRenderer){return tree.root.findAll(node=>node.type===View&&typeof node.props.testID==='string'&&node.props.testID.startsWith('session-host:')&&node.props.pointerEvents==='auto')[0];}
 function button(root:Renderer.ReactTestInstance,label:string){const found=root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function');expect(found.length).toBeGreaterThan(0);return found[0];}
 async function navigate(tree:Renderer.ReactTestRenderer,destination:string){
- const menu=activeRoot(tree).findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false)!;
- await act(async()=>menu.props.onSelect(destination));
+ let menu=activeRoot(tree).findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);
+ while(!menu){await act(async()=>button(activeRoot(tree),'Back to previous menu').props.onPress());menu=activeRoot(tree).findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);}
+ await act(async()=>menu!.props.onSelect(destination));
 }
 const nativeNames=['BobPlatform','BobNotifications','BobFiles','BobOutbox'];
 let previousNative:Map<string,unknown>;

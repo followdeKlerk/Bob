@@ -73,8 +73,16 @@ beforeEach(async()=>{
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
 });
 afterEach(async()=>{if(tree)await act(async()=>tree!.unmount());tree=undefined;NativeModules.BobSpeech.stop.mockResolvedValue(undefined);await stopSpeech();jest.useRealTimers();jest.restoreAllMocks();});
-async function mount(){await act(async()=>{tree=Renderer.create(<App/>);await flush();});return tree!;}
+async function mount(){await act(async()=>{tree=Renderer.create(<App/>);await flush();});await act(async()=>{root(tree!).findByType(AgentsScreen).props.onOpenSession(7);await flush();});return tree!;}
 async function tap(label:string){await act(async()=>{button(tree!,label).props.onPress();await flush();});}
+async function returnToChat(){
+ for(let i=0;i<6;i++){
+  const navigation=root(tree!).findAllByType(ChatNavigation)[0];
+  if(navigation){await act(async()=>{navigation.props.onSelect('Chat');await flush();});return;}
+  await tap('Back to previous menu');
+ }
+ throw Error('Could not return to Sessions');
+}
 async function event(state:string,text?:string,id?:string){await act(async()=>{DeviceEventEmitter.emit('BobVoiceInputState',{id:id??NativeModules.BobVoiceInput.startConfigured.mock.calls.at(-1)[0],state,text});await flush();});}
 async function tick(ms=2000){await act(async()=>{jest.advanceTimersByTime(ms);await flush();});}
 async function complete(index:number,answerId:number,text:string){
@@ -245,7 +253,7 @@ test.each(['cancel','manual-send','navigation','background','scope'])('actual Ap
  const mounted=await mount();await tap('Start Voice Chat');const id=NativeModules.BobVoiceInput.startConfigured.mock.calls[0][0];
  if(cause==='cancel')await tap('Stop voice');
  else if(cause==='manual-send'){await act(async()=>draft(mounted).props.onChangeText('Manual message'));await tap('Send message');}
- else if(cause==='navigation')await tap('Menu');
+ else if(cause==='navigation')await tap('Back to Sessions');
  else if(cause==='scope'){await act(async()=>{NativeModules.BobPlatform.takeNotificationTarget.mockResolvedValueOnce({backendId:backend.backendId,conversationId:8});DeviceEventEmitter.emit('BobNotificationOpen');await flush();});}
  else await act(async()=>{(AppState as any).currentState='background';for(const callback of lifecycle.get('change')??[])callback('background');});
  await event('final','LATE WORDS',id);expect(posts).toHaveLength(cause==='manual-send'?1:0);expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
@@ -277,7 +285,7 @@ test.each(['light','dark'] as const)('actual App constrained 640px %s composer h
   expect(root(mounted).findByType(VoiceChatPanel).props.state.phase).toBe(phase);
   expect(StyleSheet.flatten(heading().props.style).height).toBe(48);
   expect(heading().findAllByType(NativeText)).toHaveLength(0);
-  expect(heading().findByType(ChatNavigation).props.showTrigger).toBe(true);
+  expect(heading().findAllByProps({accessibilityLabel:'Back to Sessions'}).length).toBeGreaterThan(0);expect(heading().findAllByType(ChatNavigation)).toHaveLength(0);
   expect(root(mounted).findByProps({testID:'voice-chat-panel'}).findAllByType(NativeText)).toHaveLength(0);
  };
  normal('preparing');await event('listening');normal('listening');await event('finishing');normal('finishing');
@@ -492,10 +500,10 @@ test('overlay retry/open callbacks are scoped to the draft visit, including A-B-
  (AsyncStorage.setItem as jest.Mock).mockImplementation((key:string,value:string)=>key.startsWith('draft:')&&fail?Promise.reject(Error('Full')):write(key,value));
  await act(async()=>{DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280});input.props.onChangeText('old failed draft');await flush();});
  const open=button(tree!,'Not saved. Open composer recovery').props.onPress;await tap('Not saved. Open composer recovery');const retry=button(tree!,'Retry saving draft').props.onPress;
- await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Sessions');await flush();open();await flush();});
+ await act(async()=>{button(tree!,'Back to Sessions').props.onPress();await flush();open();await flush();});
  expect(root(tree!).findAllByType(ComposerStatusRecovery)).toHaveLength(0);
  await act(async()=>{root(tree!).findByType(AgentsScreen).props.onOpenSession(8);await flush();});
- await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Sessions');await flush();root(tree!).findByType(AgentsScreen).props.onOpenSession(7);await flush();});
+ await act(async()=>{button(tree!,'Back to Sessions').props.onPress();await flush();root(tree!).findByType(AgentsScreen).props.onOpenSession(7);await flush();});
  fail=false;await act(async()=>{draft(tree!).props.onChangeText('newest returned draft');await flush();});await act(flush);
  const key=`draft:${backend.backendId}:7`,writes=()=>(AsyncStorage.setItem as jest.Mock).mock.calls.filter(([k])=>k===key).length,count=writes();
  await act(async()=>{retry();open();await flush();});expect(writes()).toBe(count);expect(await AsyncStorage.getItem(key)).toBe('newest returned draft');expect(posts).toHaveLength(0);
@@ -524,7 +532,7 @@ test('forget approval is reachable, keeps draft/list, and stale options manageme
 test.each(['light','dark'] as const)('Settings → Voice in %s explains recognition and icon controls without starting audio',async scheme=>{
  await AsyncStorage.setItem('appearance',scheme);const mounted=await mount(),input=draft(mounted),history=list(mounted);
  await act(async()=>input.props.onChangeText('Keep settings draft'));
- await act(async()=>{root(mounted).findByType(ChatNavigation).props.onSelect('Settings');await flush();});
+ await tap('Back to Sessions');await act(async()=>{root(mounted).findByType(ChatNavigation).props.onSelect('Settings');await flush();});
  await act(async()=>{root(mounted).findByType(SettingsHome).props.onOpen('Voice');await flush();});
  expect(button(mounted,'Android text-to-speech settings')).toBeDefined();
  const help=button(mounted,'Recognition & Voice Chat');expect(StyleSheet.flatten(help.props.style).minHeight).toBeGreaterThanOrEqual(48);
@@ -532,7 +540,7 @@ test.each(['light','dark'] as const)('Settings → Voice in %s explains recognit
  const text=root(mounted).findAllByType(NativeText).map(node=>node.props.children).flat().filter(value=>typeof value==='string').join(' ');
  expect(text).toContain('Bob requests a 3-second pause');expect(text).toContain('installed provider names and network approval');expect(text).toContain('Stop (square)');
  expect(NativeModules.BobVoiceInput.startConfigured).not.toHaveBeenCalled();expect(PermissionsAndroid.request).not.toHaveBeenCalled();expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();expect(posts).toHaveLength(0);
- await act(async()=>{root(mounted).findAllByType(ChatNavigation)[0].props.onSelect('Chat');await flush();});
+ await returnToChat();
  expect(draft(mounted)).toBe(input);expect(input.props.value).toBe('Keep settings draft');expect(list(mounted)).toBe(history);
 });
 
@@ -552,8 +560,8 @@ test.each([false,true])('capability checking is silent while admission stays dis
   expect(root(tree!).findAllByProps({accessibilityLabel:'Checking chat. Open composer recovery'})).toHaveLength(0);
  };
  silent();expect(button(tree!,'Send message').props.disabled).toBe(true);expect(input.props.editable).toBe(false);
- await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Settings');await flush();});await act(async()=>{root(tree!).findByType(SettingsHome).props.onOpen('Conversation settings');await flush();});silent();
- await act(async()=>{root(tree!).findAllByType(ChatNavigation)[0].props.onSelect('Chat');await flush();resolve({});await flush();});
+ await tap('Back to Sessions');await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Settings');await flush();});await act(async()=>{root(tree!).findByType(SettingsHome).props.onOpen('Conversation settings');await flush();});silent();
+ await returnToChat();await act(async()=>{resolve({});await flush();});
  expect(draft(tree!)).toBe(input);expect(list(tree!)).toBe(history);expect(input.props.editable).toBe(true);
  await act(async()=>{input.props.onChangeText('Retained draft');await flush();});
  expect(input.props.value).toBe('Retained draft');expect(button(tree!,'Send message').props.disabled).toBe(false);expect(posts).toHaveLength(0);

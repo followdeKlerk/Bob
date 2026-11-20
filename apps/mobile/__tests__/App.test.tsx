@@ -59,11 +59,25 @@ function activeRoot(tree:Renderer.ReactTestRenderer){
 }
 function activeMenuRoot(tree:Renderer.ReactTestRenderer){return tree.root.findAll(node=>typeof node.props.testID==='string'&&node.props.testID.startsWith('workspace-notes:')&&node.props.pointerEvents==='auto')[0]??activeRoot(tree);}
 function visibleNavigation(tree:Renderer.ReactTestRenderer){return activeMenuRoot(tree).findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false)!;}
+async function openSavedChat(tree:Renderer.ReactTestRenderer){
+ const agents=activeRoot(tree).findAllByType(AgentsScreen).find(node=>node.props.visible);
+ if(agents?.props.currentSessionId)await act(async()=>agents.props.onOpenSession(agents.props.currentSessionId));
+}
 async function navigateTo(tree:Renderer.ReactTestRenderer,destination:BottomDestination){
  if(destination==='Sessions')destination='Agents';
- if(destination==='Chat'&&(!visibleNavigation(tree).props.selected||visibleNavigation(tree).props.selected==='Chat'))return;
- if(!visibleNavigation(tree).props.open)await act(async()=>activeMenuRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
- await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!.findAll(node=>node.props.accessibilityLabel===(destination==='Agents'?'Agents and Sessions':destination==='Chat'?'Back to chat':destination)&&typeof node.props.onPress==='function')[0].props.onPress());
+ for(let i=0;i<10;i++){
+  const root=activeMenuRoot(tree),navigation=root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);
+  if(navigation){
+   if(destination==='Agents')return;
+   if(!navigation.props.open)await act(async()=>root.findByProps({accessibilityLabel:'Menu'}).props.onPress());
+   await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!.findAll(node=>node.props.accessibilityLabel===(destination==='Chat'?'Back to chat':destination)&&typeof node.props.onPress==='function')[0].props.onPress());return;
+  }
+  const agents=activeRoot(tree).findAllByType(AgentsScreen).find(node=>node.props.visible);
+  if(destination==='Chat'&&!agents&&activeRoot(tree).findByProps({testID:'chat-viewport'}).props.pointerEvents==='auto'&&root===activeRoot(tree))return;
+  const label=agents?.props.selected?'Back to agent list':root.findAll(node=>node.props.accessibilityLabel==='Back to previous menu'&&typeof node.props.onPress==='function').length?'Back to previous menu':'Back to Sessions';
+  await act(async()=>root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress());
+ }
+ throw Error('Could not return to Sessions');
 }
 // Synthetic native measurements for all-row presentation fixtures. Keep the
 // production virtualization enabled; an unmeasured renderer shows only four.
@@ -76,7 +90,7 @@ async function measureTranscriptFixture(list:Renderer.ReactTestInstance){
 }
 test('unpaired app mounts the real screen and history/navigation hooks without a blank screen',async()=>{
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const logo=activeRoot(tree).findByProps({accessibilityLabel:'Bob logo'});
  expect(logo.type).toBe(Image);expect(logo.props.source).toEqual(require('../assets/bob-wordmark.png'));
  expect(StyleSheet.flatten(logo.props.style)).toMatchObject({width:'100%',aspectRatio:1});
@@ -107,7 +121,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[{id:1,kind:'bob.user',data:{text:'Keep this history'}}]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
  const dismissKeyboard=jest.spyOn(Keyboard,'dismiss').mockImplementation(()=>{});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);dismissKeyboard.mockClear();
  try{
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),editor=activeRoot(tree).findByType(DraftInput);
   const plus=activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}),send=activeRoot(tree).findByProps({accessibilityLabel:'Send message'});
@@ -156,6 +170,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   expect(tree.root.findAll(node=>node.type===View&&node.props.testID==='overlay-active')).toHaveLength(1);
   await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'Dismiss chat actions'}).props.onPress());
   expect(tree.root.findAllByProps({testID:'plus-menu-popup'})).toHaveLength(0);check();
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
   expect(dismissKeyboard).toHaveBeenCalled();expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).length).toBeGreaterThan(0);check();
   // Model the native IME hide after opening the menu, then close its visible control.
@@ -168,7 +183,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
    expect(visibleNavigation(tree).props.open).toBe(false);check();
   }
   for(const destination of ['Notes','Workstations','Agents','Terminal','Tools','Settings'] as const){
-   await navigateTo(tree,destination);expect(visibleNavigation(tree).props.open).toBe(false);
+   await navigateTo(tree,destination);if(destination==='Agents')expect(visibleNavigation(tree).props.open).toBe(false);else expect(activeMenuRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);
    expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);
    const header=destination==='Agents'?activeRoot(tree).findByProps({testID:'sessions-heading'}):destination==='Terminal'?activeRoot(tree).findAllByProps({testID:'terminal-header'})[0]:activeMenuRoot(tree).findAllByType(SectionHeading).find(node=>node.props.title===destination)!;
    if(destination!=='Terminal'){
@@ -176,8 +191,8 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
     expect(StyleSheet.flatten(activeMenuRoot(tree).findByProps({testID:id}).props.style).backgroundColor).toBe(menuTheme.colors.background);
    }
    expect(header.findAllByType(ChatNavigation)).toHaveLength(0);
-   expect(activeMenuRoot(tree).findAllByType(SectionActions).some(footer=>footer.findAllByType(ChatNavigation).includes(visibleNavigation(tree)))).toBe(true);
-   expect(activeMenuRoot(tree).findAllByType(ChatNavigation).filter(node=>node.props.showTrigger!==false)).toHaveLength(1);check();
+   expect(activeMenuRoot(tree).findAllByType(ChatNavigation)).toHaveLength(destination==='Agents'?1:0);
+   if(destination!=='Agents')expect(activeMenuRoot(tree).findByProps({accessibilityLabel:'Back to previous menu'})).toBeDefined();check();
    if(destination==='Notes'||destination==='Settings'){
     const root=activeMenuRoot(tree).findByProps({testID:destination==='Notes'?'notes-screen':'section-overlay'});
     const host=root.findByType(SectionBody),overlay=host.findByProps({testID:'section-footer-overlay'});
@@ -249,7 +264,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
    expect(StyleSheet.flatten(section.props.style).backgroundColor).toBe(menuTheme.colors.background);
    const title=section.findByType(SectionHeading).findAllByType(Text).find(node=>node.props.accessibilityRole==='header')!;
    expect(StyleSheet.flatten(title.props.style).color).toBe(menuTheme.colors.foreground);
-   expect(visibleNavigation(tree).props.selected).toBe('Settings');check();
+   expect(activeMenuRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);check();
    await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Back to previous menu'&&typeof node.props.onPress==='function')[0].props.onPress());
    expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionHeading).props.title).toBe('Settings');check();
   }
@@ -272,7 +287,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   expect(scroll).not.toHaveBeenCalled();
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'chat-composer'}).props.style)).toMatchObject({paddingHorizontal:12,paddingBottom:12});
   const row=activeRoot(tree).findByProps({testID:'composer-row'});expect(StyleSheet.flatten(row.props.style)).toMatchObject({flexDirection:'row'});
-  expect(row.findByType(DraftInput)).toBe(editor);expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findByType(ChatNavigation)).toBeDefined();
+  expect(row.findByType(DraftInput)).toBe(editor);expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findAllByType(ChatNavigation)).toHaveLength(0);
   // Tools loads its groups independently without obscuring navigation.
   const fetchMock=globalThis.fetch as jest.Mock,normalFetch=fetchMock.getMockImplementation()!;
   let releaseModules!:(response:any)=>void;
@@ -286,7 +301,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   expect(moduleHost.findByProps({testID:'section-body'})===moduleScroll).toBe(true);
 
   expect(activeRoot(tree).findAllByType(SectionHeading).find(node=>node.props.title==='Tools')!.findAllByType(ChatNavigation)).toHaveLength(0);
-  expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionActions).findAllByType(ChatNavigation)).toContain(visibleNavigation(tree));
+  expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionActions).findAllByType(ChatNavigation)).toHaveLength(0);
   await navigateTo(tree,'Chat');check();
   await act(async()=>releaseModules({ok:true,json:async()=>[]}));
   // Chat no longer reserves a (hidden) tab bar in slash-picker geometry.
@@ -294,7 +309,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   await act(async()=>{activeRoot(tree).findByProps({testID:'chat-composer'}).props.onLayout({nativeEvent:{layout:{height:measuredHeight}}});draft.props.onFocus();draft.props.onChangeText('/mini');});
   expect(activeRoot(tree).findByType(SkillPicker).props.maxHeight).toBe(100);
   expect(activeRoot(tree).findByType(SkillPicker).props.bottom).toBe(measuredHeight+6);
-  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   expect(activeRoot(tree).findAllByType(SkillPicker)).toHaveLength(0);
  }finally{await act(async()=>tree.unmount());}
  // This is a full multi-route interaction sweep, not a frame-time benchmark.
@@ -311,7 +326,7 @@ test('actual App Tools reopen keeps catalog visible while revalidation is held a
  const fetcher=jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input);if(url.endsWith('/modules')&&hold)return new Promise(resolve=>{release=resolve;});const data=url.endsWith('/modules')?[module]:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];return {ok:true,status:200,json:async()=>data} as Response;});
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Keep Tools draft'));
   await navigateTo(tree,'Tools');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Details for Coding'}).length).toBeGreaterThan(0);
   await navigateTo(tree,'Chat');hold=true;await navigateTo(tree,'Tools');
@@ -322,7 +337,7 @@ test('actual App Tools reopen keeps catalog visible while revalidation is held a
  }finally{if(release)await act(async()=>release!({ok:true,status:200,json:async()=>[module]}));if(tree)await act(async()=>tree.unmount());}
 });
 
-test.each(['no conversation','opening','offline'])('Chat menu stays available with %s and closes for notification targets',async(mode)=>{
+test.each(['no conversation','opening','offline'])('Sessions drawer stays available with %s and closes for notification targets',async(mode)=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:mode==='no conversation'?undefined:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
@@ -332,18 +347,18 @@ test.each(['no conversation','opening','offline'])('Chat menu stays available wi
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{if(mode==='offline')throw Error('offline');const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   if(mode!=='offline')expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}).props.editable).toBe(false);
+  if(mode!=='no conversation')await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());expect(visibleNavigation(tree).props.open).toBe(true);
-  await navigateTo(tree,'Agents');expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
-  await navigateTo(tree,'Chat');await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
   (NativeModules.BobPlatform.takeNotificationTarget as jest.Mock).mockResolvedValue({backendId:backend.backendId,conversationId:8});
   await act(async()=>DeviceEventEmitter.emit('BobNotificationOpen'));
-  expect(visibleNavigation(tree).props.open).toBe(false);
+  expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(false);expect(activeRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
   (NativeModules.BobPlatform.takeNotificationTarget as jest.Mock).mockResolvedValue({backendId:backend.backendId,screen:'updates'});
   await act(async()=>DeviceEventEmitter.emit('BobNotificationOpen'));
-  expect(visibleNavigation(tree).props.open).toBe(false);
+  expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(false);expect(activeRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);
  }finally{(AsyncStorage.getItem as jest.Mock).mockImplementation(get);if(release)await act(async()=>release!(''));if(tree)await act(async()=>tree.unmount());}
 });
 
@@ -370,11 +385,11 @@ test.each([true,false])('menus and background/foreground preserve the native lis
  forgetInlineHeight(heightScope);
  let tree!:Renderer.ReactTestRenderer;
  try{
- await act(async()=>{tree=Renderer.create(<App/>);});
+ await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(true);expect(StyleSheet.flatten(draft.props.style).height).toBe(48);
  act(()=>{draft.props.onChangeText('A retained draft while toggling the keyboard.');for(const callback of ime)callback({imeBottom:280});});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(false);expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);
  act(()=>draft.props.onContentSizeChange({nativeEvent:{contentSize:{height:126}}}));expect(StyleSheet.flatten(draft.props.style).height).toBe(126);
- act(()=>{for(const callback of ime)callback({imeBottom:0});});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(true);expect(StyleSheet.flatten(draft.props.style).height).toBe(48);expect(draft.props.value).toContain('retained draft');expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Menu'})).toBeDefined();
+ act(()=>{for(const callback of ime)callback({imeBottom:0});});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(true);expect(StyleSheet.flatten(draft.props.style).height).toBe(48);expect(draft.props.value).toContain('retained draft');expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();
  // Slash suggestions are fetched through the active backend; selection only edits the draft.
  await act(async()=>{draft.props.onFocus();draft.props.onChangeText('/mini');});
  expect(activeRoot(tree).findByProps({testID:'skill-picker'})).toBeDefined();
@@ -396,7 +411,7 @@ test.each([true,false])('menus and background/foreground preserve the native lis
  expect(controls.findByProps({accessibilityLabel:'Send message'}).props.variant).toBe('ghost');
  expect(activeRoot(tree).findAllByProps({testID:'chat-header'})).toHaveLength(0);
  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Select workstation'})).toHaveLength(0);
- expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Menu'})).toBeDefined();
+ expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();
  const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];expect(list).toBeDefined();
  expect(list.props.inverted).toBe(true);expect(list.props.initialScrollIndex).toBe(0);expect(list.props.data.filter((entry:any)=>!entry.inlineSurfaceId).map((entry:any)=>entry.id)).toEqual([3,1]);expect(list.props.data[1].inlineSurfaceSource).toBe(1);
  const latest=jest.spyOn(list.instance,'scrollToOffset').mockImplementation(()=>{});
@@ -535,7 +550,7 @@ test('cold launch, session switches, and reopening from cache start with the new
   if(match){const id=Number(match[1]);if(id===8&&!finishSecond)return new Promise<Response>(resolve=>{finishSecond=resolve;});if(id===7&&holdCached)return new Promise<Response>(resolve=>{finishCached=resolve;});return response(pages.get(id));}
   return response(url.endsWith('/chats')?{items:sessions}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/peers')?{inbound:[],outbound:[]}:[]);
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const findList=()=>activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
  const check=(id:number)=>{const list=findList();expect(list.props.inverted).toBe(true);expect(list.props.initialScrollIndex).toBe(0);expect(list.props.data[0].id).toBe(id*1000+150);expect(list.props.data.at(-1).id).toBe(id*1000+1);return list;};
  const first=check(7);expect(activeRoot(tree).findAllByProps({testID:'history-entry-7150'}).length).toBeGreaterThan(0);
@@ -546,7 +561,7 @@ expect(activeRoot(tree).findAllByProps({testID:'history-entry-7001'})).toHaveLen
  const waiting=findList();expect(waiting).not.toBe(first);expect(waiting.props.inverted).toBe(true);expect(waiting.props.data).toHaveLength(0);expect(finishSecond).toBeDefined();
  await act(async()=>finishSecond!(response(pages.get(8))));check(8);
  await navigateTo(tree,'Sessions');await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onOpenSession(7));check(7);
- await act(async()=>tree.unmount());holdCached=true;await act(async()=>{tree=Renderer.create(<App/>);});
+ await act(async()=>tree.unmount());holdCached=true;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  check(7);expect(finishCached).toBeDefined();expect(findList().props.data).toHaveLength(150);
  await act(async()=>finishCached!(response(pages.get(7))));check(7);await act(async()=>tree.unmount());
 });
@@ -578,7 +593,7 @@ test.each([[true,false,false],[false,false,false],[true,true,false],[false,false
   else if(url.endsWith('/ui')||url.endsWith('/models'))data=[];
   return {ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try {
  if(bobWorking){await act(async()=>snapshot?.({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'pi.live':{run:{taskId:99,inputs:[]}}}}})}));expect(activeRoot(tree).findByProps({accessibilityLabel:'Stop Bob'})).toBeDefined();}
  if(choiceAnswer)await act(async()=>snapshot?.({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'bob.questions':{pending:{id:'question-fixture',text:'Pick your reply',options:['Instant message','Something else']}}}}})}));
@@ -634,7 +649,7 @@ test('a rejected message is marked Not sent and remains between the same chat en
   const data=url.endsWith('/messages')?{error:'Message rejected'}:url.includes('/operations/')?{admission:null}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:!url.endsWith('/messages'),status:url.endsWith('/messages')?412:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   const entry=(id:number)=>({id,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'text',text:`Reply ${id}`}]}]});
   const publish=(entries:any[])=>snapshot?.({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{}}})});
@@ -665,14 +680,15 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{
   const url=String(input);return {ok:true,status:200,json:async()=>url.includes('/agent-overview')?{backendId:backend.backendId,sessions:[{conversationId:7,title:'Test chat',status:'working',agents:[{name:'Audit helper',conversationId:8,status:'working'},{name:'Second helper',conversationId:9,status:'idle'}]}]}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:entries}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test chat'}}]}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/peers')?{inbound:[],outbound:[]}:[]} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
  const publish=async(status:string)=>act(async()=>{snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'app.subagents':{agents:{'Audit helper':{conversationId:8,status},'Second helper':{conversationId:9,status:'idle'}}}},work:[]}})});});
  await publish('working');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Toggle subagents, 1 active agents'})).toHaveLength(0);
+ await navigateTo(tree,'Agents');
  expect(activeRoot(tree).findByProps({testID:'chat-menu-agent-badge'})).toBeDefined();
  expect(activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.accessibilityValue.text).toBe('1 active agent');
  await publish('stopping');expect(activeRoot(tree).findByProps({testID:'chat-menu-agent-badge'})).toBeDefined();
- await publish('working');
+ await publish('working');await navigateTo(tree,'Chat');
  const unknown=activeRoot(tree).findByProps({testID:'history-entry-2'}),projected=activeRoot(tree).findByProps({testID:'history-entry-3'});
  expect(unknown.findByProps({accessibilityLabel:'Input · source not identified'}).props.accessibilityState.expanded).toBe(false);
  const reportHeader=projected.findAll(node=>node.props.accessibilityLabel==='Agent report · Audit helper'&&node.props.accessibilityRole==='button'&&!!node.props.style)[0];
@@ -766,7 +782,7 @@ test('agent tree opens the correct parent-scoped helper with duplicate names wit
   const url=String(input),data=url.includes('/agent-overview')?{backendId:backend.backendId,sessions:[{conversationId:7,title:'Main session',status:'working',agents:[{name:'Other helper',conversationId:8,status:'idle'}]},{conversationId:20,title:'Other session',status:'working',agents:[{name:'Other helper',conversationId:21,status:'working'}]}]}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Main session'}},{id:20,meta:{title:'Other session'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),list=activeRoot(tree).findByProps({testID:'chat-history-list'});
   act(()=>draft.props.onChangeText('Unsent message in main session'));
@@ -796,7 +812,7 @@ test('agent tree opens the correct parent-scoped helper with duplicate names wit
  }finally{await act(async()=>tree.unmount());}
 });
 
-test('navigation menu starts the bounded Sessions read before selecting the destination',async()=>{
+test('Sessions owns its bounded overview read and drawer retains the request',async()=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
@@ -808,27 +824,24 @@ test('navigation menu starts the bounded Sessions read before selecting the dest
   const data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Current'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const reads=()=>fetcher.mock.calls.filter(([url])=>String(url).includes('/agent-overview'));
  try{
-  expect(reads()).toHaveLength(0); // No startup/background speculative catalogue.
+  expect(reads()).toHaveLength(1);expect((reads()[0][1] as RequestInit).signal!.aborted).toBe(true);
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
+  expect(reads()).toHaveLength(2);
+  const signal=(reads()[1][1] as RequestInit).signal!;
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
-  expect(reads()).toHaveLength(1);
-  const signal=(reads()[0][1] as RequestInit).signal!;
-  await act(async()=>navigateTo(tree,'Agents'));
-  expect(reads()).toHaveLength(1);expect(signal.aborted).toBe(false); // Same request survives menu → Sessions.
+  expect(reads()).toHaveLength(2);expect(signal.aborted).toBe(false);
   await act(async()=>finish({ok:true,status:200,json:async()=>({backendId:backend.backendId,sessions:[{conversationId:7,title:'Prefetched session',status:'idle',agents:[]}]})} as Response));
   expect(activeRoot(tree).findByType(AgentsScreen).props.sessions[0].title).toBe('Prefetched session');
   await navigateTo(tree,'Chat');
-  // Completed requests need no abort. A new menu visit starts a fresh read;
-  // cancelling that visit must abort its still-pending request.
   fetcher.mockImplementation(async(_input,init)=>new Promise<Response>((_resolve,reject)=>{
    init?.signal?.addEventListener('abort',()=>reject(Error('Read cancelled')),{once:true});
   }));
-  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   const cancelled=(reads().at(-1)![1] as RequestInit).signal!;
-  await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!.findAll(node=>node.props.accessibilityLabel==='Close navigation menu'&&typeof node.props.onPress==='function')[0].props.onPress());
-  expect(cancelled.aborted).toBe(true);
+  await navigateTo(tree,'Chat');expect(cancelled.aborted).toBe(true);
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -846,7 +859,8 @@ test('Notes navigation publishes the root plane in the tap transaction, with lay
  jest.spyOn(module,'useSessionShell').mockImplementation(()=>{const shell=useShell();return {...shell,reportVisible:(context:any)=>{if(context.screen==='Notes')publications.push(require('react').__effectPhase());shell.reportVisible(context);}};});
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
   act(()=>{
    visibleNavigation(tree).props.onSelect('Notes');
@@ -869,7 +883,7 @@ test('workstation agent overview remains reachable before a conversation is sele
   const url=String(input),data=url.includes('/agent-overview')?{backendId:backend.backendId,sessions:[{conversationId:20,title:'Another session',status:'idle',agents:[]}]}:url.endsWith('/chats')?{items:[{id:20,meta:{title:'Another session'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   await navigateTo(tree,'Agents');
   expect(activeRoot(tree).findByProps({testID:'agents-screen'}).props.pointerEvents).toBe('auto');
@@ -902,7 +916,7 @@ test('chat opening stays quiet while restoring the draft keeps typing safe',asyn
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   expect(activeRoot(tree).findAllByProps({testID:'chat-opening'})).toHaveLength(0);
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}).props.editable).toBe(false);
   expect(activeRoot(tree).findAllByProps({testID:'connection-status'})).toHaveLength(0);
@@ -932,7 +946,7 @@ test('rapid A-to-B-to-A switching retains A while B safely completes its first d
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const first=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
   expect(first.props.editable).toBe(true);
   await act(async()=>first.props.onChangeText('Live A draft'));hold=true;
@@ -962,7 +976,7 @@ test('Send hands off to Android before JS persistence completes and immediate ba
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};
  const enqueue=jest.fn(async()=>true);NativeModules.BobOutbox={enqueue,status:jest.fn(async()=>JSON.stringify({state:'pending'})),list:jest.fn(async()=>[]),remove:jest.fn(async()=>true)};
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input);return {ok:true,status:200,json:async()=>url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[]} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const write=(AsyncStorage.setItem as jest.Mock).getMockImplementation()!;let release!:(value?:unknown)=>void;
  jest.spyOn(AsyncStorage,'setItem').mockImplementation(async(key,value)=>{if(key==='message-outbox:v2')await new Promise(resolve=>{release=resolve;});await write(key,value);});
  try{
@@ -986,7 +1000,7 @@ test('Sessions assigns working state by Durable conversation ID, not by the sele
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   expect((globalThis.fetch as jest.Mock).mock.calls.some(([url])=>String(url).endsWith('/status'))).toBe(false);
   await navigateTo(tree,'Sessions');
   expect(activeRoot(tree).findByType(AgentsScreen).props.sessions.map(({conversationId,status}:any)=>({conversationId,status}))).toEqual([
@@ -1012,7 +1026,7 @@ test.each(['parent','receipt-only','unlinked'])('nested surfaces retain a safe r
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   expect(activeRoot(tree).findByProps({testID:'history-entry-3'}).findAllByType(InlineSurface)).toHaveLength(0);
   expect(NativeModules.BobInteractive.open).not.toHaveBeenCalled();expect(NativeModules.BobInteractive.prepare).not.toHaveBeenCalled();
   const press=(label:string)=>{const owner=tree.root.findAllByProps({testID:'overlay-active'})[0]??activeRoot(tree);return owner.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();};
@@ -1054,7 +1068,7 @@ test.each([{capability:{inlineHeight:8192},height:8192},{capability:undefined,he
   const data=message?{error:'Keep the outgoing fixture for inspection'}:url.includes('/operations/')?{admission:null}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:!message,status:message?412:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   expect(snapshot).toBeDefined();
   await act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:capability?{'bob.display':capability}:{}}})}));
@@ -1085,7 +1099,7 @@ test('delayed Use default verification never discards a newer reopened instructi
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
   const reopen=async()=>{await navigateTo(tree,'Chat');await navigateTo(tree,'Settings');await act(async()=>press('Conversation settings'));};
   await reopen();act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.onChangeText('A'));
@@ -1113,7 +1127,7 @@ test('drawing attachment propagates transfer/staging failures and cleans up a fi
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const add=activeRoot(tree).findByType(DrawingEditor).props.onAdd;
   await expect(add('data:image/png;base64,png')).rejects.toThrow('Transfer unavailable');expect(stage).not.toHaveBeenCalled();
   transferFailure=false;stage.mockRejectedValueOnce(Error('Storage full'));
@@ -1140,7 +1154,7 @@ test('native run failures remain passive status, preserve drafts, and do not mak
   const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const publish=async(live:any)=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'pi.live':live}}})}));
  try{
   await publish({run:{taskId:99,inputs:[]}});expect(activeRoot(tree).findByProps({accessibilityLabel:'Stop Bob'})).toBeDefined();
@@ -1167,7 +1181,7 @@ test('original per-entry tool layout stays separate and preserves the chat list 
  const file={id:'a841d08a-8b83-42cd-b8a7-2d61f2db7ae9',conversationId:7,name:'fixture.txt',mime:'text/plain',size:12,sha256:'a'.repeat(64)};
  const items=[{id:7,kind:'bob.artifact',data:file},{id:8,kind:'bob.file',data:{...file,id:'b841d08a-8b83-42cd-b8a7-2d61f2db7ae9'}},{id:1,kind:'bob.user',data:{text:'Check these files'}},{id:2,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'text',text:'Checking the files.'},{type:'toolCall',id:'a',name:'read',arguments:{path:'a.txt'}}]}]},{id:3,kind:'pi.tool-result',model:[{role:'toolResult',toolCallId:'a',toolName:'read',content:'FIRST'}]},{id:4,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'toolCall',id:'b',name:'read',arguments:{path:'b.txt'}}]}]},{id:5,kind:'pi.tool-result',model:[{role:'toolResult',toolCallId:'b',toolName:'read',content:'SECOND'}]},{id:6,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'text',text:'Here is the answer.'}]}]}];
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input);const data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test chat'}}]}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/peers')?{inbound:[],outbound:[]}:url.endsWith('/library')?{instructions:'',templates:{},skills:{},commands:[]}:url.endsWith('/configure')?{instructions:null,cwd:'/workspace'}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
  await measureTranscriptFixture(list);
  expect(list.props.data.map((entry:any)=>entry.id)).toEqual([8,7,6,4,2,1]);
@@ -1214,7 +1228,7 @@ test('recorded codemode audit branches expand independently while the script sta
   return {ok:true,status:200,json:async()=>data} as Response;
  });
  let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<App/>);});
+ await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
@@ -1246,7 +1260,7 @@ test('recorded codemode audit branches expand independently while the script sta
  }finally{await act(async()=>tree.unmount());}
 });
 
-test('plain menu stays stable across native work, answers and failures without changing send/stop',async()=>{
+test('chat Back stays stable across native work, answers and failures without changing send/stop',async()=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
@@ -1254,12 +1268,12 @@ test('plain menu stays stable across native work, answers and failures without c
  let snapshot:((event:any)=>void)|undefined;
  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const entry=(id:number)=>({id,kind:'pi.assistant',model:[{role:'assistant',stopReason:'stop',content:[{type:'text',text:'Finished answer'}]}]});
  const publish=async(live:any,entries:any[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':live}}})}));
  try{
-  const menu=activeRoot(tree).findByProps({accessibilityLabel:'Menu'});
-  const stableMenu=()=>{expect(activeRoot(tree).findByProps({accessibilityLabel:'Menu'})).toBe(menu);expect(activeRoot(tree).findAllByProps({testID:'bob-mascot'})).toHaveLength(0);};
+  const menu=activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'});
+  const stableMenu=()=>{expect(activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'})).toBe(menu);expect(activeRoot(tree).findAllByProps({testID:'bob-mascot'})).toHaveLength(0);};
   await publish({},[entry(2)]);stableMenu();
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
   await publish({run:{taskId:10,first:3}},[entry(2)]);stableMenu();expect(activeRoot(tree).findByProps({accessibilityLabel:'Stop Bob'})).toBeDefined();
@@ -1287,7 +1301,7 @@ test('chat omits composer status and opening spinner across response phases whil
  let snapshot:((event:any)=>void)|undefined;
  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
  const fetch=jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const entries=[{id:1,kind:'bob.user',data:{text:'Keep actual tool activity in chat'}},{id:2,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'toolCall',id:'read-1',name:'read',arguments:{path:'example.txt'}}]}]}];
  const publish=async(live:any,docs:any={},work:any[]=[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':live,...docs},work}})}));
  const native={taskId:99,first:1};
@@ -1337,7 +1351,7 @@ test('real App wires source snapshot phone requests once and keeps controls in S
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});await act(async()=>draft.props.onChangeText('Keep my draft intact'));
   const publish=snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!;expect(publish).toBeDefined();
   const request={id:'ab'.repeat(32),action:'device_info',parameters:{},expiresAt:Date.now()+90000,status:'pending'};
@@ -1371,7 +1385,7 @@ test('real App keeps the native connection separate from foreground-only phone t
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any,init:any)=>{const url=String(input),data=url.endsWith('/phone-tools/availability')?{enabled:JSON.parse(init.body).enabled}:url.endsWith('/phone-tools')?{execute:true,accepted:true}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Connection'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
   await act(async()=>draft.props.onChangeText('Keep this unsent draft'));
   await navigateTo(tree,'Settings');await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Connection'&&typeof node.props.onPress==='function')[0].props.onPress());await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Enable keep connected'&&typeof node.props.onPress==='function')[0].props.onPress());
@@ -1399,7 +1413,7 @@ test.each([false,true])('update notification respects workstation-scoped convers
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:one.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   expect(native.start).toHaveBeenCalledWith(one.endpoint,one.backendId,'paired-token',7,false);
   notice={screen:'updates',backendId:same?one.backendId:two.backendId};
   await act(async()=>DeviceEventEmitter.emit('BobNotificationOpen'));
@@ -1419,7 +1433,7 @@ test('live reply keeps its native row through completion; generated files move b
  let snapshot:((event:any)=>void)|undefined;
  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/ui')?[surface]:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const file={id:3,kind:'bob.file',data:{id:'a841d08a-8b83-42cd-b8a7-2d61f2db7ae9',conversationId:7,name:'report.txt',mime:'text/plain',size:12,sha256:'a'.repeat(64)}};
  const owner={id:1,kind:'bob.user',data:{text:'Make a report'}},upload={...file,id:2,kind:'bob.artifact'};
  const source={id:4,byTaskId:77,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'toolCall',id:'visual',name:'render_visual',arguments:{title:surface.title,html:'<p>Chart</p>'}}]}]},result={id:5,kind:'pi.tool-result',model:[{role:'toolResult',toolCallId:'visual',toolName:'render_visual',content:[{type:'text',text:`Isolated visual ${surface.id}: Report chart. Open from the conversation’s interactive surfaces.`}]}]};
@@ -1461,7 +1475,7 @@ test('inline tree controls complete the session lifecycle without a management s
  const press=async(label:string)=>act(async()=>{const owner=tree.root.findAllByProps({testID:'overlay-active'})[0]??activeRoot(tree);owner.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();});
  const filter=async(value:string)=>{const trigger=activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0];await act(async()=>trigger.props.onPress());const label=value==='all'?'Active':value==='trash'?'Trash':'Archived';await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress());};
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Keep this draft'));const list=activeRoot(tree).findByProps({testID:'chat-history-list'});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Keep this draft'));const list=activeRoot(tree).findByProps({testID:'chat-history-list'});
   await navigateTo(tree,'Agents');expect(activeRoot(tree).findAllByType(SideDrawer)).toHaveLength(0);expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Manage sessions'})).toHaveLength(0);
   await press('Session controls for Manage me');expect(activeRoot(tree).findByProps({testID:'agent-screen-content'}).props.importantForAccessibility).toBe('no-hide-descendants');await press('Rename');act(()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'Conversation name'}).props.onChangeText('Renamed'));
   await press('Save conversation name');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Renamed'})).toBeDefined();
@@ -1487,7 +1501,7 @@ test.each(['create','refresh'])('New prevents duplicate creation and stale navig
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});await navigateTo(tree,'Agents');const onPress=activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='New session'&&typeof node.props.onPress==='function')[0].props.onPress;
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Agents');const onPress=activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='New session'&&typeof node.props.onPress==='function')[0].props.onPress;
   await act(async()=>{onPress();onPress();});expect(posts).toBe(1);expect(finish).toBeDefined();
   await navigateTo(tree,'Workstations');await act(async()=>activeRoot(tree).findByType(SideDrawer).props.workspaces.find((row:any)=>row.id===b.backendId).onPress());expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
   await act(async()=>finish(response(stage==='create'?{id:10}:{items:[]})));expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);expect(activeRoot(tree).findByType(AgentsScreen).props.workstation).toBe('B');expect(posts).toBe(1);
@@ -1510,7 +1524,7 @@ test('real Menu → Terminal embeds directly, reserves IME once and returns to t
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
   await act(async()=>draft.props.onChangeText('Unsent draft stays here'));
   expect(native.prepare).not.toHaveBeenCalled();
@@ -1541,7 +1555,7 @@ test('sent image decks preserve their row, draft and selected image; original pr
  let snapshot:((event:any)=>void)|undefined;
  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[one,two,owner]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Photos'}}]}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/transfer-limits')?{uploadLimit:1048576}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const publish=async(entries:any[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':{}}}})}));
  try{
   const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0],draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
@@ -1608,7 +1622,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   const network=jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>String(input).endsWith('/chats')?response({items:rows}):fallback(String(input)));
   streams();let tree!:Renderer.ReactTestRenderer;
   try{
-   await act(async()=>{tree=Renderer.create(<App/>);});
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    expect(network.mock.calls.some(([url])=>String(url)===`${backend.endpoint}/v1/chats`)).toBe(true);
    expect(JSON.parse((await readChatListCache(key))!)).toEqual(rows);
    expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}).props.editable).toBe(true);
@@ -1622,7 +1636,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>String(input).endsWith('/chats')?response({items:rows}):fallback(String(input)));
   streams();let tree!:Renderer.ReactTestRenderer;
   try{
-   await act(async()=>{tree=Renderer.create(<App/>);});
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    expect(parse.mock.calls.filter(([value])=>value===cached)).toHaveLength(1);
    expect(JSON.parse((await readChatListCache(key))!)[0].meta).toMatchObject({title:'Authoritative chat',profile:{id:'restricted-local'}});
    expect(activeRoot(tree).findByProps({testID:'read-only-conversation'})).toBeDefined();
@@ -1635,7 +1649,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>String(input).endsWith('/chats')?new Promise(resolve=>{release=resolve;}):fallback(String(input)));
   const source=streams();let tree!:Renderer.ReactTestRenderer;
   try{
-   await act(async()=>{tree=Renderer.create(<App/>);});
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    await act(async()=>source.latest(7).listeners.get('snapshot')!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[{id:1,kind:'bob.user',data:{text:'Parent history'}}],docs:{}}})}));
    const quiet=()=>expect(activeRoot(tree).findAllByProps({testID:'connection-status'})).toHaveLength(0);
    quiet();
@@ -1651,7 +1665,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>String(input).endsWith('/chats')?new Promise(resolve=>{release=resolve;}):fallback(String(input)));
   streams();let tree!:Renderer.ReactTestRenderer;
   try{
-   await act(async()=>{tree=Renderer.create(<App/>);});
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    await act(async()=>{if(action==='clear')await clearDownloadedCache('chatLists');else await updateCachePreferences({chatLists:false});});
    await act(async()=>release(response({items:rows})));
    expect(await readChatListCache(`chats:${backend.backendId}`)).toBeUndefined();
@@ -1672,7 +1686,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   });
   streams();let tree!:Renderer.ReactTestRenderer;
   try{
-   await act(async()=>{tree=Renderer.create(<App/>);});
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    (NativeModules.BobPlatform.takeNotificationTarget as jest.Mock).mockResolvedValue({backendId:other.backendId,screen:'updates'});
    await act(async()=>DeviceEventEmitter.emit('BobNotificationOpen'));
    await act(async()=>stage==='read'?releaseRead(JSON.stringify([{id:7,meta:{title:'Late cached chat'}}])):releaseNetwork(response({items:rows})));
@@ -1702,7 +1716,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   const frame=(id:number,view:any)=>JSON.stringify({backendId:backend.backendId,conversationId:id,view});
   let tree!:Renderer.ReactTestRenderer;
   try{
-   await act(async()=>{tree=Renderer.create(<App/>);});
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    await navigateTo(tree,'Agents');
 
    await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'View agent First helper'}).props.onPress());
@@ -1776,7 +1790,7 @@ test.each(['receipt','receipt-with-file','restore','upload'])('foreground delive
   else if(url.endsWith('/updates'))data={enabled:false};
   return {ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   expect(requests.filter(request=>request.url.endsWith('/messages'))).toEqual([]);
   expect((await readOutbox())[0]).toMatchObject({foregroundDeviceId:'old',rejected:true,uncertain:true});
@@ -1800,7 +1814,7 @@ test('mounted native recovery and barrier subscription resume after a transient 
  const read=(AsyncStorage.getItem as jest.Mock).getMockImplementation()!;let blocked=true;
  jest.spyOn(AsyncStorage,'getItem').mockImplementation(async key=>{if(blocked&&key==='message-outbox:v2')throw Error('Storage temporarily busy');return read(key);});
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Readiness'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   expect(native.list).not.toHaveBeenCalled();expect(native.setNotificationReplyBarriers).not.toHaveBeenCalled();
   blocked=false;await act(async()=>DeviceEventEmitter.emit('BobOutboxChanged'));
@@ -1835,7 +1849,7 @@ test('retrying an earlier attachment during a drain never transfers already-admi
   else if(url.endsWith('/updates'))data={enabled:false};
   return{ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const saved=MessageOutbox.prototype.saved;let saves=0,release!:()=>void;
  const gate=new Promise<void>(resolve=>{release=resolve;});
  jest.spyOn(MessageOutbox.prototype,'saved').mockImplementation(async function(this:MessageOutbox){await saved.call(this);if(++saves===2)await gate;});
@@ -1881,7 +1895,7 @@ test.each(['unsent','bound'])('restored %s foreground text stays foreground behi
   else if(url.endsWith('/updates'))data={enabled:false};
   return{ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   const retry=(id:string)=>activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0].props.data.find((entry:any)=>entry.data.requestId===id);
   const firstLocalId=retry('attachment').id,textLocalId=retry('foreground-text').id;
@@ -1906,7 +1920,7 @@ test('workstation aliases persist locally without changing pairing or the select
  const labels=jest.fn(async()=>true),sessions=jest.fn(async()=>true);
  NativeModules.BobNotifications={setWorkstationLabels:labels,setSessionLabels:sessions};
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Selected session'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   expect(sessions).toHaveBeenCalledWith(backend.backendId,[{id:7,title:'Selected session'}]);
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Keep this draft'));
@@ -1929,7 +1943,7 @@ test.each([false,true])('notification routing uses backend UUID, not matching al
  let notice:any=cold?{backendId:two.backendId,conversationId:7}:null;
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>notice),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:url.startsWith(two.endpoint)?two.backendId:one.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Same session number'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   if(!cold){notice={backendId:two.backendId,conversationId:7};await act(async()=>DeviceEventEmitter.emit('BobNotificationOpen'));}
   expect(JSON.parse((await AsyncStorage.getItem('selection'))!)).toMatchObject({backendId:two.backendId,chat:7});
@@ -1941,7 +1955,7 @@ test.each([false,true])('notification routing uses backend UUID, not matching al
 });
 
 
-test('Android Back from Sessions restores usable Chat during unfinished native entrances and retains its draft/list',async()=>{
+test('Android Back from Chat returns to Sessions during unfinished native entrances and retains its draft/list',async()=>{
  jest.replaceProperty(Platform,'OS','android');(AppState as any).currentState='active';
  jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(false);jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
  jest.spyOn(Animated,'timing').mockImplementation(()=>({start:jest.fn(),stop:jest.fn(),reset:jest.fn()}));
@@ -1955,7 +1969,7 @@ test('Android Back from Sessions restores usable Chat during unfinished native e
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[{id:1,kind:'bob.user',data:{text:'Current chat'}}]}:url.includes('agent-overview')?{backendId:backend.backendId,sessions:[{conversationId:7,title:'Current chat',status:'idle',agents:[]}]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Current chat'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
   act(()=>draft.props.onChangeText('Do not lose this draft'));
@@ -1967,14 +1981,15 @@ test('Android Back from Sessions restores usable Chat during unfinished native e
    expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'chat-composer'}).props.style).opacity).toBe(1);
    expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Do not lose this draft');
    expect(activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0]).toBe(list);
-   expect(visibleNavigation(tree).props.selected??'Chat').toBe('Chat');
+   expect(activeRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);
   };
   for(let i=0;i<4;i++){
-   await navigateTo(tree,'Agents');expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
-   act(()=>{expect(dispatchBack()).toBe(true);});check();
+   act(()=>{expect(dispatchBack()).toBe(true);});expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
+   act(()=>{expect(dispatchBack()).toBe(true);});expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
+   await navigateTo(tree,'Chat');check();
   }
   await navigateTo(tree,'Agents');await navigateTo(tree,'Chat');check();
-  act(()=>{expect(dispatchBack()).toBe(true);});check();
+  act(()=>{expect(dispatchBack()).toBe(true);});expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);await navigateTo(tree,'Chat');check();
  }finally{await act(async()=>tree.unmount());}
  expect(backs).toHaveLength(0);
 });
@@ -1995,7 +2010,7 @@ test('real App intercepts /btw before the main outbox while keeping a busy chat 
   else data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return{ok:true,status:200,json:async()=>data} as Response;
  });
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   await act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[{id:1,kind:'bob.user',data:{text:'Main work'}}],docs:{'pi.live':{run:{taskId:99,first:1},generation:{}}},work:[]}})}));
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
@@ -2027,7 +2042,7 @@ test('a delayed skill archive cannot clear a newer editor draft, and returning k
  const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
  let tree!:Renderer.ReactTestRenderer;
  const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
- await act(async()=>{tree=Renderer.create(<App/>);});
+ await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
   await navigateTo(tree,'Settings');await act(async()=>press('Skills'));
   const search=activeRoot(tree).findByProps({accessibilityLabel:'Search installed skills'});
@@ -2062,7 +2077,7 @@ test('library load failure leaves Skills and instruction editors unavailable unt
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};delete NativeModules.BobOutbox;
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input);if(url.endsWith('/library'))throw Error('Synthetic offline library');return {ok:true,status:200,json:async()=>url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[]} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
  try{
   await navigateTo(tree,'Settings');await act(async()=>press('Skills'));
@@ -2083,7 +2098,7 @@ test('real App shows startup recovery rather than welcome on saved-pairing failu
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null)};NativeModules.BobNotifications={};
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   expect(tree.root.findByProps({testID:'startup-recovery'})).toBeDefined();
   expect(tree.root.findAllByProps({accessibilityLabel:'Bob logo'})).toHaveLength(0);
   expect(await read('backends')).toBe(JSON.stringify([saved]));
@@ -2103,7 +2118,7 @@ test('send preserves a paused reader and startup editor milestone is recorded on
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input);return {ok:true,status:200,json:async()=>url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[{id:1,kind:'bob.user',data:{text:'Existing history'}}]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[]} as Response;});
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   await act(async()=>{await new Promise<void>(resolve=>setTimeout(()=>resolve(),30));});
   expect(record.mock.calls.filter(call=>(call as unknown[])[0]==='startup.editor-ready')).toHaveLength(1);
   const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToOffset==='function')[0];
@@ -2134,7 +2149,7 @@ test('Android Back dispatch gives the actual active overlay priority over retain
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Current chat'}}]}:url.endsWith('/updates')?{enabled:false}:[];return{ok:true,status:200,json:async()=>data} as Response;});
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const press=(label:string)=>tree.root.findByProps({testID:'overlay-active'}).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
  try{
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Retain me'));
@@ -2155,9 +2170,11 @@ test('Android Back dispatch gives the actual active overlay priority over retain
   act(()=>alert.mock.calls.at(-1)![2]![1].onPress?.());
   expect(activeRoot(tree).findByType(DrawingEditor).props.visible).toBe(false);
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Retain me');
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'}).props.onPress());
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
   expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).length).toBeGreaterThan(0);
   act(()=>expect(dispatch()).toBe(true));expect(tree.root.findAllByProps({testID:'overlay-active'})).toHaveLength(0);
+  await navigateTo(tree,'Chat');
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}).props.onPress());
   await act(async()=>press('Model & thinking'));
   expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({accessibilityLabel:'Search models'}).length).toBeGreaterThan(0);
@@ -2186,7 +2203,7 @@ test.each(['normal','restricted','unknown','child'] as const)('restoring a trash
  const press=async(label:string)=>act(async()=>{const owner=tree.root.findAllByProps({testID:'overlay-active'})[0]??activeRoot(tree);owner.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();});
  const filter=async(label:string)=>{await act(async()=>activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0].props.onPress());await press(label);};
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Retained disposable draft'));
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Retained disposable draft'));
   await navigateTo(tree,'Agents');await press('Session controls for Disposable');await press('Delete');
   await act(async()=>alert.mock.calls.at(-1)![2]!.find(item=>item.text==='Move to Trash')!.onPress?.());expect(meta.trashed).toBe(true);
   const retained=tree.root.findByProps({testID:`session-host:${backend.backendId}:8`});expect(retained.findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(false);
@@ -2215,7 +2232,7 @@ test('restoring a same-numbered session cannot clear another workstation trash r
  let tree!:Renderer.ReactTestRenderer;
  const press=async(label:string)=>act(async()=>{const owner=tree.root.findAllByProps({testID:'overlay-active'})[0]??activeRoot(tree);owner.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();});
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});await navigateTo(tree,'Terminal');
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Terminal');
   expect(activeRoot(tree).findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(false);
   await navigateTo(tree,'Workstations');await act(async()=>activeRoot(tree).findByType(SideDrawer).props.workspaces.find((row:any)=>row.id===a.backendId).onPress());
   await act(async()=>activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0].props.onPress());await press('Trash');

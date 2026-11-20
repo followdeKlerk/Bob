@@ -22,5 +22,5 @@ export function useModalTransition(open:boolean,enabled=true){
   animation.start(({finished})=>{if(finished&&generation.current===id&&!open)setMounted(false);});
   return()=>{generation.current++;animation.stop();};
  },[open,motion,progress]);
- return {mounted,backdrop:{opacity:progress},panel:{opacity:progress,transform:[{translateY:progress.interpolate({inputRange:[0,1],outputRange:[APP_MOTION.distance,0]})}]} };
+ return {mounted,backdrop:{opacity:progress},sidePanel:{opacity:progress,transform:[{translateX:progress.interpolate({inputRange:[0,1],outputRange:[-APP_MOTION.distance,0]})}]},panel:{opacity:progress,transform:[{translateY:progress.interpolate({inputRange:[0,1],outputRange:[APP_MOTION.distance,0]})}]} };
 }

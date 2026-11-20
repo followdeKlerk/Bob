@@ -1,7 +1,7 @@
 jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useDerivedValue:(fn:any)=>({get value(){return fn();}}),useFrameCallback:()=>require('react').useRef({setActive:jest.fn()}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {Alert,AppState,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform,StyleSheet,View,Modal} from 'react-native';
+import {Alert,AppState,BackHandler,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform,StyleSheet,View,Modal} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
 import {VoiceInputButton} from '../components/voice-input-button';
@@ -9,6 +9,7 @@ import {ModelPicker} from '../components/model-picker';
 import {SettingsHome} from '../components/settings-home';
 import {DraftInput} from '../components/draft-input';
 import {ChatNavigation} from '../components/chat-navigation';
+import {AgentsScreen} from '../components/agents-screen';
 import {NotesScreen} from '../components/notes-screen';
 import {ToolsScreen} from '../components/tools-screen';
 import App from '../App';
@@ -59,11 +60,16 @@ function list(root:Renderer.ReactTestInstance){return root.findAll(node=>node.pr
 function draft(root:Renderer.ReactTestInstance){return root.findByProps({accessibilityLabel:'Message draft'});}
 function toolHeader(root:Renderer.ReactTestInstance){return root.findAll(node=>node.props.accessibilityLabel==='Tool details: read'&&node.props.accessibilityRole==='button'&&!!node.props.style)[0];}
 async function navigateTo(tree:Renderer.ReactTestRenderer,destination:'Chat'|'Notes'|'Workstations'|'Tools'|'Settings'|'Tasks'){
- const notes=tree.root.findAll(node=>node.type===View&&typeof node.props.testID==='string'&&node.props.testID.startsWith('workspace-notes:')&&node.props.pointerEvents==='auto')[0];
- const root=notes??activeHost(tree),navigation=root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false)!;
- if(destination==='Chat'&&(!navigation.props.selected||navigation.props.selected==='Chat'))return;
- if(!navigation.props.open)await act(async()=>button(root,'Menu').props.onPress());
- await act(async()=>button(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!,destination==='Chat'?'Back to chat':destination).props.onPress());
+ for(let i=0;i<10;i++){
+  const notes=tree.root.findAll(node=>node.type===View&&typeof node.props.testID==='string'&&node.props.testID.startsWith('workspace-notes:')&&node.props.pointerEvents==='auto')[0];
+  const root=notes??activeHost(tree),navigation=root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);
+  if(navigation){if(!navigation.props.open)await act(async()=>button(root,'Menu').props.onPress());await act(async()=>button(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!,destination==='Chat'?'Back to chat':destination).props.onPress());return;}
+  const agents=activeHost(tree).findByType(AgentsScreen);
+  if(destination==='Chat'&&!notes&&!agents.props.visible&&activeHost(tree).findByProps({testID:'chat-viewport'}).props.pointerEvents==='auto')return;
+  const label=agents.props.visible&&agents.props.selected?'Back to agent list':root.findAll(node=>node.props.accessibilityLabel==='Back to previous menu'&&typeof node.props.onPress==='function').length?'Back to previous menu':'Back to Sessions';
+  await act(async()=>button(root,label).props.onPress());
+ }
+ throw Error('Could not return to Sessions');
 }
 async function switchBackend(tree:Renderer.ReactTestRenderer,backend:Backend){
  await navigateTo(tree,'Workstations');
@@ -99,7 +105,7 @@ afterEach(()=>{
  for(const [name,value] of previousNative){if(value===undefined)delete NativeModules[name];else NativeModules[name]=value;}
 });
 
-async function mount({emptyA=false,continuous=false,updates={enabled:false},beforeRender}:{emptyA?:boolean;continuous?:boolean;updates?:BuildState;beforeRender?:(fetchMock:jest.SpyInstance)=>void}={}){
+async function mount({emptyA=false,cold=false,continuous=false,updates={enabled:false},beforeRender}:{emptyA?:boolean;cold?:boolean;continuous?:boolean;updates?:BuildState;beforeRender?:(fetchMock:jest.SpyInstance)=>void}={}){
  await AsyncStorage.setItem('backends',JSON.stringify([a,b]));
  await AsyncStorage.setItem('selection',JSON.stringify({backendId:a.backendId,chat:emptyA?undefined:chat}));
  await AsyncStorage.setItem('workstation-selections',JSON.stringify({[a.backendId]:emptyA?undefined:chat,[b.backendId]:chat}));
@@ -148,6 +154,7 @@ async function mount({emptyA=false,continuous=false,updates={enabled:false},befo
  let tree!:Renderer.ReactTestRenderer;
  beforeRender?.(fetchMock);
  await act(async()=>{tree=Renderer.create(<App/>);});
+ if(!cold&&!emptyA){const agents=tree.root.findAllByType(AgentsScreen).find(node=>node.props.visible);if(agents)await act(async()=>agents.props.onOpenSession(chat));}
  const latest=(backend:Backend)=>streams.filter(stream=>stream.url===`${backend.endpoint}/v1/chats/${chat}/events?heartbeats=1&patches=1`).slice(-1)[0];
  const publish=async(backend:Backend,docs:Record<string,unknown>={},items:any[]=entries(backend))=>act(async()=>{
   const stream=latest(backend);expect(stream?.publish).toBeDefined();
@@ -155,6 +162,96 @@ async function mount({emptyA=false,continuous=false,updates={enabled:false},befo
  });
  return {tree,streams,latest,publish,publishNative,publishNativeRaw,notifications,phone,connection,fetchMock,transition,close:async()=>act(async()=>tree.unmount())};
 }
+
+test('cold Sessions, warm resume, chat back and explicit target preserve the draft and drawer ownership',async()=>{
+ const app=await mount({cold:true});
+ try{
+  let root=activeHost(app.tree),agents=root.findByType(AgentsScreen);
+  expect(agents.props.visible).toBe(true);
+  expect(root.findByProps({testID:'chat-viewport'}).props.accessibilityElementsHidden).toBe(true);
+  await act(async()=>button(root,'Menu').props.onPress());
+  expect(app.tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).length).toBeGreaterThan(0);
+  await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Close navigation menu').props.onPress());
+  await act(async()=>agents.props.onOpenSession(chat));
+  root=activeHost(app.tree);expect(root.findByType(AgentsScreen).props.visible).toBe(false);
+  expect(root.findAllByType(ChatNavigation)).toHaveLength(0);
+  const editor=draft(root);await act(async()=>editor.props.onChangeText('Keep this draft'));
+  await app.transition('background');await app.transition('active');
+  expect(root.findByType(AgentsScreen).props.visible).toBe(false);expect(editor.props.value).toBe('Keep this draft');
+  await act(async()=>button(root,'Back to Sessions').props.onPress());
+  expect(root.findByType(AgentsScreen).props.visible).toBe(true);
+  await act(async()=>root.findByType(AgentsScreen).props.onOpenSession(chat));
+  expect(draft(activeHost(app.tree)).props.value).toBe('Keep this draft');
+  await act(async()=>button(activeHost(app.tree),'Back to Sessions').props.onPress());
+  await openNotification(a,chat);
+  expect(activeHost(app.tree).findByType(AgentsScreen).props.visible).toBe(false);
+  expect(draft(activeHost(app.tree)).props.value).toBe('Keep this draft');
+ }finally{await app.close();}
+});
+
+test('Android Back closes the current overlay, drawer, then chat before consuming the Sessions root',async()=>{
+ const listeners=new Set<()=>boolean>();
+ jest.spyOn(BackHandler,'addEventListener').mockImplementation((_event,callback)=>{const fn=callback as ()=>boolean;listeners.add(fn);return{remove:()=>{listeners.delete(fn);}};});
+ const back=async()=>{await act(async()=>{expect([...listeners].reverse().some(fn=>fn())).toBe(true);});};
+ const app=await mount({cold:true});
+ try{
+  let root=activeHost(app.tree);
+  await act(async()=>button(root,'Menu').props.onPress());await back();
+  expect(root.findByType(AgentsScreen).props.visible).toBe(true);
+  expect(root.findByType(ChatNavigation).props.open).toBe(false);
+  await act(async()=>root.findByType(AgentsScreen).props.onOpenSession(chat));root=activeHost(app.tree);
+  await act(async()=>button(root,'Chat actions').props.onPress());
+  expect(app.tree.root.findAllByProps({testID:'overlay-active'}).length).toBeGreaterThan(0);
+  await back();expect(root.findByType(AgentsScreen).props.visible).toBe(false);
+  await back();expect(root.findByType(AgentsScreen).props.visible).toBe(true);
+  await back();expect(root.findByType(AgentsScreen).props.visible).toBe(true);
+ }finally{await app.close();}
+});
+
+test.each(['visible Back','Android Back'] as const)('same-session targeted notification leaves the agent transcript and %s returns to the Sessions list',async(backKind)=>{
+ const listeners=new Set<()=>boolean>();
+ jest.spyOn(BackHandler,'addEventListener').mockImplementation((_event,callback)=>{const fn=callback as ()=>boolean;listeners.add(fn);return{remove:()=>{listeners.delete(fn);}};});
+ const back=async()=>act(async()=>{expect([...listeners].reverse().some(fn=>fn())).toBe(true);});
+ const app=await mount({cold:true,beforeRender:fetchMock=>{
+  const original=fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async(input,init)=>String(input).includes('/agent-overview')?{ok:true,status:200,json:async()=>({backendId:a.backendId,sessions:[{conversationId:chat,title:'Parent',status:'working',agents:[{name:'Helper',conversationId:8,status:'working'}]}]})} as Response:original(input,init));
+ }});
+ try{
+  const root=activeHost(app.tree),agents=()=>root.findByType(AgentsScreen);
+  expect(agents().props.sessions[0].agents[0].conversationId).toBe(8);
+  await act(async()=>button(root,'View agent Helper').props.onPress());
+  expect(agents().props.selected.agent.conversationId).toBe(8);expect(root.findAllByType(ChatNavigation)).toHaveLength(0);
+  await back();expect(agents().props.visible).toBe(true);expect(agents().props.selected).toBeUndefined();
+  await act(async()=>button(root,'View agent Helper').props.onPress());
+  expect(agents().props.selected.agent.conversationId).toBe(8);
+  await openNotification(a,chat);
+  expect(agents().props.visible).toBe(false);expect(root.findAllByType(ChatNavigation)).toHaveLength(0);
+  if(backKind==='Android Back')await back();else await act(async()=>button(root,'Back to Sessions').props.onPress());
+  expect(agents().props.visible).toBe(true);expect(agents().props.selected).toBeUndefined();
+  expect(button(root,'Menu')).toBeDefined();expect(button(root,'View agent Helper')).toBeDefined();
+ }finally{await app.close();}
+});
+
+test.each(['Notes','Workstations','Terminal','Settings','Tools','Tasks','Schedules'] as const)('%s has Back to the Sessions drawer but no app-wide trigger of its own',async destination=>{
+ const app=await mount({cold:true});
+ try{
+  let root=activeHost(app.tree);
+  if(destination==='Schedules')await act(async()=>root.findByType(AgentsScreen).props.onSchedules());
+  else{
+   await act(async()=>button(root,'Menu').props.onPress());
+   const drawer=app.tree.root.findByProps({testID:'overlay-active'});
+   await act(async()=>button(drawer,destination).props.onPress());
+  }
+  const notes=app.tree.root.findAll(node=>node.type===View&&typeof node.props.testID==='string'&&node.props.testID.startsWith('workspace-notes:')&&node.props.pointerEvents==='auto')[0];
+  root=notes??activeHost(app.tree);
+  expect(root.findAllByType(ChatNavigation)).toHaveLength(0);
+  expect(root.findAll(node=>node.props.accessibilityLabel==='Menu'&&typeof node.props.onPress==='function')).toHaveLength(0);
+  await act(async()=>button(root,'Back to previous menu').props.onPress());
+  root=activeHost(app.tree);expect(root.findByType(AgentsScreen).props.visible).toBe(true);expect(root.findByType(AgentsScreen).props.selected).toBeUndefined();
+  await act(async()=>button(root,'Menu').props.onPress());
+  expect(app.tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).length).toBeGreaterThan(0);
+ }finally{await app.close();}
+});
 
 test.each(['pending-read','configure','credential','history-request'] as const)('actual App diagnostic identifies held %s without altering gates or exporting content',async phase=>{
  let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
@@ -342,28 +439,27 @@ test('saved-session hydration starts while appearance is still reading, without 
   expect(spy).toHaveBeenCalledWith('selection');
   expect(app.tree.root.findAllByType(DraftInput)).toHaveLength(0);
   await act(async()=>finish('system'));
+  await act(async()=>activeHost(app.tree).findByType(AgentsScreen).props.onOpenSession(chat));
   expect(host(app.tree,a)).toBeDefined();expect(draft(host(app.tree,a)).props.value).toBe('');
   expect(app.streams).toHaveLength(1);
  }finally{finish('system');await app.close();spy.mockImplementation(get);}
 });
 
-test('unopened Sessions does not mount its native list during startup or typing; first visit is retained',async()=>{
+test('Sessions list and search remain retained across chat visits',async()=>{
  const app=await mount();
  try{
   const first=host(app.tree,a),editor=draft(first);
-  expect(first.findAllByProps({testID:'agent-session-tree'})).toHaveLength(0);
+  expect(first.findAllByProps({testID:'agent-session-tree'}).length).toBeGreaterThan(0);
   await act(async()=>editor.props.onChangeText('Preserved performance draft'));
-  expect(first.findAllByProps({testID:'agent-session-tree'})).toHaveLength(0);
-  await act(async()=>button(first,'Menu').props.onPress());
-  await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Agents and Sessions').props.onPress());
+  expect(first.findAllByProps({testID:'agent-session-tree'}).length).toBeGreaterThan(0);
+  await act(async()=>button(first,'Back to Sessions').props.onPress());
   const agents=first.findAllByProps({testID:'agent-session-tree'})[0];expect(agents).toBeDefined();
   const search=first.findByProps({accessibilityLabel:'Search agents and sessions'});
   await act(async()=>search.props.onChangeText('synthetic'));
   await navigateTo(app.tree,'Chat');
   expect(first.findAllByProps({testID:'agent-session-tree'})[0]).toBe(agents);
   expect(draft(first)).toBe(editor);expect(editor.props.value).toBe('Preserved performance draft');
-  await act(async()=>button(first,'Menu').props.onPress());
-  await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Agents and Sessions').props.onPress());
+  await act(async()=>button(first,'Back to Sessions').props.onPress());
   expect(first.findAllByProps({testID:'agent-session-tree'})[0]).toBe(agents);
   expect(first.findByProps({accessibilityLabel:'Search agents and sessions'}).props.value).toBe('synthetic');
  }finally{await app.close();}
@@ -1058,7 +1154,7 @@ test('expanded editor and library/Settings Back preserve draft and deactivate di
   await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Collapse message editor').props.onPress());expect(voice.props.active).toBe(true);
   await navigateTo(app.tree,'Settings');expect(voice.props.active).toBe(false);
   await act(async()=>button(root,'Appearance').props.onPress());await act(async()=>button(root,'Back to previous menu').props.onPress());expect(root.findAllByType(SettingsHome)).toHaveLength(1);
-  await act(async()=>button(root,'Back to previous menu').props.onPress());expect(voice.props.active).toBe(true);
+  await act(async()=>button(root,'Back to previous menu').props.onPress());expect(voice.props.active).toBe(false);await navigateTo(app.tree,'Chat');expect(voice.props.active).toBe(true);
   expect(draft(root)).toBe(editor);expect(list(root)).toBe(history);expect(editor.props.value).toContain('Editable long draft');
  }finally{await app.close();}
 });

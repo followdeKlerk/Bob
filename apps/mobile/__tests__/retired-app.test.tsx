@@ -55,13 +55,20 @@ function button(tree:Renderer.ReactTestRenderer,label:string){const owner=tree.r
 async function press(tree:Renderer.ReactTestRenderer,label:string){await act(async()=>button(tree,label).props.onPress());}
 async function navigate(tree:Renderer.ReactTestRenderer,destination:string){
  if(destination==='Sessions')destination='Agents';
- const menu=activeRoot(tree).findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false)!;
- await act(async()=>menu.props.onSelect(destination));
+ for(let i=0;i<10;i++){
+  const root=activeRoot(tree),menu=root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);
+  if(menu){if(destination!=='Agents')await act(async()=>menu.props.onSelect(destination));return;}
+  const agents=root.findByType(AgentsScreen);
+  if(destination==='Chat'&&!agents.props.visible&&root.findByProps({testID:'chat-viewport'}).props.pointerEvents==='auto')return;
+  const label=agents.props.visible&&agents.props.selected?'Back to agent list':button(tree,'Back to previous menu')?'Back to previous menu':'Back to Sessions';
+  await press(tree,label);
+ }
+ throw Error('Could not return to Sessions');
 }
 async function mount(chat?:number){
  await AsyncStorage.setItem('backends',JSON.stringify([a,b]));
  await AsyncStorage.setItem('selection',JSON.stringify({backendId:a.backendId,chat}));
- let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});return tree;
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});if(chat)await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onOpenSession(chat));return tree;
 }
 async function switchBackend(tree:Renderer.ReactTestRenderer){
  await navigate(tree,'Workstations');
@@ -254,7 +261,7 @@ test('ordinary chat still sends with subagents and exposes model, settings and a
   await act(async()=>picker.props.onClose());expect(picker.props.visible).toBe(false);
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);
   expect(draft.props.value).toBe('Keep this draft while choosing a model');
-  expect(activeRoot(tree).findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false)!.props.readOnly).toBe(false);
+  expect(activeRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);expect(button(tree,'Back to Sessions')).toBeDefined();
  }finally{await act(async()=>tree.unmount());}
 });
 

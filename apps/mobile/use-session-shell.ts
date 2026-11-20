@@ -102,7 +102,7 @@ export function useSessionShell(){
       if(lastBackend&&validChat(selected?.chat))lastChats[lastBackend.backendId]=selected.chat;
       remembered.current=lastChats;setBackends(list);setNotifyEnabled(notifications!=='false');
       const value=lastBackend??list[0];
-      if(value)selectSession({backendId:value.backendId,chat:lastChats[value.backendId]},'Chat',false);
+      if(value)selectSession({backendId:value.backendId,chat:lastChats[value.backendId]},'Agents',false);
       setReady(true);recordAppEvent('startup.session-ready');startupShell.mark('shell-ready');
     }).catch(()=>{diagnostic('error');if(alive)setStartupError('Saved workstations could not be opened on this phone. Nothing was removed. Retry to read them again.');});
     return()=>{alive=false;};
