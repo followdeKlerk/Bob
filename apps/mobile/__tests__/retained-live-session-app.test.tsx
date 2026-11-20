@@ -1442,3 +1442,29 @@ test('persisted Codex limits show both rings and details during refresh; an expl
   expect(await AsyncStorage.getItem(key)).toBeNull();
  }finally{await app.close();}
 });
+
+test('Sessions opens saved Agents, Back returns to its tree, and a direct start opens the targeted chat',async()=>{
+ const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
+ const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return Promise.resolve({ok:true,status:200,json:async()=>({conversationId:42})} as Response);return previous(url,options);});}});
+ try{
+  let root=activeHost(app.tree);expect(root.findByType(AgentsScreen).props.visible).toBe(true);
+  await act(async()=>button(root,'Agents').props.onPress());expect(activeHost(app.tree).findByProps({testID:'agent-profiles-screen'})).toBeDefined();
+  await act(async()=>button(activeHost(app.tree),'Back').props.onPress());expect(activeHost(app.tree).findByType(AgentsScreen).props.visible).toBe(true);
+  await act(async()=>button(activeHost(app.tree),'Agents').props.onPress());
+  await act(async()=>button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress());
+  expect(activeHost(app.tree).props.testID).toBe(`session-host:${a.backendId}:42`);
+  const starts=app.fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/v1/agent-profiles/saved-agent/start'));expect(starts).toHaveLength(1);expect(JSON.parse(String(starts[0][1]?.body)).requestId).toMatch(/^[0-9a-f-]{36}$/);
+ }finally{await app.close();}
+});
+
+test('a departed workstation cannot be redirected by a late agent start',async()=>{
+ let finish!:(response:Response)=>void;const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
+ const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return new Promise<Response>(resolve=>{finish=resolve;});return previous(url,options);});}});
+ try{
+  await act(async()=>button(activeHost(app.tree),'Agents').props.onPress());await act(async()=>{button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress();await Promise.resolve();});expect(finish).toBeDefined();
+  // Hardware back is intentionally available while a start is pending.
+  await act(async()=>DeviceEventEmitter.emit('hardwareBackPress'));
+  await switchBackend(app.tree,b);expect(activeHost(app.tree).props.testID).toBe(`session-host:${b.backendId}:7`);
+  await act(async()=>finish({ok:true,status:200,json:async()=>({conversationId:42})} as Response));expect(activeHost(app.tree).props.testID).toBe(`session-host:${b.backendId}:7`);
+ }finally{await app.close();}
+});

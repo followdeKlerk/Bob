@@ -27,16 +27,33 @@ export const AgentProfiles=defineDoc<Book>({kind:'bob.agent-profiles',version:1,
 export const MAX_AGENT_PROFILES=200; // Includes archived profiles.
 const clone=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
 export function validateAgentProfile(input:unknown):AgentProfileValue{return AgentProfileValue.parse(input);}
-/** Explicit routes must be configured, available and support the requested reasoning level. Recheck at launch. */
-export async function validateAgentProfileRoute(value:AgentProfileValue,models?:Models):Promise<void>{
+export const AGENT_ROUTE_TIMEOUT_MS=3000;
+type RouteProof={model:string;expiresAt:number}|undefined;
+/** Availability is an external operation: never call this on the Durable commit line. */
+export async function validateAgentProfileRoute(value:AgentProfileValue,models?:Models):Promise<RouteProof>{
  if(!value.route)return;
  if(!models)throw new HttpError(400,'Model registry required for an explicit route');
  const {provider,model,reasoning}=value.route;
  const found=models.getModel(provider,model);
  if(!found || (reasoning&&!getSupportedThinkingLevels(found).includes(reasoning)))throw new HttpError(400,'Unknown model or unsupported reasoning');
- let available;try{available=await models.getAvailable(provider);}catch{throw new HttpError(400,'Model availability cannot be checked');}
- if(!available.some(item=>item.provider===provider&&item.id===model))throw new HttpError(400,'Model is not available');
+ const controller=new AbortController();
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error('deadline'));},AGENT_ROUTE_TIMEOUT_MS);});
+  const available=await Promise.race([models.getAvailable(provider,{signal:controller.signal}),timeout]);
+  if(!available.some(item=>item.provider===provider&&item.id===model))throw new HttpError(400,'Model is not available');
+  return {model:JSON.stringify(found),expiresAt:Date.now()+AGENT_ROUTE_TIMEOUT_MS};
+ }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(400,'Model availability cannot be checked');}
+ finally{if(timer)clearTimeout(timer);}
 }
+/** A proof is short-lived and bound to the exact synchronous model catalog entry. */
+export function checkAgentRouteProof(value:AgentProfileValue,models:Models|undefined,proof:RouteProof):void{
+ if(!value.route)return;
+ const model=models?.getModel(value.route.provider,value.route.model);
+ if(!proof||Date.now()>proof.expiresAt||!model||JSON.stringify(model)!==proof.model)throw new HttpError(409,'Model availability changed; retry');
+}
+export type MutationFence=()=>void;
+const noFence:MutationFence=()=>{};
 export async function listAgentProfiles(library:Conversation):Promise<AgentProfile[]>{
  return library.commit(async tx=>clone(Object.values((await tx.doc(AgentProfiles,library.id)).profiles)),ctx);
 }
@@ -48,17 +65,17 @@ export async function readAgentForLaunch(library:Conversation,id:unknown):Promis
  const key=Id.parse(id);
  return library.commit(async tx=>{const p=(await tx.doc(AgentProfiles,library.id)).profiles[key];if(!p||p.archived)throw new HttpError(404,'Agent profile not found');return clone(p);},ctx);
 }
-export async function createAgentProfile(library:Conversation,input:unknown,models?:Models):Promise<AgentProfile>{
- const value=validateAgentProfile(input);await validateAgentProfileRoute(value,models);
- return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id);if(Object.keys(book.profiles).length>=MAX_AGENT_PROFILES)throw new HttpError(409,'Agent profile limit reached');const id=randomUUID();const profile:AgentProfile={...value,id,revision:1,archived:false,updatedAt:Date.now()};book.profiles[id]=profile;return clone(profile);},ctx);
+export async function createAgentProfile(library:Conversation,input:unknown,models?:Models,fence:MutationFence=noFence):Promise<AgentProfile>{
+ const value=validateAgentProfile(input),proof=await validateAgentProfileRoute(value,models);
+ return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id);if(Object.keys(book.profiles).length>=MAX_AGENT_PROFILES)throw new HttpError(409,'Agent profile limit reached');const id=randomUUID();const profile:AgentProfile={...value,id,revision:1,archived:false,updatedAt:Date.now()};checkAgentRouteProof(value,models,proof);book.profiles[id]=profile;fence();return clone(profile);},ctx);
 }
-export async function updateAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown,input:unknown,models?:Models):Promise<AgentProfile>{
- const key=Id.parse(id),revision=Revision.parse(expectedRevision),value=validateAgentProfile(input);await validateAgentProfileRoute(value,models);
- return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.profiles[key];if(!old)throw new HttpError(404,'Agent profile not found');if(old.revision!==revision)throw new HttpError(409,'Agent profile revision conflict');const profile:AgentProfile={...value,id:key,revision:old.revision+1,archived:old.archived,updatedAt:Date.now()};book.profiles[key]=profile;return clone(profile);},ctx);
+export async function updateAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown,input:unknown,models?:Models,fence:MutationFence=noFence):Promise<AgentProfile>{
+ const key=Id.parse(id),revision=Revision.parse(expectedRevision),value=validateAgentProfile(input),proof=await validateAgentProfileRoute(value,models);
+ return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.profiles[key];if(!old)throw new HttpError(404,'Agent profile not found');if(old.revision!==revision)throw new HttpError(409,'Agent profile revision conflict');const profile:AgentProfile={...value,id:key,revision:old.revision+1,archived:old.archived,updatedAt:Date.now()};checkAgentRouteProof(value,models,proof);book.profiles[key]=profile;fence();return clone(profile);},ctx);
 }
-export async function archiveAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown,archived:unknown):Promise<AgentProfile>{
+export async function archiveAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown,archived:unknown,fence:MutationFence=noFence):Promise<AgentProfile>{
  const key=Id.parse(id),revision=Revision.parse(expectedRevision),flag=z.boolean().parse(archived);
- return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.profiles[key];if(!old)throw new HttpError(404,'Agent profile not found');if(old.revision!==revision)throw new HttpError(409,'Agent profile revision conflict');const profile:AgentProfile={...old,archived:flag,revision:old.revision+1,updatedAt:Date.now()};book.profiles[key]=profile;return clone(profile);},ctx);
+ return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.profiles[key];if(!old)throw new HttpError(404,'Agent profile not found');if(old.revision!==revision)throw new HttpError(409,'Agent profile revision conflict');const profile:AgentProfile={...old,archived:flag,revision:old.revision+1,updatedAt:Date.now()};book.profiles[key]=profile;fence();return clone(profile);},ctx);
 }
 export async function deleteAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown):Promise<void>{
  const key=Id.parse(id),revision=Revision.parse(expectedRevision);

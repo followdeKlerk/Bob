@@ -5,6 +5,8 @@ import {installedDurableVersion} from './recovery.js';
 import {createBtwManager} from './btw.js';
 import {createTerminalManager,type TerminalManager} from './terminal.js';
 import {agentOverview,conversationAgentStatus} from './agent-overview.js';
+import {listAgentProfiles,createAgentProfile,updateAgentProfile,archiveAgentProfile} from './agent-profiles.js';
+import {startAgentProfile} from './agent-profile-start.js';
 import {Schedules,schedulesView,scheduleAlerts,scheduleHealth} from './schedules.js';
 import {RetiredChat,retiredMetadata,isRetired,isRetiredProvider,requireActiveConversation,retiredMessage} from './retired-chat-profile.js';
 import {clientContext,displayContext,INLINE_VISUAL_EMERGENCY_HEIGHT} from './display-context.js';
@@ -157,7 +159,7 @@ export async function serve(
         const inspection=await h.inspect(ctx);
         return send(res,200,{backendId:state.id,releaseId:process.env.BOB_RELEASE_ID,foreground:inspection.tasks.filter(t=>!t.record.background).length+inspection.submissions.length+activeNotes+activeTerminals+btw.activeCount()+voiceAudio.activeCount()});
       }
-      if(state.get('maintenanceHome')&&req.method!=='GET'&&(path.endsWith('/messages')||path==='/v1/peer/message'||path==='/v1/chats'||path==='/v1/notes/sync'||path.endsWith('/voice-audio')||/^\/v1\/chats\/[^/]+\/terminal$/.test(path))&&withMaintenance(state,store=>store.get('draining')))
+      if(state.get('maintenanceHome')&&req.method!=='GET'&&(path.endsWith('/messages')||path==='/v1/peer/message'||path==='/v1/chats'||/^\/v1\/agent-profiles\/[^/]+\/start$/.test(path)||path==='/v1/notes/sync'||path.endsWith('/voice-audio')||/^\/v1\/chats\/[^/]+\/terminal$/.test(path))&&withMaintenance(state,store=>store.get('draining')))
         throw new HttpError(503,'Backend update is waiting for active work; retry after reconnect');
       if (req.method === "POST" && path === "/v1/pair") {
         const p = Pair.parse(await body(req));
@@ -225,6 +227,32 @@ export async function serve(
           }
           return send(res,200,await syncNote(runtime.library,state.id,String(state.authenticate(token)!.id),await body(req,1000000)));
         }finally{activeNotes--;}
+      }
+      if(path==='/v1/agent-profiles'||path.startsWith('/v1/agent-profiles/')){
+        const initial=state.authenticate(token);
+        if(!initial)throw new HttpError(401,'Device authorization required');
+        const deviceId=String(initial.id);
+        const fence=()=>{if(String(state.authenticate(token)?.id??'')!==deviceId)throw new HttpError(401,'Device authorization required');};
+        if(path==='/v1/agent-profiles'){
+          if(req.method==='GET'){const profiles=await listAgentProfiles(runtime.library);fence();return send(res,200,{profiles});}
+          if(req.method==='POST'){const input=await body(req);fence();return send(res,201,{profile:await createAgentProfile(runtime.library,input,runtime.models,fence)});}
+        }
+        const match=/^\/v1\/agent-profiles\/([^/]+)(?:\/(archive|start))?$/.exec(path);
+        if(match){
+          const [,id,action]=match;
+          if(!action&&req.method==='PATCH'){
+            const p=z.object({expectedRevision:z.number(),value:z.unknown()}).strict().parse(await body(req));fence();
+            return send(res,200,{profile:await updateAgentProfile(runtime.library,id,p.expectedRevision,p.value,runtime.models,fence)});
+          }
+          if(action==='archive'&&req.method==='POST'){
+            const p=z.object({expectedRevision:z.number(),archived:z.boolean()}).strict().parse(await body(req));fence();
+            return send(res,200,{profile:await archiveAgentProfile(runtime.library,id,p.expectedRevision,p.archived,fence)});
+          }
+          if(action==='start'&&req.method==='POST'){
+            const p=z.object({requestId:z.string().uuid()}).strict().parse(await body(req));fence();
+            return send(res,200,await startAgentProfile(runtime,state,deviceId,id,p.requestId,fence));
+          }
+        }
       }
       if(path==='/v1/agent-overview'&&req.method==='GET')return send(res,200,await agentOverview(state,h,runtime.library.id,url.searchParams.get('cursor'),z.enum(['all','archived','trash']).optional().parse(url.searchParams.get('filter')??undefined)));
       if(path==='/v1/schedules'&&req.method==='GET')return send(res,200,await schedulesView(h));
