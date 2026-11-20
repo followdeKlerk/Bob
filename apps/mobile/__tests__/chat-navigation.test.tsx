@@ -2,9 +2,11 @@ import {menuThemes} from '../menu-theme';
 jest.mock('react-native/Libraries/AppState/AppState',()=>({__esModule:true,default:{currentState:'active',addEventListener:jest.fn(()=>({remove:jest.fn()}))}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {AppState,Modal,ScrollView,StyleSheet,Text} from 'react-native';
+import {AccessibilityInfo,Animated,AppState,Modal,ScrollView,StyleSheet,Text} from 'react-native';
 import {SectionHeading,SectionActions} from '../components/section-ui';
 import {ChatNavigation} from '../components/chat-navigation';
+import {AppMotionProvider} from '../app-motion';
+import {useDrawerTransition} from '../components/modal-transition';
 import {Menu as NavigationMenu} from 'lucide-react-native';
 jest.mock('lucide-react-native',()=>new Proxy({Menu:()=>null},{get:(icons,name)=>name==='__esModule'?true:icons[name as keyof typeof icons]??(()=>null)}));
 jest.mock('react-native-safe-area-context',()=>({SafeAreaView:require('react-native').View,useSafeAreaInsets:()=>({top:24,bottom:20,left:0,right:0})}));
@@ -203,3 +205,63 @@ test.each(['light','dark'] as const)('%s selected menu row uses a quiet selected
  act(()=>back.props.onPress());expect(onSelect).toHaveBeenCalledWith('Chat');
  await act(async()=>tree.unmount());
  });
+
+test('drawer waits for full-width layout, reverses from its current position, and ignores a superseded exit',async()=>{
+ const phases:{value:Animated.Value;target:number;finish?:(result:{finished:boolean})=>void;stop:jest.Mock}[]=[];
+ const timing=jest.spyOn(Animated,'timing').mockImplementation((value,config)=>{
+  const phase={value:value as Animated.Value,target:config.toValue as number,stop:jest.fn()} as (typeof phases)[number];phases.push(phase);
+  return {start:finish=>{phase.finish=finish as typeof phase.finish;},stop:phase.stop,reset:jest.fn()};
+ });
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(false);
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
+ let transition!:ReturnType<typeof useDrawerTransition>,tree:Renderer.ReactTestRenderer|undefined;
+ function Probe({open}:{open:boolean}){transition=useDrawerTransition(open);return null;}
+ const view=(open:boolean)=><AppMotionProvider active><Probe open={open}/></AppMotionProvider>;
+ const offset=()=>{
+  const x=transition.panel.transform[0]!.translateX as unknown as {__getValue:()=>number};return x.__getValue();
+ };
+ try{
+  await act(async()=>{tree=Renderer.create(view(false));});
+  await act(async()=>tree!.update(view(true)));
+  expect(transition.mounted).toBe(true);
+  expect(transition.panel.opacity).toBe(0);
+  expect(timing).not.toHaveBeenCalled();
+  await act(async()=>transition.onLayout({nativeEvent:{layout:{x:0,y:0,width:300,height:700}}} as any));
+  expect(transition.panel.opacity).toBe(1);
+  expect(offset()).toBe(-316);
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:280,useNativeDriver:true}));
+  const transform=transition.panel.transform[0]!.translateX;
+  await act(async()=>tree!.update(view(true)));
+  expect(transition.panel.transform[0]!.translateX).toBe(transform);
+  expect(timing).toHaveBeenCalledTimes(1);
+  phases[0]!.value.setValue(.7);
+  await act(async()=>tree!.update(view(false)));
+  expect(transition.mounted).toBe(true);
+  expect(offset()).toBeCloseTo(-94.8);
+  expect(phases[1]!.target).toBe(0);
+  phases[1]!.value.setValue(.3);
+  await act(async()=>tree!.update(view(true)));
+  expect(phases[1]!.stop).toHaveBeenCalled();
+  expect(phases[2]!.target).toBe(1);
+  expect(offset()).toBeCloseTo(-221.2);
+  await act(async()=>phases[1]!.finish?.({finished:true}));
+  expect(transition.mounted).toBe(true);
+  await act(async()=>tree!.update(view(false)));
+  await act(async()=>phases.at(-1)?.finish?.({finished:true}));
+  expect(transition.mounted).toBe(false);
+ }finally{if(tree)await act(async()=>tree!.unmount());jest.restoreAllMocks();}
+});
+
+test('drawer honors reduced motion without waiting for layout',async()=>{
+ const timing=jest.spyOn(Animated,'timing');
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(true);
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
+ let transition!:ReturnType<typeof useDrawerTransition>,tree:Renderer.ReactTestRenderer|undefined;
+ function Probe(){transition=useDrawerTransition(true);return null;}
+ try{
+  await act(async()=>{tree=Renderer.create(<AppMotionProvider active><Probe/></AppMotionProvider>);});
+  expect(transition.mounted).toBe(true);
+  expect(transition.panel).toEqual({opacity:1,transform:[{translateX:0}]});
+  expect(timing).not.toHaveBeenCalled();
+ }finally{if(tree)await act(async()=>tree!.unmount());jest.restoreAllMocks();}
+});

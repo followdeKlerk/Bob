@@ -21,12 +21,14 @@ beforeEach(()=>{runs=[];jest.mocked(useAppMotion).mockReturnValue(true);spy=jest
 afterEach(()=>spy.mockRestore());
 const press=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onPress==='function')[0];
 const exit=()=>runs.filter(run=>run.toValue===0).at(-1)!;
+const layoutDrawer=(tree:Renderer.ReactTestRenderer)=>act(()=>tree.root.findAll(n=>n.props.testID==='chat-navigation-sheet'&&typeof n.props.onLayout==='function')[0]!.props.onLayout({nativeEvent:{layout:{width:300,height:700,x:0,y:0}}}));
 
 test('navigation retains a non-owning same-window exit and reverses without delaying selection',async()=>{
  let tree!:Renderer.ReactTestRenderer;const select=jest.fn(),close=jest.fn();
  const render=(open:boolean)=><OverlayHost><ChatNavigation open={open} onOpen={jest.fn()} onClose={close} onSelect={select}/></OverlayHost>;
  await act(async()=>{tree=Renderer.create(render(true));});
  expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+ layoutDrawer(tree);
  act(()=>press(tree,'Tasks').props.onPress());expect(select).toHaveBeenCalledWith('Todos');
  await act(async()=>tree.update(render(false)));
  const oldExit=exit();expect(oldExit).toBeDefined();expect(tree.root.findByProps({testID:'overlay-exiting'}).props.pointerEvents).toBe('none');
@@ -44,6 +46,7 @@ test('real navigation hands ownership to model picker then immediately back to t
  function Harness(){const [nav,setNav]=useState(true),[model,setModel]=useState(false),[draft,setDraft]=useState('exact');return <OverlayHost><TextInput testID="underlying-editor" value={draft} onChangeText={setDraft}/><ChatNavigation open={nav} onOpen={()=>setNav(true)} onClose={()=>setNav(false)} onSelect={choice=>{delivered(choice);setNav(false);setModel(true);}}/><ModelPicker visible={model} models={models} current={{model:{provider:'p',modelId:'m'},thinkingLevel:'medium'}} onClose={()=>setModel(false)} onApply={async()=>setModel(false)}/></OverlayHost>;}
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<Harness/>);});
  const editor=tree.root.findByProps({testID:'underlying-editor'});
+ layoutDrawer(tree);
  act(()=>press(tree,'Tasks').props.onPress());expect(delivered).toHaveBeenCalledWith('Todos');
  const oldExit=exit();expect(tree.root.findAllByType(Modal)).toHaveLength(0);
  const owner=tree.root.findByProps({testID:'overlay-active'});expect(owner.findAllByProps({accessibilityLabel:'Search models'}).length).toBeGreaterThan(0);

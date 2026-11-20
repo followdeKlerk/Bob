@@ -1,5 +1,5 @@
 import {MenuTheme,useMenuTheme} from '../menu-theme';
-import {useModalTransition} from './modal-transition';
+import {useDrawerTransition} from './modal-transition';
 import {useOverlayHost} from './overlay-host';
 import {TouchTarget} from './touch-target';
 import {menuButtonChrome} from '../menu-button-style';
@@ -25,13 +25,13 @@ const destinations:{id:BottomDestination;label?:string;icon:LucideIcon}[]=[
 export function ChatNavigation({open,onOpen,onClose,onSelect,activeAgentCount=0,showTrigger=true,readOnly=false,selected='Chat',framedTrigger=false}:{framedTrigger?:boolean;selected?:BottomDestination;open:boolean;onOpen:()=>void;onClose:()=>void;onSelect:(destination:BottomDestination)=>void;activeAgentCount?:number;showTrigger?:boolean;readOnly?:boolean}){
  const chatTheme=useTheme(),menuTheme=useMenuTheme(),{colors}=menuTheme;
  const triggerStyles=useThemedValue(sTheme),s=sTheme(menuTheme);
- const transition=useModalTransition(open);
+ const transition=useDrawerTransition(open);
  const count=!readOnly&&Number.isSafeInteger(activeAgentCount)&&activeAgentCount>0?activeAgentCount:0;
  const agentActivity=`${count} active ${count===1?'agent':'agents'}`;
  const overlay=<MenuTheme>  <View pointerEvents={open?'auto':'none'} accessibilityElementsHidden={!open} importantForAccessibility={open?'auto':'no-hide-descendants'} style={s.overlay}>
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000088'},transition.backdrop]}/>
     <TouchTarget haptic={false} accessibilityRole="button" accessibilityLabel="Dismiss navigation menu" onPress={onClose} style={StyleSheet.absoluteFill}/>
-    <AnimatedSafeAreaView edges={['top','left','bottom']} testID="chat-navigation-sheet" accessibilityViewIsModal onAccessibilityEscape={onClose} style={[s.sheet,transition.sidePanel]}><View style={{flexShrink:1}}>
+    <AnimatedSafeAreaView edges={['top','left','bottom']} testID="chat-navigation-sheet" onLayout={transition.onLayout} accessibilityViewIsModal onAccessibilityEscape={onClose} style={[s.sheet,transition.panel]}><View style={{flexShrink:1}}>
      <SectionHeading title="Menu"/>
      <SectionBody surfaceColor={colors.background} style={{flex:undefined,flexShrink:1}} footer={<SectionActions overlay leading={<View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>{selected!=='Chat'&&<RoundAction label="Back to chat" onPress={()=>onSelect('Chat')} icon={ArrowLeft}/>}<RoundAction label="Close navigation menu" onPress={onClose} icon={X}/></View>}/>}>{clearance=>
      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content,{paddingBottom:clearance+12}]} style={s.scroll}>
@@ -54,7 +54,7 @@ export function ChatNavigation({open,onOpen,onClose,onSelect,activeAgentCount=0,
     {count>0&&<View testID="chat-menu-agent-badge" style={triggerStyles.badge}><Text typography="ui" style={triggerStyles.badgeText}>{count>99?'99+':count}</Text></View>}
    </View>
   </TouchTarget>}
-  {!hosted&&<Modal visible={open} transparent animationType="none" onRequestClose={()=>{if(open)onClose();}}>{overlay}</Modal>}
+  {!hosted&&<Modal visible={transition.mounted} transparent animationType="none" onRequestClose={()=>{if(open)onClose();}}>{overlay}</Modal>}
  </>;
 }
 const sTheme=themed(({colors,shadows})=>StyleSheet.create({
