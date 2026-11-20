@@ -1,7 +1,7 @@
 jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useDerivedValue:(fn:any)=>({get value(){return fn();}}),useFrameCallback:()=>require('react').useRef({setActive:jest.fn()}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {Alert,AppState,BackHandler,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform,StyleSheet,View,Modal} from 'react-native';
+import {Alert,AppState,BackHandler,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform,StyleSheet,View,Modal,Text as NativeText} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
 import {VoiceInputButton} from '../components/voice-input-button';
@@ -1374,5 +1374,44 @@ test('skill save and archive use exact reviewed values; failed readback preserve
   const confirm=alerts.mock.calls.at(-1)![2]!.find(item=>item.style==='destructive')!;await act(async()=>confirm.onPress!());
   expect(writes[1]).toEqual({field:'skill',name:'example',expected:{...before,markdown:'Edited skill'},value:null});
   expect(root.findByProps({accessibilityLabel:'Skill Markdown'}).props.value).toBe('Edited skill');expect(library.templates).toEqual({keep:'Keep template'});expect(library.instructions).toBe('Keep instructions');
+ }finally{await app.close();}
+});
+
+test('Codex limits are fetched on demand only from the selected Sessions workstation',async()=>{
+ let lateReply:((response:Response)=>void)|undefined,ready=false;
+ const app=await mount({cold:true,beforeRender:fetchMock=>{
+  const previous=fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url:string,options:any)=>{
+   if(url===a.endpoint+'/v1/codex-limits')return new Promise<Response>(resolve=>{lateReply=resolve;});
+   if(url===b.endpoint+'/v1/codex-limits')return Promise.resolve({ok:true,json:async()=>ready?{status:'ok',windows:[{minutes:300,remaining:95,resetsAt:1800000000},{minutes:10080,remaining:0}]}:{status:'missing'}});
+   return previous(url,options);
+  });
+ }});
+ try{
+  const quotaRequests=()=>app.fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/codex-limits'));
+  expect(quotaRequests()).toHaveLength(0);
+  await act(async()=>button(activeHost(app.tree),'Codex usage limits').props.onPress());
+  expect(quotaRequests().map(([url])=>url)).toEqual([a.endpoint+'/v1/codex-limits']);
+  expect(app.tree.root.findByType(Modal).props.visible).toBe(true);
+  await act(async()=>button(app.tree.root,'Close Codex limits').props.onPress());
+  expect(quotaRequests()[0]?.[1]?.signal?.aborted).toBe(true);
+  await switchBackend(app.tree,b);
+  if(!activeHost(app.tree).findByType(AgentsScreen).props.visible)await act(async()=>button(activeHost(app.tree),'Back to Sessions').props.onPress());
+  expect(quotaRequests()).toHaveLength(1);
+  await act(async()=>button(activeHost(app.tree),'Codex usage limits').props.onPress());
+  expect(quotaRequests().map(([url])=>url)).toEqual([a.endpoint+'/v1/codex-limits',b.endpoint+'/v1/codex-limits']);
+  await act(async()=>lateReply?.({ok:true,json:async()=>({status:'ok',windows:[{minutes:300,remaining:95}]})} as Response));
+  const modalText=()=>app.tree.root.findByType(Modal).findAllByType(NativeText).map(node=>[node.props.children].flat(Infinity).filter(part=>typeof part==='string'||typeof part==='number').join('')).join('\n');
+  const output=modalText();
+  expect(output).toContain('Codex CLI was not found on this workstation');
+  expect(output).toContain('Codex CLI account · Example B');
+  expect(output).not.toContain('95% left');
+  ready=true;
+  await act(async()=>button(app.tree.root,'Retry Codex limits').props.onPress());
+  const limits=modalText();
+  for(const label of ['5-hour','Weekly','95% left','0% left','Resets'])expect(limits).toContain(label);
+  await act(async()=>button(app.tree.root,'Close Codex limits').props.onPress());
+  await navigateTo(app.tree,'Chat');
+  expect(activeHost(app.tree).findAll(node=>node.props.accessibilityLabel==='Codex usage limits')).toHaveLength(0);
  }finally{await app.close();}
 });

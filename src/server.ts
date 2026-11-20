@@ -1,3 +1,4 @@
+import {createCodexLimits,type CodexLimits} from './codex-limits.js';
 import {createVoiceAudio,voiceAnswer,type VoiceProvider} from './voice-audio.js';
 import {createSessionActivity} from './session-activity.js';
 import {installedDurableVersion} from './recovery.js';
@@ -105,6 +106,7 @@ export async function serve(
     terminal?: TerminalManager;
     /** Synthetic provider boundary for offline regression tests. */
     voiceProvider?: VoiceProvider;
+    readCodexLimits?:()=>Promise<CodexLimits>;
   }
 ) {
   const host = options.host ?? "127.0.0.1";
@@ -122,6 +124,7 @@ export async function serve(
   const terminal=options.terminal??createTerminalManager(state,{host:options.terminalHost??host});
   const btw=createBtwManager(runtime.models);
   const voiceAudio=createVoiceAudio(state,options.voiceProvider);
+  const codexLimits=createCodexLimits(options.readCodexLimits);
   let activeNotes=0,activeTerminals=0;
   // Upstream ConversationView deliberately contains BUILT-IN docs only.
   // Add Bob's native document snapshots explicitly; never assume watch exposes them.
@@ -179,6 +182,12 @@ export async function serve(
         throw new HttpError(401, "Device authorization required");
       if (req.headers["x-bob-backend"] !== state.id)
         throw new HttpError(409, "Backend identity mismatch");
+      if(path==='/v1/codex-limits'&&req.method==='GET'){
+        const result=await codexLimits();
+        if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
+        res.setHeader('Cache-Control','no-store');
+        return send(res,200,result);
+      }
       if(path==='/v1/push/register'){
         const deviceId=String(state.authenticate(token)!.id);
         if(req.method==='POST'){

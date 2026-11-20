@@ -6,7 +6,7 @@ For setup, see [Install Bob](INSTALL.md).
 
 ## App navigation
 
-Open **Menu** above the message box to switch between:
+A fresh launch opens **Sessions**. Returning to Bob while it is still running keeps your current screen. In chat, **Back to Sessions** returns to the list. Open **Menu** on the Sessions list to switch between:
 
 - **Terminal** — an experimental Mosh terminal for the selected main conversation on a Linux workstation. It requires the native arm64 Android client and host Mosh/tmux prerequisites described below.
 - **Notes** — a notebook shared across conversations on the selected machine.
@@ -15,9 +15,11 @@ Open **Menu** above the message box to switch between:
 - **Tools** — Modules for this conversation and Connections for the selected workstation. Compact cards keep versions and setup details behind a tap.
 - **Settings** — a short index with separate **Appearance**, **Conversation settings**, **Notifications**, **Voice**, **Phone & location**, **Connection**, **Storage & cache**, **App & updates** and **Advanced** pages, plus Schedules. Each submenu has Back; opening a category does not toggle its settings.
 
-Use **Back to chat** in the menu footer to return to your conversation. Skills/instructions pages and the model catalog briefly reuse recent reads in memory to avoid fetching the same lists every time. **Refresh library** reloads the library pages; conversation settings and tool/terminal permissions remain freshly checked.
+Select a session or choose **Back to chat** from the Sessions drawer to return to your conversation. Skills/instructions pages and the model catalog briefly reuse recent reads in memory to avoid fetching the same lists every time. **Refresh library** reloads the library pages; conversation settings and tool/terminal permissions remain freshly checked.
 
 Switching sections keeps your chat draft and reading position. **Settings → Appearance** offers Light, Dark and System themes for chat and menus. Light-mode menu and settings windows use a beige canvas (`#e8dfd0`); Dark mode keeps dark menus, and System follows the phone’s current appearance. Both palettes use coordinated readable controls. Text follows Android's text-size setting. The light theme uses a warm beige background with deeper beige chat bubbles: a richer shade for assistant replies and a slightly lighter shade for owner messages. The selected Menu destination uses a quiet rounded outline and checkmark. Non-chat action buttons share outlined circular icons or matching text pills with a slightly stronger soft shadow, as do existing raised composer and pop-up surfaces; message bubbles and tool rows stay flat. Nunito is bundled offline for chat text, inputs, menus, settings, pickers, editors and app-owned native controls. These surfaces share compact rounded headings, consistent spacing and soft header/footer fades. Search boxes stay directly below page headings; Back/Cancel stays left and primary actions sit before Menu in the bottom controls. Code, raw technical payloads and the terminal retain Nordwand Mono for alignment.
+
+The **Codex usage limits** button beside the Sessions heading reads subscription limits from the Codex CLI account on the selected workstation. It is separate from your Bob login and API billing. The CLI must be on the Bob backend service’s PATH and signed in with ChatGPT under the same workstation user. Bob shows the remaining quota and reset time when Codex reports them; if the CLI or limits are unavailable, Bob says so.
 
 ## Conversation controls
 
