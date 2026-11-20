@@ -2,7 +2,7 @@ import {useEffect,useRef} from 'react';
 import {workstationLabel} from './workstation-label';
 import {AppState,NativeModules,PermissionsAndroid,Platform} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Keychain from 'react-native-keychain';
+import {readBackendCredential} from './backend-credential';
 type Backend={backendId:string;endpoint:string;name:string;alias?:string};
 export async function enableUpdateNotifications(backends:Backend[],askPermission=true,onRegistered?:(backendId:string)=>Promise<void>){
  if(Platform.OS!=='android'||!backends.length||AppState.currentState!=='active')return false;
@@ -11,7 +11,7 @@ export async function enableUpdateNotifications(backends:Backend[],askPermission
  // Activation also reconciles deregistration when Android permission was revoked.
  // Native WorkManager retries registration without blocking pairing or the UI.
  for(const backend of backends){
-  const credential=await Keychain.getGenericPassword({service:`bob.${backend.backendId}`});
+  const credential=await readBackendCredential(backend.backendId);
   if(credential)try{await NativeModules.BobNotifications.activatePush?.(backend.endpoint,backend.backendId,credential.password);}catch{/* Retry on the next activation. */}
  }
  if(Number(Platform.Version)>=33){
@@ -22,14 +22,14 @@ export async function enableUpdateNotifications(backends:Backend[],askPermission
    // A pre-dialog worker may already have completed DELETE while permission was
    // denied. Reconcile after the grant, not only on a future app activation.
    for(const backend of backends){
-    const credential=await Keychain.getGenericPassword({service:`bob.${backend.backendId}`});
+    const credential=await readBackendCredential(backend.backendId);
     if(credential)try{await NativeModules.BobNotifications.activatePush?.(backend.endpoint,backend.backendId,credential.password);}catch{/* Polling still works; retry registration on resume. */}
    }
   }
  }
  let watching=false;
  for(const backend of backends){
-  const credential=await Keychain.getGenericPassword({service:`bob.${backend.backendId}`});
+  const credential=await readBackendCredential(backend.backendId);
   if(credential){await NativeModules.BobNotifications.watchUpdates(backend.endpoint,backend.backendId,credential.password,workstationLabel(backend,backends));await onRegistered?.(backend.backendId);watching=true;}
  }
  return watching;

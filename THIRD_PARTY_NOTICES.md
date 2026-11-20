@@ -1,5 +1,31 @@
 # Third-party notices
 
+## Automatic Pi model catalog
+
+`src/remote-model-catalog.ts` adapts the persisted overlay, conditional revalidation and generation-checked publication design from [Pi remote-catalog-provider.ts, commit e675a0d7f4150fcee66dabbbf890913f6aef9a8b](https://github.com/earendil-works/pi/blob/e675a0d7f4150fcee66dabbbf890913f6aef9a8b/packages/coding-agent/src/core/remote-catalog-provider.ts). Bob retains its pinned SDK and adds bounded parsing, endpoint/schema admission and runtime-owned background refresh; it does not import the upstream CLI.
+
+MIT License
+
+Copyright (c) 2025 Mario Zechner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Experimental Android terminal
 
 The arm64 terminal prototype packages [Mosh 1.4.0](https://github.com/mobile-shell/mosh/tree/mosh-1.4.0) as a separate executable communicating through a pseudo-terminal, not as a JNI-linked copy of its protocol code. Mosh retains its **GPLv3-or-later** terms and the specific upstream OpenSSL exception. Bob's MIT licence does not replace those terms or settle the licensing of a combined distribution. Broader redistribution requires review of the actual combined artefact; this is an owner-tested prototype, not a claim of an MIT-only APK.

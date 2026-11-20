@@ -7,6 +7,8 @@ import {usePhoneTools,type PhoneToolRequest} from './phone-tools';
 import {useKeepConnected} from './keep-connected';
 import {usePhoneLocation} from './use-phone-location';
 import {useAppDiagnostics,recordAppEvent} from './app-diagnostics';
+import {startupShell} from './startup-diagnostics';
+import {useStartupCredential} from './use-startup-credential';
 import {stopSpeech} from './speech';
 import {type BottomDestination} from './components/bottom-tabs';
 import {touchCachedConversation} from './download-cache';
@@ -52,11 +54,12 @@ export function useSessionShell(){
   const selectedKey=useRef({key:activeKey,revision:selection.revision});selectedKey.current={key:activeKey,revision:selection.revision};
   const storageTail=useRef<Promise<unknown>>(Promise.resolve());
   const runtime=useMobileRuntime(backends,scope,backend?.backendId??'');
+  const startupCredential=useStartupCredential(backend,JSON.stringify([activeKey,connectionRevisions[backend?.backendId??'']??0]));
   const context=visible?.scope===activeKey&&visible.revision===selection.revision?visible:undefined;
   // Hidden live sessions never announce phone availability or execute requests.
   const phoneTools=usePhoneTools({backend,chat:context?.ordinaryChat?current?.chat:undefined,requests:context?.ordinaryChat?context.requests:undefined,request:requestBackend});
   const phoneLocation=usePhoneLocation(backend);
-  const keepConnected=useKeepConnected(backend,current?.chat,context?.screen==='Connection');
+  const keepConnected=useKeepConnected(backend,current?.chat,context?.screen==='Connection',startupCredential);
   function selectSession(target:SessionTarget,destination:SessionDestination='Chat',persist=true){
     if(!sessionKey(target))return;
     if(persist)navigationTouched.current=true;
@@ -83,6 +86,7 @@ export function useSessionShell(){
   useEffect(()=>{
     let alive=true;
     setReady(false);setStartupError('');
+    const diagnostic=startupShell.begin('saved-shell');
     void startupRead(async()=>{
       const [profiles,last,rememberedChats,notifications]=await Promise.all(['backends','selection','workstation-selections','notification-opt-in'].map(key=>AsyncStorage.getItem(key)));
       const list=savedBackends(profiles,NativeModules.BobPlatform?.loopbackTesting===true);
@@ -90,6 +94,7 @@ export function useSessionShell(){
       if(notifications!==null&&notifications!=='true'&&notifications!=='false')throw Error('Invalid saved notifications');
       return {list,selected,saved,notifications};
     }).then(({list,selected,saved,notifications})=>{
+      diagnostic();
       if(!alive)return;
       const lastChats:Record<string,number>={};
       for(const value of list){const chat=saved[value.backendId];if(validChat(chat))Object.defineProperty(lastChats,value.backendId,{value:chat,enumerable:true,writable:true,configurable:true});}
@@ -98,8 +103,8 @@ export function useSessionShell(){
       remembered.current=lastChats;setBackends(list);setNotifyEnabled(notifications!=='false');
       const value=lastBackend??list[0];
       if(value)selectSession({backendId:value.backendId,chat:lastChats[value.backendId]},'Chat',false);
-      setReady(true);recordAppEvent('startup.session-ready');
-    }).catch(()=>{if(alive)setStartupError('Saved workstations could not be opened on this phone. Nothing was removed. Retry to read them again.');});
+      setReady(true);recordAppEvent('startup.session-ready');startupShell.mark('shell-ready');
+    }).catch(()=>{diagnostic('error');if(alive)setStartupError('Saved workstations could not be opened on this phone. Nothing was removed. Retry to read them again.');});
     return()=>{alive=false;};
   },[startupAttempt]);
   useEffect(()=>{
@@ -136,6 +141,6 @@ export function useSessionShell(){
     NativeModules.BobNotifications.setAppContext?.(backend?.backendId??'',context?.screen==='Chat'&&!context.drawer?current?.chat??0:0);
   },[backend?.backendId,current?.chat,context?.screen,context?.drawer]);
   const refreshBackend=(id:string)=>setConnectionRevisions(previous=>({...previous,[id]:(previous[id]??0)+1}));
-  return {metadata:metadata.current,ready,startupError,retryStartup,selection,current,context,backends,setBackends,notifyEnabled,setNotifyEnabled,runtime,phoneTools,phoneLocation,keepConnected,selectSession,selectBackend,reportVisible,connectionRevisions,refreshBackend};
+  return {metadata:metadata.current,ready,startupError,retryStartup,selection,current,context,backends,setBackends,notifyEnabled,setNotifyEnabled,runtime,phoneTools,phoneLocation,keepConnected,startupCredential,selectSession,selectBackend,reportVisible,connectionRevisions,refreshBackend};
 }
 export type SessionShell=ReturnType<typeof useSessionShell>;

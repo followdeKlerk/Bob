@@ -1,5 +1,5 @@
 import React from 'react';
-import {Palette,MessageCircle,Bell,Volume2,Smartphone,Wifi,Clock3,Settings,Blocks,Database,BookOpen,FileText} from 'lucide-react-native';
+import {Palette,MessageCircle,Bell,Volume2,Smartphone,Wifi,Clock3,Settings,Database,BookOpen,FileText} from 'lucide-react-native';
 import {SettingsGroup,SettingsRow} from './section-ui';
 import {useTheme} from '../theme';
 
@@ -27,7 +27,6 @@ export function SettingsHome({onOpen,readOnly}:{onOpen:(name:string)=>void;readO
    <SettingsRow title="Connection" icon={Wifi} onPress={()=>onOpen('Connection')}/>
    <SettingsRow title="Storage & cache" icon={Database} onPress={()=>onOpen('Storage & cache')}/>
    <SettingsRow title="App & updates" icon={Settings} onPress={()=>onOpen('App & updates')}/>
-   {!readOnly&&<SettingsRow title="Advanced" icon={Blocks} onPress={()=>onOpen('Advanced')}/>}
   </SettingsGroup>
  </>;
 }

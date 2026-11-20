@@ -11,7 +11,7 @@ import {useSpeechOptions} from './speech-options';
 
 export function VoiceChatButton({state,session,disabled}:{state:VoiceChatState;session:VoiceChatSession;disabled:boolean}){
  const {colors}=useTheme();
- const options=useSpeechOptions(session.capture);
+ const options=useSpeechOptions(session.capture,session);
  const capturing=['preparing','listening','finishing','external'].includes(state.phase);
  const label=state.phase==='listening'?'Finish speaking to Bob':capturing?'Cancel voice capture':state.open?'Speak to Bob':'Start Voice Chat';
  const Icon=state.phase==='listening'?Square:capturing?X:Headphones;

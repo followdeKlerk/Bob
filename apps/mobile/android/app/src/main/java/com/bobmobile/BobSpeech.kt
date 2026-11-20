@@ -20,7 +20,7 @@ import java.util.Locale
 
 // Speaker engine/language/rate and queued playback adapted from Omalauncher Speaker.kt (MIT).
 // Copyright (c) 2026 Simon Schubert and contributors. See upstream/omalauncher/source/LICENSE.
-/** Phone presentation only. Never writes to Durable, a file, or a network endpoint. */
+/** Phone presentation only. Optional Voice Chat PCM uses the authenticated paired backend. */
 class BobSpeech(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context), LifecycleEventListener {
     private val cleanupRegistry get() = NativeSpeechEngineLease.cleanupRegistry
     private val admission get() = NativeSpeechEngineLease.admission
@@ -52,6 +52,7 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
     private val engineLease = SpeechEngineLease<TextToSpeech>({ it.stop() == TextToSpeech.SUCCESS }, { it.shutdown() })
     private val engine: TextToSpeech? get() = engineLease.engine
     private val stopFailure = "Read aloud could not be confirmed stopped. Try Stop again; if it still fails, close Bob completely and reopen before dictating."
+    @Volatile private var pcm: VoicePcmPlayback? = null
     private var generation = 0
     private var active: String? = null
     private var pending: Promise? = null
@@ -66,7 +67,7 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
     private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) { admission.cancel(ticketOwner, ""); main.post { finish("stopped") } }
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) { admission.cancel(ticketOwner, ""); pcm?.cancelTransport(); main.post { finish("stopped") } }
         }
     }
     init { context.addLifecycleEventListener(this) }
@@ -90,7 +91,9 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
         val id = active; active = null
         val promise = pending; pending = null
         parts = emptyList(); index = 0
-        val cleaned = cleanupRegistry.cleanup(engineLease)
+        val pcmCleaned = pcm?.close() ?: true
+        if (pcmCleaned) pcm = null
+        val cleaned = cleanupRegistry.cleanup(engineLease) && pcmCleaned
         val failure = message ?: if (!cleaned) stopFailure else null
         try {
             if (Build.VERSION.SDK_INT >= 26) focus?.let { audio.abandonAudioFocusRequest(it) }
@@ -108,6 +111,72 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
     internal fun stopForCapture(): Boolean = finish("stopped")
     @ReactMethod fun speak(text: String, id: String, promise: Promise) = speakInternal(text, id, null, false, promise)
     @ReactMethod fun speakConfigured(text: String, id: String, key: String, consent: Boolean, promise: Promise) = speakInternal(text, id, key, consent, promise)
+    private fun ashKey(endpoint: String, backend: String): String =
+        "ash:" + ConnectionPolicy.identity(backend) + ":" + PhoneLocationPolicy.endpoint(endpoint, BuildConfig.DEBUG)
+    @ReactMethod fun ashEnabled(endpoint: String, backend: String, promise: Promise) {
+        try { promise.resolve(preferences.ashApproved(ashKey(endpoint, backend))) }
+        catch (_: Exception) { promise.reject("speech", "Invalid paired backend.") }
+    }
+    @ReactMethod fun setAshEnabled(endpoint: String, backend: String, enabled: Boolean, promise: Promise) {
+        try { preferences.setApproved(ashKey(endpoint, backend), enabled); promise.resolve(null) }
+        catch (_: Exception) { promise.reject("speech", "Invalid paired backend.") }
+    }
+    /** Automatic exact-receipt path only. Text and microphone audio are never arguments. */
+    @ReactMethod fun speakVoiceReply(endpoint: String, backend: String, token: String, chat: Double, request: String, id: String, promise: Promise) {
+        val url: java.net.URI
+        try {
+            require(preferences.ashApproved(ashKey(endpoint, backend)))
+            ConnectionPolicy.token(token)
+            require(request.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+            require(id.isNotBlank() && id.length <= 100)
+            url = java.net.URI(PhoneLocationPolicy.endpoint(endpoint, BuildConfig.DEBUG) + "/v1/chats/${ConnectionPolicy.chat(chat)}/operations/$request/voice-audio")
+        } catch (_: Exception) { promise.reject("speech", "Ash is not enabled for this paired backend, or the voice request is invalid."); return }
+        val ticket = admission.claim(ticketOwner, id)
+        if (ticket == null) { promise.reject("speech", "Speech module was closed."); return }
+        main.post {
+            if (!admission.accepts(ticket)) { promise.reject("speech", "Voice playback cancelled."); return@post }
+            if (!NativeSpeechEngineLease.cleanBeforePlayback()) { admission.release(ticket); rejectStop(promise); return@post }
+            if (!foreground || context.currentActivity == null || NativeVoiceCapture.active) {
+                admission.release(ticket); promise.reject("speech", "Finish microphone capture and keep Bob open for voice playback."); return@post
+            }
+            activeTicket = ticket; active = id; pending = promise
+            NativeSpeechEngineLease.owner = this
+            val generationAtStart = generation
+            fun current() = admission.accepts(ticket)
+            val player = VoicePcmPlayback(::current); pcm = player
+            val listener = AudioManager.OnAudioFocusChangeListener { change ->
+                if (change != AudioManager.AUDIOFOCUS_GAIN) { admission.cancel(ticketOwner, id); player.cancelTransport(); main.post { if (generation == generationAtStart) finish("stopped") } }
+            }
+            focusListener = listener
+            try {
+                @Suppress("DEPRECATION")
+                val granted = if (Build.VERSION.SDK_INT >= 26) {
+                    val requestFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attributes)
+                        .setOnAudioFocusChangeListener(listener, main).setAcceptsDelayedFocusGain(false).build()
+                    focus = requestFocus; audio.requestAudioFocus(requestFocus)
+                } else audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { fail("Audio is busy. Ash did not start."); return@post }
+                if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), Context.RECEIVER_NOT_EXPORTED)
+                else context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+                receiverRegistered = true
+                event(id, "starting")
+                Thread({
+                    var success = false
+                    try {
+                        player.play(url, token, backend, { action -> admission.admit(ticket, action) }, {
+                            main.post { if (generation == generationAtStart && current()) { event(id, "speaking"); pending?.resolve(null); pending = null } }
+                        })
+                        success = true
+                    } catch (_: Exception) { /* Never expose transport credentials or response text. */ }
+                    main.post {
+                        if (generation == generationAtStart && current()) {
+                            if (success) finish("done") else fail("Ash playback failed or the stream was incomplete. No automatic replay; the reply remains in chat.")
+                        }
+                    }
+                }, "bob-voice-pcm").start()
+            } catch (_: Exception) { fail("Ash playback could not start. The reply remains in chat.") }
+        }
+    }
     private fun rejectStop(promise: Promise) = promise.reject("speech", stopFailure, Arguments.createMap().apply { putBoolean("stopUnconfirmed", true) })
     private fun speakInternal(text: String, id: String, key: String?, consent: Boolean, promise: Promise) {
         // Public Android constructors may silently bind a fallback engine. Settings do
@@ -219,6 +288,7 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
     @ReactMethod fun stop(id: String, promise: Promise) {
         // Revoke on the caller's thread, NOT when the cleanup runnable finally runs.
         val revoked = if (id.isEmpty()) admission.cancelAll() else admission.cancel(ticketOwner, id)
+        if (id.isEmpty() || revoked != null) pcm?.cancelTransport()
         main.post {
             if ((id.isEmpty() || revoked != null) && !NativeSpeechEngineLease.cleanRevoked()) rejectStop(promise)
             else promise.resolve(null)
@@ -244,10 +314,11 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
         }
     }
     override fun onHostResume() { foreground = true }
-    override fun onHostPause() { foreground = false; admission.cancel(ticketOwner, ""); main.post { finish("stopped") } }
-    override fun onHostDestroy() { foreground = false; admission.close(ticketOwner); main.post { finish("stopped") } }
+    override fun onHostPause() { foreground = false; admission.cancel(ticketOwner, ""); pcm?.cancelTransport(); main.post { finish("stopped") } }
+    override fun onHostDestroy() { foreground = false; admission.close(ticketOwner); pcm?.cancelTransport(); main.post { finish("stopped") } }
     override fun invalidate() {
         admission.close(ticketOwner)
+        pcm?.cancelTransport()
         context.removeLifecycleEventListener(this)
         main.post { finish("stopped") }
         super.invalidate()

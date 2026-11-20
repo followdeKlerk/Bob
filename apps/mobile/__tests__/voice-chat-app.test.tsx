@@ -1,4 +1,4 @@
-jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
+jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useDerivedValue:(fn:any)=>({get value(){return fn();}}),useFrameCallback:()=>require('react').useRef({setActive:jest.fn()}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {Alert,AppState,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform,StyleSheet,Text as NativeText,View} from 'react-native';
@@ -557,4 +557,40 @@ test.each([false,true])('capability checking is silent while admission stays dis
  expect(draft(tree!)).toBe(input);expect(list(tree!)).toBe(history);expect(input.props.editable).toBe(true);
  await act(async()=>{input.props.onChangeText('Retained draft');await flush();});
  expect(input.props.value).toBe('Retained draft');expect(button(tree!,'Send message').props.disabled).toBe(false);expect(posts).toHaveLength(0);
+});
+
+test('actual Voice Chat speech options require disclosed per-phone/backend Ash opt-in, then play the exact operation only',async()=>{
+ let enabled=false;
+ NativeModules.BobSpeech.ashEnabled=jest.fn(async()=>enabled);
+ NativeModules.BobSpeech.setAshEnabled=jest.fn(async(_endpoint:string,_backend:string,value:boolean)=>{enabled=value;});
+ NativeModules.BobSpeech.speakVoiceReply=jest.fn(async()=>{});
+ const alert=jest.spyOn(Alert,'alert');
+ const mounted=await mount();await tap('Start Voice Chat');await tap('Speech options');
+ const option=(label:string)=>mounted.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0];
+ await act(async()=>{option('Voice Chat replies: Android offline').props.onPress();await flush();});
+ expect(enabled).toBe(false);
+ const approval=alert.mock.calls.find(call=>call[0]==='Enable Ash for Voice Chat?')!;
+ expect(approval[1]).toContain('Only public reply text goes to OpenAI');
+ expect(approval[1]).toContain('gpt-realtime-2.1-mini');expect(approval[1]).toContain('Ash at 1.2×');
+ expect(approval[1]).toContain('Usage is billed');expect(approval[1]).toContain('No microphone audio');
+ expect(approval[1]).toContain('manual speaker buttons are unchanged');
+ await act(async()=>{approval[2]!.find(action=>action.text==='Enable Ash')!.onPress!();await flush();});
+ expect(NativeModules.BobSpeech.setAshEnabled).toHaveBeenCalledWith(backend.endpoint,backend.backendId,true);
+ expect(NativeModules.BobVoiceInput.startConfigured).toHaveBeenCalledTimes(1);
+ expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+ await tap('Speak to Bob');await event('final','New explicit turn');await complete(0,150,'Public final reply only');
+ expect(NativeModules.BobSpeech.speakVoiceReply).toHaveBeenCalledWith(backend.endpoint,backend.backendId,'synthetic-token',7,posts[0].requestId,expect.stringContaining('voice-chat-'));
+ expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+ expect(posts).toHaveLength(1);
+});
+
+test('actual App rechecks direct pairing after opted-in voice option lookup and never starts PCM under a replacement identity',async()=>{
+ NativeModules.BobSpeech.ashEnabled=jest.fn(async()=>{
+  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'replacement-device',password:'synthetic-replacement'});
+  return true;
+ });
+ NativeModules.BobSpeech.speakVoiceReply=jest.fn(async()=>{});
+ await mount();await tap('Start Voice Chat');await event('final','Original device turn');await complete(0,151,'Do not speak after pairing changed');
+ expect(NativeModules.BobSpeech.speakVoiceReply).not.toHaveBeenCalled();expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+ expect(root(tree!).findByProps({testID:'voice-chat-phase'}).props.accessibilityLabel).toContain('Pairing changed');
 });

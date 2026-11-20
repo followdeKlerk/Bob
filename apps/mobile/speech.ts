@@ -2,7 +2,8 @@ import {Alert,NativeEventEmitter,NativeModules} from 'react-native';
 import {speechText} from './speech-markdown';
 export {speechText} from './speech-markdown';
 export type SpeechState={id:string|null;phase:'idle'|'starting'|'speaking'|'stopping'|'stop-unconfirmed';message?:string};
-export type SpeechOptions={configuration?:string;networkConsent?:boolean;onError?:(message:string)=>void};
+export type VoiceReplyAudio={endpoint:string;backendId:string;token:string;chat:number;requestId:string};
+export type SpeechOptions={voiceReply?:VoiceReplyAudio;configuration?:string;networkConsent?:boolean;onError?:(message:string)=>void};
 let state:SpeechState={id:null,phase:'idle'},request:string|null=null;
 let sequence=0,revision=0;
 let playbackError:((message:string)=>void)|undefined;
@@ -57,15 +58,20 @@ export async function startSpeech(id:string,text:string,options:SpeechOptions={}
   if(options.onError)options.onError(message);else Alert.alert('Read aloud unavailable',message);
   return false;
  }
- const spoken=speechText(text);
- if(!spoken)return false;
+ const spoken=options.voiceReply?'':speechText(text);
+ if(!options.voiceReply&&!spoken)return false;
  const bridge=NativeModules.BobSpeech;
  if(!bridge){Alert.alert('Read aloud unavailable','Install a Bob Android version with text-to-speech support.');return false;}
  if(state.phase==='stop-unconfirmed'&&!await stopSpeech())return false;
  const playback=`${id}-${++sequence}`,current=++revision;
  ensureEvents();request=playback;playbackError=options.onError;publish({id,phase:'starting'});
  try{
-  if(options.configuration&&bridge.speakConfigured)await bridge.speakConfigured(spoken,playback,options.configuration,false);
+  if(options.voiceReply){
+   if(!bridge.speakVoiceReply)throw Error('Install an updated Bob Android build for Ash.');
+   const audio=options.voiceReply;
+   await bridge.speakVoiceReply(audio.endpoint,audio.backendId,audio.token,audio.chat,audio.requestId,playback);
+  }
+  else if(options.configuration&&bridge.speakConfigured)await bridge.speakConfigured(spoken,playback,options.configuration,false);
   else await bridge.speak(spoken,playback);
   return current===revision&&(request===playback||state.phase==='idle'&&!state.message);
  }catch(error){

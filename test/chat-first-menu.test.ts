@@ -5,17 +5,36 @@ import {readFileSync} from 'node:fs';
 // compiler does not. Cross-component tests require mobile dependencies installed.
 import ts from '../apps/mobile/node_modules/typescript/lib/typescript.js';
 
-function hasJsxProp(source:string,component:string,prop:string):boolean{
+function hasJsxProp(source:string,component:string,prop:string,matches:(value:ts.JsxAttributeValue,file:ts.SourceFile)=>boolean=()=>true):boolean{
  const file=ts.createSourceFile('menu-fixture.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  let found=false;
  const visit=(node:ts.Node)=>{
   if((ts.isJsxOpeningElement(node)||ts.isJsxSelfClosingElement(node))&&node.tagName.getText(file)===component){
-   found ||= node.attributes.properties.some(attribute=>ts.isJsxAttribute(attribute)&&attribute.name.getText(file)===prop&&attribute.initializer!==undefined);
+   found ||= node.attributes.properties.some(attribute=>ts.isJsxAttribute(attribute)&&attribute.name.getText(file)===prop&&attribute.initializer!==undefined&&matches(attribute.initializer,file));
   }
   if(!found)ts.forEachChild(node,visit);
  };
  visit(file);return found;
 }
+
+function hasSectionFooterMenu(source:string):boolean{
+ return hasJsxProp(source,'SectionBody','footer',(value,file)=>{
+  if(!ts.isJsxExpression(value)||!value.expression)return false;
+  const expression=value.expression;
+  const footer=ts.isJsxElement(expression)?expression.openingElement:expression;
+  if(!(ts.isJsxOpeningElement(footer)||ts.isJsxSelfClosingElement(footer))||footer.tagName.getText(file)!=='SectionActions')return false;
+  const props=footer.attributes.properties.filter(ts.isJsxAttribute);
+  return props.some(prop=>prop.name.getText(file)==='overlay'&&prop.initializer===undefined)
+   &&props.some(({name,initializer})=>name.getText(file)==='menu'&&initializer&&ts.isJsxExpression(initializer)&&initializer.expression&&ts.isIdentifier(initializer.expression)&&initializer.expression.text==='sectionMenu');
+ });
+}
+
+test('section overlay footer keeps its menu regardless of JSX prop order',()=>{
+ assert.ok(hasSectionFooterMenu('<SectionBody fadeTop={false} footer={<SectionActions menu={sectionMenu} overlay />}/>'));
+ assert.ok(!hasSectionFooterMenu('<SectionBody footer={<SectionActions menu={otherMenu} overlay />}/>'));
+ assert.ok(!hasSectionFooterMenu('<SectionBody footer={<SectionActions menu={sectionMenu} />}/>'));
+ assert.ok(!hasSectionFooterMenu('<SectionBody><SectionActions menu={sectionMenu} overlay /></SectionBody>'));
+});
 
 test('Bob menu replaces bottom tabs throughout the app; chat-managed configuration stays absent',()=>{
  const app=readFileSync('apps/mobile/App.tsx','utf8');
@@ -31,7 +50,7 @@ test('Bob menu replaces bottom tabs throughout the app; chat-managed configurati
  assert.match(app,/<ToolsScreen\b/);
  assert.doesNotMatch(app,/<BottomTabs\b/);
  assert.match(app,/<ChatNavigation\b/);
- assert.match(app,/<SectionBody footer=\{<SectionActions overlay menu=\{sectionMenu\}/);
+ assert.ok(hasSectionFooterMenu(app),'SectionBody must wire the section menu into its overlay footer');
  assert.doesNotMatch(app,/<SectionHeading[^>]*menu=/);
  for(const section of ['AgentsScreen','NotesScreen','SchedulesScreen','TerminalScreen','SideDrawer'])assert.ok(hasJsxProp(app,section,'menu'),`${section} must receive its own menu prop`);
 });

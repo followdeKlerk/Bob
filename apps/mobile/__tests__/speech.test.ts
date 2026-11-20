@@ -63,3 +63,18 @@ test('old provider-A network consent is rejected before any recipient sees the r
  expect(bridge.speak).not.toHaveBeenCalled();expect(bridge.speakConfigured).not.toHaveBeenCalled();
  expect(onError).toHaveBeenCalledWith(expect.stringContaining('unidentified fallback engine'));
 });
+
+test('manual speaker stays offline after an Ash automatic playback and stale Ash events cannot own it',async()=>{
+ const unsubscribe=subscribeSpeech(()=>{});
+ native.speakVoiceReply=jest.fn(async()=>{});
+ const audio={endpoint:'https://synthetic.ts.net',backendId:'synthetic-backend',token:'test-only',chat:7,requestId:'operation-test'};
+ await startSpeech('automatic','Public reply',{voiceReply:audio});
+ const remoteId=native.speakVoiceReply.mock.calls[0][5];
+ expect(native.speak).not.toHaveBeenCalled();
+ await startSpeech('manual','Manual public text');
+ expect(native.speak).toHaveBeenCalledWith('Manual public text',expect.any(String));
+ expect(native.speakVoiceReply).toHaveBeenCalledTimes(1);
+ callback({id:remoteId,state:'error',message:'late remote failure'});
+ expect(speechSnapshot()).toBe('manual');
+ unsubscribe();
+});

@@ -1,6 +1,9 @@
 import {useEffect,useRef,useState} from 'react';
 import {AppState,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform} from 'react-native';
 import * as Keychain from 'react-native-keychain';
+import {readBackendCredential,retireBackendCredentialRead} from './backend-credential';
+import {startupShell} from './startup-diagnostics';
+import type {StartupCredential} from './startup-credential';
 
 type Backend={backendId:string;endpoint:string;name:string};
 type NativeState={enabled:boolean;running:boolean;status:'off'|'connecting'|'connected'|'reconnecting'|'attention';batteryRestricted:boolean;error?:string};
@@ -21,7 +24,8 @@ type View=NativeState&{key:string;busy:boolean;error:string};
 type Scope={key:string;identity:object;backend:Backend;chat?:number;alive:boolean;active:boolean;refreshing:boolean;busy:boolean;version:number};
 /** Native owns its read-only background stream. This hook never changes phone-tool
  * availability, starts headless JS or resends a pending owner action. */
-export function useKeepConnected(backend?:Backend,chat?:number,visible=false):KeepConnectedState{
+export function useKeepConnected(backend?:Backend,chat?:number,visible=false,startup?:StartupCredential):KeepConnectedState{
+ const startupLatest=useRef(startup);startupLatest.current=startup;
  const key=JSON.stringify([backend?.backendId,backend?.endpoint,chat]),supported=available();
  const selected=useRef({key});if(selected.current.key!==key)selected.current={key};
  const identity=selected.current,scope=useRef<Scope|undefined>(undefined);
@@ -29,19 +33,22 @@ export function useKeepConnected(backend?:Backend,chat?:number,visible=false):Ke
  const valid=(s:Scope)=>s.alive&&scope.current===s&&selected.current===s.identity;
  const foreground=(s:Scope)=>valid(s)&&s.active&&AppState.currentState==='active';
  const publish=(s:Scope,state:Partial<View>)=>{if(valid(s))setView(previous=>({...initial,busy:false,error:'',...(previous.key===s.key?previous:{}),...state,key:s.key}));};
- async function read(s:Scope,version=s.version){const result=parse(await bridge()!.state(s.backend.backendId));if(s.version===version)publish(s,{...result,error:result.error??(result.status==='attention'?'Connection needs attention. Turn it off and enable it again while Bob is open.':'')});return result;}
+ async function read(s:Scope,version=s.version){const result=parse(await bridge()!.state(s.backend.backendId));if(valid(s)&&s.version===version){if(result.status==='attention'&&(result.error===errors.authorization||result.error===errors.identity))startupLatest.current?.invalidate();publish(s,{...result,error:result.error??(result.status==='attention'?'Connection needs attention. Turn it off and enable it again while Bob is open.':'')});}return result;}
  async function refreshScope(s:Scope,reconcile=false){
   if(!foreground(s)||s.busy||s.refreshing)return;
   s.refreshing=true;const version=s.version;
   try{
    const state=await read(s,version);
    if(s.version!==version||!foreground(s)||!s.chat||!state.enabled||(state.running&&!reconcile)||state.status==='attention')return;
-   const auth=await Keychain.getGenericPassword({service:`bob.${s.backend.backendId}`});
+   const credentialTiming=startupShell.begin('native-credential');
+   const initialization=startupLatest.current?.matches(s.backend)?startupLatest.current:undefined;
+   let auth;try{auth=await (initialization?initialization.read():readBackendCredential(s.backend.backendId));credentialTiming(auth?'ok':'error');}catch(error){credentialTiming('error');throw error;}
    if(!foreground(s)||s.version!==version)return;
    if(!auth){publish(s,{error:'Pair this phone with the backend again to resume Keep connected.'});return;}
    // Native rechecks selection and saved opt-in: a delayed credential lookup
    // cannot undo the notification's Turn off action or a backend/chat switch.
-   await bridge()!.start(s.backend.endpoint,s.backend.backendId,auth.password,s.chat,false);
+   const startTiming=startupShell.begin('native-start');
+   try{await bridge()!.start(s.backend.endpoint,s.backend.backendId,auth.password,s.chat,false);startTiming();}catch(error){startTiming('error');throw error;}
    if(valid(s)&&s.version===version)await read(s,version);
   }catch{if(s.version===version)publish(s,{error:'Could not resume Keep connected. Check Android permissions or turn it off and on again.'});}
   finally{s.refreshing=false;}
@@ -67,7 +74,7 @@ export function useKeepConnected(backend?:Backend,chat?:number,visible=false):Ke
   });
   // Do not stop a native owner-enabled connection just because React unmounts.
   // A new selection explicitly retires the old socket; disabling does so below.
-  return()=>{cancelled=true;if(s)s.alive=false;listener.remove();focus.remove();changes.remove();};
+  return()=>{cancelled=true;if(s){s.alive=false;retireBackendCredentialRead(s.backend.backendId);}listener.remove();focus.remove();changes.remove();};
  },[key,supported]);
  useEffect(()=>{
   if(!visible||!supported)return;

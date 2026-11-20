@@ -57,6 +57,53 @@ test('saved preferences remain readable while a payload scan is waiting for stor
  finally{release.resolve();await Promise.all([size,read]);}
 });
 
+test('selected populated payload restoration does not wait for an unrelated global inventory scan',async()=>{
+ chunked('history:alpha:1','selected populated snapshot');rows.set('history:unrelated:2','other');
+ const entered=deferred(),release=deferred();
+ storage.getAllKeys.mockImplementationOnce(async()=>{entered.resolve();await release.promise;return [...rows.keys()];});
+ const scan=policy.getCacheUsage();await entered.promise;
+ let settled=false;const read=history.readHistoryCache('history:alpha:1').then(value=>{settled=true;return value;});
+ try{for(let i=0;i<30;i++)await Promise.resolve();expect(settled).toBe(true);expect(await read).toBe('selected populated snapshot');}
+ finally{release.resolve();await Promise.all([scan,read]);}
+});
+test('selected payload reads precede optional LRU persistence and survive process reopen',async()=>{
+ await history.writeHistoryCache('history:alpha:1','saved populated snapshot');reopen();
+ const entered=deferred(),release=deferred();
+ storage.setItem.mockImplementation(async(key,value)=>{if(key===lruKey){entered.resolve();await release.promise;}rows.set(key,value);});
+ let settled=false;const read=history.readHistoryCache('history:alpha:1').then(value=>{settled=true;return value;});
+ try{for(let i=0;i<40;i++)await Promise.resolve();expect(settled).toBe(true);expect(await read).toBe('saved populated snapshot');}
+ finally{release.resolve();await read;await policy.getCachePreferences();}
+});
+
+test.each(['clear','disable'] as const)('a payload read admitted after queued %s waits for the control boundary',async action=>{
+ chunked('history:alpha:1','must not leak past control');const entered=deferred(),release=deferred();
+ storage.getAllKeys.mockImplementationOnce(async()=>{entered.resolve();await release.promise;return [...rows.keys()];});
+ const scan=policy.getCacheUsage();await entered.promise;
+ const control=action==='clear'?policy.clearDownloadedCache('history'):policy.updateCachePreferences({history:false});
+ let settled=false;const read=history.readHistoryCache('history:alpha:1').then(value=>{settled=true;return value;});
+ try{for(let i=0;i<30;i++)await Promise.resolve();expect(settled).toBe(false);}
+ finally{release.resolve();await scan;await control;}
+ expect(await read).toBeUndefined();
+});
+test('targeted restore retries a replaced manifest without mixing removed and new chunk generations',async()=>{
+ const key='history:alpha:1';chunked(key,'old published snapshot');
+ storage.getMany.mockImplementationOnce(async keys=>{
+  rows.delete(`chunked:${key}:saved:0`);chunked(key,'new complete snapshot','replacement');
+  return Object.fromEntries(keys.map(name=>[name,rows.get(name)??null]));
+ });
+ expect(await history.readHistoryCache(key)).toBe('new complete snapshot');
+ expect(storage.getMany.mock.calls.map(([keys])=>keys)).toEqual([[`chunked:${key}:saved:0`],[`chunked:${key}:replacement:0`]]);
+ expect(storage.getAllKeys).not.toHaveBeenCalled();
+});
+test('targeted restore does not wait for an unrelated transcript write',async()=>{
+ await history.writeHistoryCache('history:alpha:1','selected snapshot');const entered=deferred(),release=deferred();
+ storage.setMany.mockImplementationOnce(async values=>{entered.resolve();await release.promise;for(const [key,value] of Object.entries(values))rows.set(key,value);});
+ const write=history.writeHistoryCache('history:other:2','unrelated new snapshot');await entered.promise;
+ let settled=false;const read=history.readHistoryCache('history:alpha:1').then(value=>{settled=true;return value;});
+ try{for(let i=0;i<30;i++)await Promise.resolve();expect(settled).toBe(true);expect(await read).toBe('selected snapshot');}
+ finally{release.resolve();await Promise.all([write,read]);}
+});
+
 test('overlapping usage requests share one scan, but a later explicit measurement is fresh',async()=>{
  const entered=deferred(),release=deferred();rows.set('history:alpha:1','cached');
  storage.getAllKeys.mockImplementationOnce(async()=>{entered.resolve();await release.promise;return [...rows.keys()];});

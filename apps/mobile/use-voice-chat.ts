@@ -12,6 +12,9 @@ export function useVoiceChat({scope,active,foreground,snapshot,port}:{scope:stri
   send:(text,current)=>callbacks.current.send(text,current),
   read:(path,interest,signal)=>callbacks.current.read(path,interest,signal),
   sameDevice:interest=>callbacks.current.sameDevice(interest),
+  voiceReply:interest=>callbacks.current.voiceReply?.(interest)??Promise.resolve(undefined),
+  ashEnabled:()=>callbacks.current.ashEnabled?.()??Promise.resolve(false),
+  setAshEnabled:enabled=>callbacks.current.setAshEnabled?.(enabled)??Promise.reject(Error('Ash is unavailable.')),
  });
  const session=ref.current;
  useLayoutEffect(()=>{

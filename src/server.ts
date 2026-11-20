@@ -1,3 +1,4 @@
+import {createVoiceAudio,voiceAnswer,type VoiceProvider} from './voice-audio.js';
 import {createSessionActivity} from './session-activity.js';
 import {installedDurableVersion} from './recovery.js';
 import {createBtwManager} from './btw.js';
@@ -102,6 +103,8 @@ export async function serve(
     devPeerLoopback?: boolean;
     /** Injectable process boundary for isolated terminal tests. */
     terminal?: TerminalManager;
+    /** Synthetic provider boundary for offline regression tests. */
+    voiceProvider?: VoiceProvider;
   }
 ) {
   const host = options.host ?? "127.0.0.1";
@@ -118,6 +121,7 @@ export async function serve(
   const streams = new Set<ServerResponse>();
   const terminal=options.terminal??createTerminalManager(state,{host:options.terminalHost??host});
   const btw=createBtwManager(runtime.models);
+  const voiceAudio=createVoiceAudio(state,options.voiceProvider);
   let activeNotes=0,activeTerminals=0;
   // Upstream ConversationView deliberately contains BUILT-IN docs only.
   // Add Bob's native document snapshots explicitly; never assume watch exposes them.
@@ -134,6 +138,13 @@ export async function serve(
     })));
     return { ...view, activity:conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx)), entries:mobileTranscriptEntries(await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,view.entries,subagents)))), work, docs: { ...view.docs, 'bob.chat': {...meta,...await h.snapshot(SessionUI,id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{})}, 'bob.profile': retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{}), 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': await phoneToolsView(h,(await h.conversation(id,ctx))!,deviceId,ctx), 'bob.diagnostics': await diagnosticView(h,(await h.conversation(id,ctx))!,deviceId), 'bob.schedules': Object.fromEntries(Object.values((await h.snapshot(Schedules,ctx))?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
   }
+  // Both operation transports resolve the same device-scoped exact native receipt.
+  async function operationAnswer(id:ConversationId,op:string,deviceId:string){
+    const requestId=`device:${deviceId}:${z.string().uuid().parse(op)}`;
+    const found=await h.commit(tx=>tx.submissionByRequest(id,requestId),ctx);
+    const answer=found?.type==='input'&&found.status==='done'?await h.commit(tx=>tx.entry(found.answer),ctx):undefined;
+    return {requestId,found,answer};
+  }
   const handler = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const url = new URL(req.url ?? "/", "https://bob.invalid"),
@@ -141,9 +152,9 @@ export async function serve(
       if(path==='/internal/update-health'){
         if(!process.env.BOB_HEALTH_TOKEN||req.headers.authorization!=='Bearer '+process.env.BOB_HEALTH_TOKEN)throw new HttpError(401,'Supervisor authorization required');
         const inspection=await h.inspect(ctx);
-        return send(res,200,{backendId:state.id,releaseId:process.env.BOB_RELEASE_ID,foreground:inspection.tasks.filter(t=>!t.record.background).length+inspection.submissions.length+activeNotes+activeTerminals+btw.activeCount()});
+        return send(res,200,{backendId:state.id,releaseId:process.env.BOB_RELEASE_ID,foreground:inspection.tasks.filter(t=>!t.record.background).length+inspection.submissions.length+activeNotes+activeTerminals+btw.activeCount()+voiceAudio.activeCount()});
       }
-      if(state.get('maintenanceHome')&&req.method!=='GET'&&(path.endsWith('/messages')||path==='/v1/peer/message'||path==='/v1/chats'||path==='/v1/notes/sync'||/^\/v1\/chats\/[^/]+\/terminal$/.test(path))&&withMaintenance(state,store=>store.get('draining')))
+      if(state.get('maintenanceHome')&&req.method!=='GET'&&(path.endsWith('/messages')||path==='/v1/peer/message'||path==='/v1/chats'||path==='/v1/notes/sync'||path.endsWith('/voice-audio')||/^\/v1\/chats\/[^/]+\/terminal$/.test(path))&&withMaintenance(state,store=>store.get('draining')))
         throw new HttpError(503,'Backend update is waiting for active work; retry after reconnect');
       if (req.method === "POST" && path === "/v1/pair") {
         const p = Pair.parse(await body(req));
@@ -659,15 +670,23 @@ export async function serve(
           }, ctx);
           return send(res, 202, await submission.status(ctx));
         }
+        const voiceOperation=/^operations\/([^/]+)\/voice-audio$/.exec(action);
+        if(voiceOperation&&req.method==='POST'){
+          if(req.headers['transfer-encoding']||Number(req.headers['content-length']??0)!==0)throw new HttpError(400,'Voice audio accepts no request body');
+          const op=z.string().uuid().parse(voiceOperation[1]);
+          const deviceId=String(state.authenticate(token)!.id);
+          const record=await h.commit(tx=>tx.conversation(id),ctx);
+          if(record?.owner||(await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Voice audio requires an active main conversation');
+          const {requestId,found,answer}=await operationAnswer(id,op,deviceId);
+          const text=voiceAnswer(found,answer,id,requestId);
+          // Receipt reads yield; fence newly started maintenance at the paid boundary.
+          if(state.get('maintenanceHome')&&withMaintenance(state,store=>store.get('draining')))throw new HttpError(503,'Voice audio is waiting for the backend update; no stream started');
+          await voiceAudio.stream(res,deviceId,id,op,text,()=>String(state.authenticate(token)?.id??'')===deviceId);
+          return;
+        }
         if (action.startsWith("operations/") && req.method === "GET") {
-          const op = z.string().uuid().parse(action.slice(11)),
-            requestId = `device:${state.authenticate(token)!.id}:${op}`;
-          const found = await h.commit(
-            (tx) => tx.submissionByRequest(id, requestId),
-            ctx
-          );
+          const {found,answer}=await operationAnswer(id,action.slice(11),String(state.authenticate(token)!.id));
           const question=(await h.snapshot(Questions,id,ctx))?.pending;
-          const answer=found?.type==='input'&&found.status==='done'?await h.commit(tx=>tx.entry(found.answer),ctx):undefined;
           const title=notificationConversationTitle((await h.snapshot(ChatMeta,id,ctx))?.title,id);
           return send(res, 200, { conversationTitle:title, admission: found ?? null, question:question?{id:question.id,text:question.text.slice(0,1000)}:null, reply:notificationReply(answer,id) });
         }
@@ -779,6 +798,7 @@ export async function serve(
     server,
     runtime,
     async close() {
+      voiceAudio.close();
       await sessionActivity.close();
       for (const s of streams) s.end();
       server.close();

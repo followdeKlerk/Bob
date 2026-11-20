@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {AppState} from 'react-native';
-import * as Keychain from 'react-native-keychain';
+import {readBackendCredential,retireBackendCredentialRead} from './backend-credential';
 export type BuildBackend={backendId:string;endpoint:string;name:string};
 export type BuildJob={id:string;status:string;stage:string;action?:'build'|'update'|'rollback';error?:string;conversationId?:number;target?:string};
 export type BuildState={enabled:boolean;reason?:string;message?:string;installCommand?:string;androidBuild?:{configured:boolean;reason?:string};supervisorOnline?:boolean;draining?:boolean;jobs?:BuildJob[];apk?:{releaseId:string;sha256:string;size:number;versionCode:number;versionName:string}};
@@ -11,13 +11,13 @@ export function useBuildStatus(backend?:BuildBackend){
  useEffect(()=>{
   if(!backend)return;
   const source=backend;
-  type Attempt={controller:AbortController;timeout?:ReturnType<typeof setTimeout>};
+  type Attempt={controller:AbortController;timeout?:ReturnType<typeof setTimeout>;credential?:ReturnType<typeof readBackendCredential>};
   let stopped=false,foreground=AppState.currentState==='active',timer:ReturnType<typeof setTimeout>|undefined,attempt:Attempt|undefined;
   json.current='';
   const current=(owned:Attempt)=>!stopped&&foreground&&attempt===owned;
   function retire(){
    const old=attempt;attempt=undefined;
-   if(old){clearTimeout(old.timeout);old.controller.abort();}
+   if(old){clearTimeout(old.timeout);old.controller.abort();if(old.credential)retireBackendCredentialRead(source.backendId,old.credential);}
   }
   function schedule(delay:number){clearTimeout(timer);if(!stopped&&foreground)timer=setTimeout(()=>void poll(),delay);}
   async function poll(){
@@ -32,7 +32,8 @@ export function useBuildStatus(backend?:BuildBackend){
    },12000);
    let working=false;
    try{
-    const c=await Keychain.getGenericPassword({service:`bob.${source.backendId}`});if(!current(owned))return;
+    owned.credential=readBackendCredential(source.backendId);
+    const c=await owned.credential;if(!current(owned))return;
     if(!c)throw Error('Pairing credential unavailable');
     const response=await fetch(`${source.endpoint}/v1/updates`,{headers:{Authorization:`Bearer ${c.password}`,'x-bob-backend':source.backendId},signal:owned.controller.signal});
     if(!current(owned))return;

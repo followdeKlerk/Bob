@@ -13,13 +13,13 @@ type Manifest = {version:1;generation:string;parts:number};
 type Address = {base:string;category:Category;identity:string;chunked:boolean;generation?:string;part?:number};
 type Row = Address & {bytes:number;manifest?:Manifest;unreadable?:boolean};
 let epoch = 0, sequence = 0, preferences:CachePreferences|undefined, recencyDirty=false;
-let preferenceLoad:Promise<CachePreferences>|undefined, policyWrites=0;
+let preferenceLoad:Promise<CachePreferences>|undefined, policyWrites=0, clears=0;
 let usageFlight:{generation:number;job:Promise<CacheUsage>}|undefined;
 let tail:Promise<unknown> = Promise.resolve(), inventory:Map<string,Row>|undefined, recency:string[]|undefined;
 const listeners = new Set<()=>void>();
 
-// Payload access and policy mutations share this boundary. Metadata-only reads
-// need not wait behind transcript scans, but still follow admitted policy writes.
+// Writers and policy mutations share this boundary. Targeted immutable-generation
+// reads need not wait behind unrelated scans, but still follow admitted controls.
 // Control admission advances the epoch even while a native write is pending.
 function serial<T>(run:()=>Promise<T>):Promise<T> {
  const job = tail.then(run); tail = job.catch(()=>{}); return job;
@@ -216,7 +216,7 @@ export function updateCachePreferences(patch:Partial<CachePreferences>):Promise<
  }).finally(()=>{policyWrites--;});
 }
 export function clearDownloadedCache(category:'all'|'chatLists'|'history'):Promise<void> {
- epoch++;
+ epoch++;clears++;
  return serial(async()=>{
   if(!['all','chatLists','history'].includes(category))throw Error('Unknown downloaded cache category');
   const names=(await AsyncStorage.getAllKeys()).filter(key=>{const row=address(key);return row && (category==='all' || row.category===category);});
@@ -225,7 +225,7 @@ export function clearDownloadedCache(category:'all'|'chatLists'|'history'):Promi
   // Keep it across clears: mounted hidden streams must not outrank the selected
   // conversation merely because both start caching again in the new epoch.
   inventory=undefined;notify();
- });
+ }).finally(()=>{clears--;});
 }
 export function getCacheUsage():Promise<CacheUsage> {
  // Retained views and retries may observe the same pending scan. Never add an
@@ -252,22 +252,34 @@ export function getCacheUsage():Promise<CacheUsage> {
  void job.then(finished,finished);
  return job;
 }
-/** Internal common reader; callers must not access managed storage outside this boundary. */
+/** Target only the requested immutable generation, independently of unrelated
+ * cache scans/writes. Control admission still fences both entry and publication.
+ * An old generation may be cleaned up concurrently: retry its manifest once,
+ * never concatenate chunks from different publications or enumerate storage. */
 export function readManagedCache(key:string):Promise<string|undefined> {
  const parsed=address(key), generation=epoch;
  if(!parsed || parsed.chunked)return Promise.resolve(undefined);
- return serial(async()=>{
+ const read=async()=>{
   if(generation!==epoch || !(await loadPreferences())[parsed.category])return;
-  if(parsed.category==='history')await touch(parsed.identity).catch(()=>{});
+  if(generation!==epoch)return;
   let value:string|undefined;
   try{
-   const item=parseManifest(await AsyncStorage.getItem(manifestKey(key)));
-   if(item){const names=chunkKeys(key,item), values=names.length?await AsyncStorage.getMany(names):{};
-    if(names.every(name=>typeof values[name]==='string'))value=names.map(name=>values[name]).join('');}
+   for(let attempt=0;attempt<2;attempt++){
+    const item=parseManifest(await AsyncStorage.getItem(manifestKey(key)));
+    if(!item)break;
+    const names=chunkKeys(key,item), values=names.length?await AsyncStorage.getMany(names):{};
+    if(names.every(name=>typeof values[name]==='string')){value=names.map(name=>values[name]).join('');break;}
+    if(generation!==epoch)return;
+   }
   }catch{/* Try a readable legacy row even if the optional manifest is corrupt. */}
   if(value===undefined)value=await AsyncStorage.getItem(key)??undefined;
-  return generation===epoch?value:undefined;
- }).catch(()=>undefined);
+  if(generation!==epoch)return;
+  // Recency is optional bookkeeping, not a prerequisite for painting saved text.
+  // Queue it before returning so subsequent quota writes still observe the touch.
+  if(parsed.category==='history')void serial(async()=>{if(generation===epoch)await touch(parsed.identity);}).catch(()=>{});
+  return value;
+ };
+ return (policyWrites||clears?serial(read):read()).catch(()=>undefined);
 }
 const pendingWrites=new Map<string,{value:string;generation:number;job:Promise<void>}>();
 /** Internal common writer; one waiting value per key bounds live-update queues. */

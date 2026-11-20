@@ -5,8 +5,12 @@ import {type DraftAttachment} from './components/attachment-thumbnail';
 import {noteLoadedEntries} from './stream-diagnostics';
 import {AppState,DeviceEventEmitter,NativeModules,Platform} from 'react-native';
 import * as Keychain from 'react-native-keychain';
+import {readBackendCredential} from './backend-credential';
+import type {StartupVisit} from './startup-diagnostics';
+import {startupCredentialPath,type StartupCredential} from './startup-credential';
 import {MessageOutbox,type OutgoingMessage} from './message-outbox';
 import {OutboxDelivery,requireDeliveryDevice} from './outbox-delivery';
+import {attachmentProgress,cancelAttachmentUploads,uploadWithProgress} from './attachment-upload-progress';
 import {BackgroundOutbox,type BackgroundPort} from './background-outbox';
 import {recoverBackgroundOutbox,notificationReplyBarriers} from './recover-background-outbox';
 import {syncConnectedNetwork} from './connected-network';
@@ -21,15 +25,20 @@ export async function requestBackend(
     b?:Backend,
     signal?:AbortSignal,
     deliveryDeviceId?:string,
+    diagnostic?:StartupVisit,
+    startup?:StartupCredential,
   ) {
     if (!b) throw Error('Select a backend');
-    const credential = await Keychain.getGenericPassword({
-      service: `bob.${b.backendId}`,
-    });
+    const phases=method!=='GET'?undefined:path==='chats'?['list-credential','list-http'] as const:/^chats\/[0-9]+\/history(?:\?|$)/.test(path)?['history-credential','history-http'] as const:/^chats\/[0-9]+\/configure$/.test(path)?['configure-credential','configure-http'] as const:undefined;
+    const credentialTiming=phases?diagnostic?.begin(phases[0]):undefined;
+    let credential;
+    const initialization=method==='GET'&&startupCredentialPath(path)&&startup?.matches(b)?startup:undefined;
+    try{credential=await (initialization?initialization.read():method==='GET'?readBackendCredential(b.backendId):Keychain.getGenericPassword({service:`bob.${b.backendId}`}));credentialTiming?.(credential?'ok':'error');}catch(error){credentialTiming?.('error');throw error;}
     if(deliveryDeviceId!==undefined)requireDeliveryDevice(deliveryDeviceId,credential?credential.username:undefined);
     if (!credential) throw Object.assign(Error('Pair again: device credential missing'),{httpStatus:401});
     const deadline=signal?undefined:new AbortController();
     const timeout=deadline?setTimeout(()=>deadline.abort(),20000):undefined;
+    const httpTiming=phases?diagnostic?.begin(phases[1]):undefined;
     try {
     const r = await fetch(b.endpoint + '/v1/' + path, {
       method,
@@ -41,8 +50,9 @@ export async function requestBackend(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal:signal??deadline?.signal,
     });
-    return await responseData(r);
-    }finally{if(timeout)clearTimeout(timeout);}
+    if((r.status===401||r.status===403)&&startup?.matches(b))startup.invalidate();
+    const result=await responseData(r);httpTiming?.();return result;
+    }catch(error){httpTiming?.('error');throw error;}finally{if(timeout)clearTimeout(timeout);}
   }
 
 /** One process-level owner for delivery and native queue recovery. Retained
@@ -61,7 +71,8 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
     noteLoadedEntries([...loaded.current.values()].reduce((sum,value)=>sum+value,0));
   },[]);
   const [outbox]=useState(()=>new MessageOutbox());
-  const [backgroundOutbox]=useState(()=>NativeModules.BobOutbox?new BackgroundOutbox(NativeModules.BobOutbox as BackgroundPort,async id=>{const value=await Keychain.getGenericPassword({service:`bob.${id}`});return value?value.password:undefined;}):undefined);
+  useEffect(()=>()=>{cancelAttachmentUploads();attachmentProgress.retain([]);},[]);
+  const [backgroundOutbox]=useState(()=>NativeModules.BobOutbox?new BackgroundOutbox(NativeModules.BobOutbox as BackgroundPort,async id=>{const value=await readBackendCredential(id);return value?value.password:undefined;}):undefined);
   const [outgoing,setOutgoing]=useState(outbox.items),[outboxError,setOutboxError]=useState<string>();
   const [backgroundReady,setBackgroundReady]=useState<string[]>([]);
   useEffect(()=>{if(!backgroundOutbox)return;let current=true;setBackgroundReady([]);for(const b of backends)void backgroundOutbox.prepare(b.backendId).then(()=>{if(!current)return;if(backgroundOutbox.ready(b.backendId))setBackgroundReady(ids=>[...ids,b.backendId]);else if(selectedBackend.current===b.backendId)setOutboxError('Pair again: device credential missing');}).catch(()=>{if(current&&selectedBackend.current===b.backendId)setOutboxError('Pair again: device credential unavailable');});return()=>{current=false;};},[backgroundOutbox,backends]);
@@ -78,7 +89,7 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
     const changes=DeviceEventEmitter.addListener('BobOutboxChanged',()=>{void recover();});
     return()=>{current=false;state.remove();focus?.remove();changes.remove();};
   },[backgroundOutbox,outbox]);
-  useEffect(()=>{const sync=()=>{setOutgoing(outbox.items);setOutboxError(outbox.storageError);};sync();return outbox.subscribe(sync);},[outbox]);
+  useEffect(()=>{const sync=()=>{attachmentProgress.retain(outbox.items);setOutgoing(outbox.items);setOutboxError(outbox.storageError);};sync();return outbox.subscribe(sync);},[outbox]);
   useEffect(()=>{
     const native=NativeModules.BobOutbox;if(!native?.setNotificationReplyBarriers)return;
     let current=true;
@@ -114,7 +125,7 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
         const credential=await Keychain.getGenericPassword({service:`bob.${b.backendId}`});
         requireDeliveryDevice(item.foregroundDeviceId!,credential?credential.username:undefined);
         if(!credential)throw Error('Device credential unavailable');
-        await NativeModules.BobFiles.uploadAttachment(file.id,`${b.endpoint}/v1/chats/${item.chat}/artifacts?uploadId=${file.id}`,credential.password,b.backendId,limits.uploadLimit);
+        await uploadWithProgress(item,file,`${b.endpoint}/v1/chats/${item.chat}/artifacts?uploadId=${file.id}`,credential.password,limits.uploadLimit);
       }
     },
     async cleanup(item){for(const file of item.files)await NativeModules.BobFiles.removeAttachment(file.id).catch(()=>{});},

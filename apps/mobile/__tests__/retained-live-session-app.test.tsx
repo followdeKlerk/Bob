@@ -1,4 +1,4 @@
-jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
+jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useDerivedValue:(fn:any)=>({get value(){return fn();}}),useFrameCallback:()=>require('react').useRef({setActive:jest.fn()}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {Alert,AppState,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform,StyleSheet,View,Modal} from 'react-native';
@@ -16,6 +16,9 @@ import {BuildCard} from '../components/build-card';
 import {UpdatePopover} from '../components/update-popover';
 import type {BuildState} from '../use-build-status';
 import {DEFAULT_CACHE_PREFERENCES,getCacheUsage,updateCachePreferences} from '../download-cache';
+import {startupTrace,flushStartupDiagnostics} from '../startup-diagnostics';
+import {StartupCredential} from '../startup-credential';
+import {requestBackend} from '../use-mobile-runtime';
 
 // Mock platform boundaries only: App, shell, runtime, histories and delivery are real.
 jest.mock('react-native-get-random-values',()=>({}));
@@ -96,7 +99,7 @@ afterEach(()=>{
  for(const [name,value] of previousNative){if(value===undefined)delete NativeModules[name];else NativeModules[name]=value;}
 });
 
-async function mount({emptyA=false,continuous=false,updates={enabled:false}}:{emptyA?:boolean;continuous?:boolean;updates?:BuildState}={}){
+async function mount({emptyA=false,continuous=false,updates={enabled:false},beforeRender}:{emptyA?:boolean;continuous?:boolean;updates?:BuildState;beforeRender?:(fetchMock:jest.SpyInstance)=>void}={}){
  await AsyncStorage.setItem('backends',JSON.stringify([a,b]));
  await AsyncStorage.setItem('selection',JSON.stringify({backendId:a.backendId,chat:emptyA?undefined:chat}));
  await AsyncStorage.setItem('workstation-selections',JSON.stringify({[a.backendId]:emptyA?undefined:chat,[b.backendId]:chat}));
@@ -143,6 +146,7 @@ async function mount({emptyA=false,continuous=false,updates={enabled:false}}:{em
   return {ok:true,status:200,json:async()=>data} as Response;
  });
  let tree!:Renderer.ReactTestRenderer;
+ beforeRender?.(fetchMock);
  await act(async()=>{tree=Renderer.create(<App/>);});
  const latest=(backend:Backend)=>streams.filter(stream=>stream.url===`${backend.endpoint}/v1/chats/${chat}/events?heartbeats=1&patches=1`).slice(-1)[0];
  const publish=async(backend:Backend,docs:Record<string,unknown>={},items:any[]=entries(backend))=>act(async()=>{
@@ -151,6 +155,163 @@ async function mount({emptyA=false,continuous=false,updates={enabled:false}}:{em
  });
  return {tree,streams,latest,publish,publishNative,publishNativeRaw,notifications,phone,connection,fetchMock,transition,close:async()=>act(async()=>tree.unmount())};
 }
+
+test.each(['pending-read','configure','credential','history-request'] as const)('actual App diagnostic identifies held %s without altering gates or exporting content',async phase=>{
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ const get=(AsyncStorage.getItem as jest.Mock).getMockImplementation()!;
+ if(phase==='pending-read')jest.spyOn(AsyncStorage,'getItem').mockImplementation(async key=>{if(key===`pending:${a.backendId}:${chat}`)await held;return get(key);});
+ const app=await mount({beforeRender:fetchMock=>{
+   if(phase==='credential')(Keychain.getGenericPassword as jest.Mock).mockImplementation(async()=>{await held;return{username:'synthetic-device',password:'synthetic-token'};});
+   const original=fetchMock.getMockImplementation()!;
+   if(phase==='configure'||phase==='history-request')fetchMock.mockImplementation(async(input:any,init:any)=>{const url=String(input);if(phase==='configure'&&(url.endsWith('/configure')||url.endsWith('/chats'))||phase==='history-request'&&url.includes('/history'))await held;return original(input,init);});
+ }});
+ try{
+   const visit=startupTrace.report().at(-1)!,row=visit.phases.find(p=>p.phase===phase);expect(row?.outcome).toBe('pending');expect(row?.endMs).toBeUndefined();
+   if(phase==='pending-read'||phase==='configure')expect(draft(host(app.tree,a)).props.editable).toBe(false);
+   if(phase==='pending-read'||phase==='credential')expect(app.streams).toHaveLength(0);
+   await act(async()=>{await new Promise<void>(resolve=>setTimeout(resolve,60));});
+   expect(startupTrace.report().at(-1)!.elapsedMs-row!.startMs).toBeGreaterThanOrEqual(50);
+   await act(async()=>release());
+   const done=startupTrace.report().find(v=>v.visit===visit.visit)!.phases.find(p=>p.phase===phase)!;expect(done.outcome).toBe('ok');expect(done.endMs!-done.startMs).toBeGreaterThanOrEqual(50);
+   await app.publish(a);expect(draft(host(app.tree,a)).props.editable).toBe(true);
+   expect(JSON.stringify(startupTrace.report())).not.toMatch(/synthetic-token|synthetic-device|workstation-a|Example A|Synthetic answer|\/example/);
+   expect(app.fetchMock.mock.calls.some(([url])=>String(url).endsWith('/messages'))).toBe(false);
+ }finally{release();await app.close();await flushStartupDiagnostics();}
+});
+
+test('startup investigation: measure serialized secure-store admission independently of HTTP',async()=>{
+ jest.useFakeTimers();
+ const began=Date.now(),reads:{at:number;done?:number}[]=[],requests:{path:string;at:number}[]=[];
+ let tail=Promise.resolve(),startedAt:number|undefined;
+ const app=await mount({continuous:true,beforeRender:fetchMock=>{
+  (Keychain.getGenericPassword as jest.Mock).mockImplementation(()=>{
+   const row={at:Date.now()-began} as {at:number;done?:number};reads.push(row);
+   const result=tail.then(()=>new Promise<void>(resolve=>setTimeout(resolve,100))).then(()=>{row.done=Date.now()-began;return{username:'synthetic-device',password:'synthetic-token'};});
+   tail=result.then(()=>{});return result;
+  });
+  NativeModules.BobConnection.state.mockImplementation(async()=>JSON.stringify({enabled:true,running:startedAt!==undefined,status:startedAt===undefined?'connecting':'connected',batteryRestricted:true}));
+  NativeModules.BobConnection.start.mockImplementation(async()=>{startedAt=Date.now()-began;DeviceEventEmitter.emit('BobConnectionStream',{backendId:a.backendId,conversationId:chat});});
+  const read=NativeModules.BobConnection.readStream.getMockImplementation();
+  NativeModules.BobConnection.readStream.mockImplementation(async(...args:any[])=>startedAt===undefined?JSON.stringify({backendId:a.backendId,conversationId:chat,enabled:true,selected:true,status:'connecting',revision:0,epoch:0}):read(...args));
+  const original=fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async(input,init)=>{requests.push({path:String(input).split('/v1/')[1],at:Date.now()-began});return original(input,init);});
+ }});
+ try{
+  for(let i=0;i<40;i++)await act(async()=>{jest.advanceTimersByTime(100);});
+  console.log('STARTUP_SECURE_STORE_PROBE',JSON.stringify({reads,requests:requests.filter(r=>r.path==='chats'||r.path.includes('history')),startedAt}));
+  expect(list(host(app.tree,a)).props.data.length).toBeGreaterThan(0);
+  expect(startedAt).toBeDefined();
+  expect(startedAt).toBeLessThanOrEqual(300);
+  expect(requests.find(r=>r.path==='chats')!.at).toBeLessThanOrEqual(300);
+ }finally{await app.close();for(let i=0;i<20;i++)await act(async()=>{jest.advanceTimersByTime(100);});await flushStartupDiagnostics();jest.useRealTimers();}
+});
+
+test('shared startup initialization dispatches delayed list/native setup without another decryption wait',async()=>{
+ jest.useFakeTimers();
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ const began=Date.now(),reads:{service:string;at:number}[]=[],requests:{path:string;at:number}[]=[];
+ let tail=Promise.resolve(),startedAt:number|undefined;
+ const cache=require('../download-cache'),readCache=cache.readChatListCache;
+ jest.spyOn(cache,'readChatListCache').mockImplementation(async(...args:any[])=>{await held;return readCache(...args);});
+ const app=await mount({continuous:true,beforeRender:fetchMock=>{
+  (Keychain.getGenericPassword as jest.Mock).mockImplementation(({service})=>{
+   reads.push({service,at:Date.now()-began});
+   const result=tail.then(()=>new Promise<void>(resolve=>setTimeout(resolve,100))).then(()=>({username:'synthetic-device',password:'synthetic-token'}));
+   tail=result.then(()=>{});return result;
+  });
+  NativeModules.BobConnection.state.mockImplementation(async()=>{await held;return JSON.stringify({enabled:true,running:startedAt!==undefined,status:startedAt===undefined?'connecting':'connected',batteryRestricted:true});});
+  NativeModules.BobConnection.start.mockImplementation(async()=>{startedAt=Date.now()-began;DeviceEventEmitter.emit('BobConnectionStream',{backendId:a.backendId,conversationId:chat});});
+  const read=NativeModules.BobConnection.readStream.getMockImplementation();
+  NativeModules.BobConnection.readStream.mockImplementation(async(...args:any[])=>startedAt===undefined?JSON.stringify({backendId:a.backendId,conversationId:chat,enabled:true,selected:true,status:'connecting',revision:0,epoch:0}):read(...args));
+  const original=fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async(input,init)=>{requests.push({path:String(input).split('/v1/')[1],at:Date.now()-began});return original(input,init);});
+ }});
+ try{
+  for(let i=0;i<5;i++)await act(async()=>{jest.advanceTimersByTime(100);});
+  const before=reads.filter(row=>row.service===`bob.${a.backendId}`).length;
+  expect(requests.some(row=>row.path.includes('/history'))).toBe(true);
+  expect(requests.some(row=>row.path==='chats')).toBe(false);
+  expect(startedAt).toBeUndefined();
+  await act(async()=>release());
+  for(let i=0;i<20;i++)await act(async()=>{jest.advanceTimersByTime(100);});
+  const after=reads.filter(row=>row.service===`bob.${a.backendId}`).length;
+  const listAt=requests.find(row=>row.path==='chats')?.at;
+  // Staggered startup consumers must reuse the explicit selected-owner context,
+  // not join a second secure-store queue after their optional setup completes.
+  // Other reads/mutations deliberately remain fresh, so aggregate final read
+  // counts are not a count of startup initialization decryptions.
+  expect(listAt).toBe(500);expect(startedAt).toBe(500);
+  expect(list(host(app.tree,a)).props.data.length).toBeGreaterThan(0);
+  console.log('STARTUP_LATE_READERS_PROBE',JSON.stringify({before,after,listAt,startedAt}));
+ }finally{release();await app.close();for(let i=0;i<20;i++)await act(async()=>{jest.advanceTimersByTime(100);});await flushStartupDiagnostics();jest.useRealTimers();}
+});
+
+test('offline populated reopen renders the exact persisted conversation while an unrelated cache scan is held',async()=>{
+ const cache=require('../download-cache');
+ await cache.updateCachePreferences({...DEFAULT_CACHE_PREFERENCES});
+ const saved={entries:entries(a),docs:{'bob.chat':{profile:{id:'normal'}}},work:[]};
+ await cache.writeManagedCache(`history:${a.backendId}:${chat}`,JSON.stringify(saved));
+ let entered!:()=>void,release!:()=>void;const started=new Promise<void>(resolve=>{entered=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});
+ const getKeys=(AsyncStorage.getAllKeys as jest.Mock).getMockImplementation()!;
+ jest.spyOn(AsyncStorage,'getAllKeys').mockImplementationOnce(async()=>{entered();await held;return getKeys();});
+ const scan=cache.getCacheUsage();await started;
+ const app=await mount({beforeRender:fetchMock=>fetchMock.mockRejectedValue(Error('Synthetic offline'))});
+ try{
+  // The production list is inverted and folds matched tool-result row2 into
+  // its owning tool row1; check the actual reading projection, not raw storage order.
+  expect(list(host(app.tree,a)).props.data.map((row:any)=>row.id)).toEqual([3,1]);
+  expect(list(host(app.tree,a)).props.data[0].model).toEqual(saved.entries[2].model);
+  expect(draft(host(app.tree,a)).props.editable).toBe(true);
+  expect(startupTrace.report().at(-1)!.phases.map(p=>p.phase)).toContain('cached-snapshot-nonempty');
+  expect(app.fetchMock.mock.calls.some(([url])=>String(url).endsWith('/messages'))).toBe(false);
+ }finally{release();await scan;await app.close();await flushStartupDiagnostics();}
+});
+
+test('background during startup initialization preserves recovery without reviving a retired reusable secret',async()=>{
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ const app=await mount({beforeRender:()=>{(Keychain.getGenericPassword as jest.Mock).mockImplementation(async()=>{await held;return{username:'synthetic-device',password:'synthetic-token'};});}});
+ try{
+  await app.transition('background');await act(async()=>release());await app.transition('active');
+  await app.publish(a);expect(draft(host(app.tree,a)).props.editable).toBe(true);
+  expect(list(host(app.tree,a)).props.data.length).toBeGreaterThan(0);
+  expect(app.fetchMock.mock.calls.some(([url])=>String(url).endsWith('/messages'))).toBe(false);
+ }finally{release();await app.close();await flushStartupDiagnostics();}
+});
+test.each([401,403])('startup HTTP %s invalidates reuse while mutations and other endpoint reads remain fresh',async status=>{
+ const owner=new StartupCredential(a),credential=Keychain.getGenericPassword as jest.Mock;
+ credential.mockReset();credential.mockResolvedValue({username:'synthetic-device',password:'synthetic-token'});
+ const network=jest.spyOn(globalThis,'fetch').mockResolvedValue({ok:true,status:200,json:async()=>({items:[]})} as Response);
+ try{
+  await requestBackend('chats','GET',undefined,a,undefined,undefined,undefined,owner);
+  await requestBackend('chats/7/history','GET',undefined,a,undefined,undefined,undefined,owner);
+  expect(credential).toHaveBeenCalledTimes(1);expect(network).toHaveBeenCalledTimes(2);
+  await requestBackend('chats/7/messages','POST',{text:'synthetic'},a,undefined,undefined,undefined,owner);
+  expect(credential).toHaveBeenCalledTimes(2);
+  await requestBackend('chats','GET',undefined,{...a,endpoint:b.endpoint},undefined,undefined,undefined,owner);
+  expect(credential).toHaveBeenCalledTimes(3);
+  network.mockResolvedValueOnce({ok:false,status,json:async()=>({error:'Synthetic rejection'})} as Response);
+  await expect(requestBackend('chats','GET',undefined,a,undefined,undefined,undefined,owner)).rejects.toMatchObject({httpStatus:status});
+  await requestBackend('chats/7/configure','GET',undefined,a,undefined,undefined,undefined,owner);
+  expect(credential).toHaveBeenCalledTimes(4);
+ }finally{owner.retire();}
+});
+
+test.each([false,true])('received %s empty history is distinguished from a slow native stream without fabricating transcript readiness',async empty=>{
+ const app=await mount({continuous:true,beforeRender:fetchMock=>{
+  NativeModules.BobConnection.readStream.mockResolvedValue(JSON.stringify({backendId:a.backendId,conversationId:chat,enabled:true,selected:true,status:'connecting',revision:0,epoch:0}));
+  const original=fetchMock.getMockImplementation()!;
+  if(empty)fetchMock.mockImplementation(async(input,init)=>String(input).includes('/history')?{ok:true,status:200,json:async()=>({backendId:a.backendId,conversationId:chat,coverage:'stored-entries',items:[]})} as Response:original(input,init));
+ }});
+ try{
+  const visit=startupTrace.report().at(-1)!,phases=visit.phases.map(p=>p.phase);
+  expect(phases).toContain(empty?'history-empty':'history-nonempty');
+  expect(phases).toContain('history-http');expect(phases).toContain('history-credential');expect(phases).toContain('native-read');
+  expect(phases.includes('snapshot-received')&&visit.phases.find(p=>p.phase==='snapshot-received')?.outcome==='ok').toBe(false);
+  expect(phases.includes('transcript-commit')).toBe(!empty);
+  expect(list(host(app.tree,a)).props.data.length===0).toBe(empty);
+  expect(app.fetchMock.mock.calls.some(([url])=>String(url).endsWith('/messages'))).toBe(false);
+ }finally{await app.close();await flushStartupDiagnostics();}
+});
 
 test('typing and prose snapshots do not republish unchanged notification labels; real overview titles still publish',async()=>{
  const app=await mount();
@@ -861,8 +1022,11 @@ test('model catalog reopens without another read while conversation config is al
   await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Select Synthetic fast (example)').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'High thinking').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Apply model selection').props.onPress());
   expect(configured.thinkingLevel).toBe('high');expect(configReads).toBe(3);await open();expect(configReads).toBe(4);expect(catalogs).toBe(1);
   await act(async()=>root.findByType(ModelPicker).props.onClose());
-  await navigateTo(app.tree,'Settings');await act(async()=>button(root,'Advanced').props.onPress());await act(async()=>button(root,'Provider connection').props.onPress());await act(async()=>button(root,'Configure backend provider').props.onPress());
-  await navigateTo(app.tree,'Chat');await open();expect(catalogs).toBe(2);expect(configReads).toBe(5);
+  await navigateTo(app.tree,'Settings');expect(root.findAllByProps({accessibilityLabel:'Advanced'})).toHaveLength(0);
+  expect(root.findAllByProps({accessibilityLabel:'Configure backend provider'})).toHaveLength(0);
+  await navigateTo(app.tree,'Chat');await open();expect(catalogs).toBe(1);expect(configReads).toBe(5);
+  expect(configured.model).toEqual({provider:'example',modelId:'fast'});expect(configured.thinkingLevel).toBe('high');
+  expect(app.fetchMock.mock.calls.some(([url,init])=>String(url).endsWith('/provider')&&init?.method==='PUT')).toBe(false);
  }finally{await app.close();}
 });
 

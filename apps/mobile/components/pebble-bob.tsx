@@ -1,41 +1,53 @@
-import React,{useEffect,useId,useRef} from 'react';
-import {Animated,Easing,View} from 'react-native';
-import Svg,{Defs,Ellipse,G,LinearGradient,Path,Stop} from 'react-native-svg';
+import React,{useCallback,useId,useLayoutEffect,useRef} from 'react';
+import {View} from 'react-native';
+import Svg,{Defs,LinearGradient,Path,Stop} from 'react-native-svg';
+import Animated,{useAnimatedProps,useDerivedValue,useFrameCallback,useSharedValue,type FrameInfo} from 'react-native-reanimated';
 import {useAppMotion} from '../app-motion';
+import {useTheme} from '../theme';
+import type {ComposerActivity} from '../composer-activity';
+import {stepWisp,wispPath,WISP_FAMILIES,WISP_PRESETS,type WispState} from './wisp-geometry';
 
-/** Local decorative presence, not a progress indicator or an announcement.
- * One native clock drives breathing and a blink; no network or JS frame loop. */
-export function PebbleBob({active,working}:{active:boolean;working:boolean}) {
- const motion=useAppMotion();
- const phase=useRef(new Animated.Value(0)).current;
- const id='pebble'+useId().replace(/[^a-zA-Z0-9]/g,'');
- useEffect(()=>{
-  phase.stopAnimation();phase.setValue(0);
-  if(!active||!motion)return;
-  const loop=Animated.loop(Animated.timing(phase,{toValue:1,duration:6400,easing:Easing.linear,useNativeDriver:true,isInteraction:false}));
-  loop.start();
-  return()=>{loop.stop();phase.stopAnimation();phase.setValue(0);};
- },[active,motion,phase]);
- const transform=[
-  {translateY:phase.interpolate({inputRange:[0,.5,1],outputRange:[0,working?-1.5:-.5,0]})},
-  {scaleY:phase.interpolate({inputRange:[0,.5,1],outputRange:[1,1.025,1]})},
-  {rotate:phase.interpolate({inputRange:[0,.5,1],outputRange:working?['-2deg','2deg','-2deg']:['0deg','0deg','0deg']})},
- ];
- return <View testID="pebble-bob" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{width:78,height:64,justifyContent:'center'}}>
-  <Animated.View style={{width:78,height:64,transform}}>
-   <Svg width={78} height={64} viewBox="0 0 108 100">
-    <Defs><LinearGradient id={id} x1="15%" y1="0%" x2="80%" y2="100%"><Stop offset="0" stopColor="#D5BEF4"/><Stop offset="0.6" stopColor="#A885CF"/><Stop offset="1" stopColor="#7C58A4"/></LinearGradient></Defs>
-    <Ellipse cx="54" cy="86" rx="26" ry="3" fill="#56416E" opacity={.12}/>
-    <Path d="M25 65C15 53 20 30 35 22C49 12 71 17 81 30C91 43 94 66 79 75C65 85 37 82 25 65Z" fill={`url(#${id})`}/>
-    <Path d="M31 34Q42 22 57 25" fill="none" stroke="#F5ECFF" strokeOpacity={.45} strokeWidth={3} strokeLinecap="round"/>
-    <Path d="M50 62Q54 65 58 62" fill="none" stroke="#49315E" strokeWidth={2} strokeLinecap="round"/>
-   </Svg>
-   <Animated.View style={{position:'absolute',left:0,top:0,width:78,height:64,opacity:phase.interpolate({inputRange:[0,.62,.635,.65,.665,1],outputRange:[1,1,0,0,1,1]})}} pointerEvents="none">
-    <Svg width={78} height={64} viewBox="0 0 108 100"><G fill="#352344"><Ellipse cx="44" cy="51" rx="3.2" ry="4"/><Ellipse cx="63" cy="51" rx="3.2" ry="4"/></G></Svg>
-   </Animated.View>
-   <Animated.View testID="pebble-blink" style={{position:'absolute',left:0,top:0,width:78,height:64,opacity:phase.interpolate({inputRange:[0,.62,.635,.65,.665,1],outputRange:[0,0,1,1,0,0]})}} pointerEvents="none">
-    <Svg width={78} height={64} viewBox="0 0 108 100"><Path d="M42 51h4M61 51h4" fill="none" stroke="#352344" strokeWidth={1.7} strokeLinecap="round"/></Svg>
-   </Animated.View>
-  </Animated.View>
+const AnimatedPath=Animated.createAnimatedComponent(Path);
+/** One UI-thread clock survives activity changes. Only visibility, scope or the
+ * authoritative foreground/accessibility policy can stop/reset it. No JS frames. */
+export function PebbleBob({active,phase,scope}:{active:boolean;phase:ComposerActivity['phase'];scope:string}) {
+ const motion=useAppMotion(),{scheme}=useTheme();
+ const gradient=`wisp-${useId().replace(/:/g,'')}`;
+ const preset=WISP_PRESETS[WISP_FAMILIES[phase]];
+ const latestPreset=useRef(preset);
+ const target=useSharedValue(preset);
+ const state=useSharedValue<WispState>({...preset,phase:0});
+ const tick=useCallback((info:FrameInfo)=>{
+  'worklet';
+  state.value=stepWisp(state.value,target.value,(info.timeSincePreviousFrame??0)/1000);
+ },[state,target]);
+ const frame=useFrameCallback(tick,false);
+ useLayoutEffect(()=>{latestPreset.current=preset;target.value=preset;},[preset,target]);
+ useLayoutEffect(()=>{
+  frame.setActive(false);
+  // JS writes to shared values are asynchronous: never read target back here.
+  state.value={...latestPreset.current,phase:0};
+  if(active&&motion)frame.setActive(true);
+  return()=>{frame.setActive(false);};
+ },[active,motion,scope,frame,state,target]);
+ const paths=useDerivedValue(()=>({main:wispPath(state.value),trail:wispPath(state.value,true)}));
+ const main=useAnimatedProps(()=>({d:paths.value.main,opacity:.78+.22*state.value.glow}));
+ const trail=useAnimatedProps(()=>({d:paths.value.trail,opacity:.24+.18*state.value.glow}));
+ const haze=useAnimatedProps(()=>({d:paths.value.main,opacity:.045+.055*state.value.glow}));
+ const soft=useAnimatedProps(()=>({d:paths.value.main,opacity:.08+.08*state.value.glow}));
+ // A slightly deeper sea-glass edge on light surfaces, a luminous pale core in
+ // both themes. Layered paths avoid unsupported/expensive SVG blur filters.
+ const edge=scheme==='light'?'#398F86':'#8BD9CA',core=scheme==='light'?'#94D6C7':'#D9FFF0';
+ return <View testID="pebble-bob" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{width:78,height:64,justifyContent:'center',alignItems:'center'}}>
+  <Svg testID="wisp-ribbon" width={76} height={42} viewBox="0 0 76 42">
+   <Defs><LinearGradient id={gradient} x1="4" y1="0" x2="72" y2="0" gradientUnits="userSpaceOnUse">
+    <Stop offset={0} stopColor={edge} stopOpacity={0}/><Stop offset={.2} stopColor={edge} stopOpacity={.7}/>
+    <Stop offset={.5} stopColor={core}/><Stop offset={.8} stopColor={edge} stopOpacity={.7}/><Stop offset={1} stopColor={edge} stopOpacity={0}/>
+   </LinearGradient></Defs>
+   <AnimatedPath testID="wisp-haze" animatedProps={haze} fill={`url(#${gradient})`} stroke={`url(#${gradient})`} strokeWidth={7} strokeLinejoin="round"/>
+   <AnimatedPath animatedProps={soft} fill={`url(#${gradient})`} stroke={`url(#${gradient})`} strokeWidth={3} strokeLinejoin="round"/>
+   <AnimatedPath testID="wisp-trail" animatedProps={trail} fill={`url(#${gradient})`}/>
+   <AnimatedPath testID="wisp-main" animatedProps={main} fill={`url(#${gradient})`}/>
+  </Svg>
  </View>;
 }

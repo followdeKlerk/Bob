@@ -3,16 +3,17 @@ import Renderer,{act} from 'react-test-renderer';
 import {AppState,DeviceEventEmitter,NativeModules,PermissionsAndroid,Platform} from 'react-native';
 import * as Keychain from 'react-native-keychain';
 import {useKeepConnected} from '../keep-connected';
+import {StartupCredential} from '../startup-credential';
 jest.mock('react-native-keychain',()=>({getGenericPassword:jest.fn()}));
 jest.mock('react-native/Libraries/AppState/AppState',()=>({__esModule:true,default:{currentState:'active',addEventListener:jest.fn()}}));
 const one={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://one.ts.net',name:'One'},two={backendId:'22222222-2222-4222-8222-222222222222',endpoint:'https://two.ts.net',name:'Two'};
 type State={enabled:boolean;running:boolean;status:string;batteryRestricted:boolean;error?:string};
 let tree:Renderer.ReactTestRenderer|undefined,api:ReturnType<typeof useKeepConnected>,native:any;
-let props:{backend?:typeof one;chat?:number;visible?:boolean},states:Map<string,State>,listeners:Map<string,Set<Function>>,selection:[string,number];
+let props:{backend?:typeof one;chat?:number;visible?:boolean;startup?:StartupCredential},states:Map<string,State>,listeners:Map<string,Set<Function>>,selection:[string,number];
 const state=(patch:Partial<State>={}):State=>({enabled:false,running:false,status:'off',batteryRestricted:true,...patch});
 const saved=(id=one.backendId)=>states.get(id)??state();
 function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>(yes=>resolve=yes);return {resolve,promise};}
-function Fixture(){api=useKeepConnected(props.backend,props.chat,props.visible);return null;}
+function Fixture(){api=useKeepConnected(props.backend,props.chat,props.visible,props.startup);return null;}
 async function mount(changes:Partial<typeof props>={}){props={backend:one,chat:7,...changes};await act(async()=>{tree=Renderer.create(<Fixture/>);});}
 async function update(changes:Partial<typeof props>){props={...props,...changes};await act(async()=>tree!.update(<Fixture/>));}
 async function lifecycle(value:string){await act(async()=>{(AppState as any).currentState=value;for(const listener of listeners.get('change')??[])listener(value);});}
@@ -31,6 +32,25 @@ beforeEach(()=>{
  NativeModules.BobPhoneTools={execute:jest.fn(),setEnabled:jest.fn()};
 });
 afterEach(async()=>{if(tree){await act(async()=>tree!.unmount());tree=undefined;}delete NativeModules.BobConnection;delete NativeModules.BobPhoneTools;jest.restoreAllMocks();jest.useRealTimers();});
+
+test('native resume shares initialized startup after a delayed state read but explicit Enable still reads fresh',async()=>{
+ const startup=new StartupCredential(one);
+ try{
+  await startup.read();const held=deferred<string>();native.state.mockReturnValueOnce(held.promise);
+  states.set(one.backendId,state({enabled:true}));await mount({startup});
+  await act(async()=>held.resolve(JSON.stringify(saved())));
+  expect(Keychain.getGenericPassword).toHaveBeenCalledTimes(1);expect(native.start).toHaveBeenLastCalledWith(one.endpoint,one.backendId,'secret-pairing-token',7,false);
+  await act(async()=>api.toggle());await act(async()=>api.toggle());
+  expect(Keychain.getGenericPassword).toHaveBeenCalledTimes(2);expect(native.start).toHaveBeenLastCalledWith(one.endpoint,one.backendId,'secret-pairing-token',7,true);
+ }finally{startup.retire();}
+});
+test('native authorization rejection invalidates the initialized startup credential',async()=>{
+ const startup=new StartupCredential(one);
+ try{
+  await startup.read();states.set(one.backendId,state({enabled:true,status:'attention',error:'authorization'}));await mount({startup});
+  await startup.read();expect(Keychain.getGenericPassword).toHaveBeenCalledTimes(2);expect(native.start).not.toHaveBeenCalled();
+ }finally{startup.retire();}
+});
 
 test('is off by default and does not retrieve credentials or change phone-tool permissions',async()=>{
  await mount();expect(api.enabled).toBe(false);expect(api.busy).toBe(false);expect(native.select).toHaveBeenCalledWith(one.backendId,7);expect(native.start).not.toHaveBeenCalled();expect(Keychain.getGenericPassword).not.toHaveBeenCalled();expect(NativeModules.BobPhoneTools.setEnabled).not.toHaveBeenCalled();

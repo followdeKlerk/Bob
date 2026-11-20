@@ -1,7 +1,21 @@
+jest.mock('react-native-reanimated',()=>({
+ __esModule:true,default:{createAnimatedComponent:(component:any)=>component},
+ useSharedValue:(value:any)=>require('react').useRef({value}).current,
+ useDerivedValue:(fn:any)=>({get value(){return fn();}}),
+ useAnimatedProps:(fn:any)=>({get current(){return fn();}}),
+ useFrameCallback:jest.fn((callback:any)=>{
+  const React=require('react');const ref=React.useRef(null);
+  if(!ref.current)ref.current={active:false,setActive:jest.fn((active:boolean)=>{ref.current.active=active;})};
+  ref.current.callback=callback;return ref.current;
+ }),
+}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {Animated,StyleSheet} from 'react-native';
 import {PebblePresence} from '../components/pebble-presence';
+import {PebbleBob} from '../components/pebble-bob';
+import {WISP_FAMILIES} from '../components/wisp-geometry';
+import {composerActivity} from '../composer-activity';
 import {MotionSurface} from '../components/motion-surface';
 import {useAppMotion} from '../app-motion';
 import {ThemeContext,tokens} from '../theme-context';
@@ -22,6 +36,8 @@ const factual=(tree:Renderer.ReactTestRenderer,text:string)=>{
  expect(label(tree).props.children).toBe(text);expect(flatten(tree.toJSON())).toBe(text);
  const status=tree.root.findAllByProps({accessibilityLabel:text})[0];
  expect(status.props).toMatchObject({accessible:true,accessibilityRole:'text',accessibilityLiveRegion:'polite'});
+ expect(StyleSheet.flatten(status.props.style)).toEqual({paddingHorizontal:12,paddingVertical:9});
+ expect(status.children).toHaveLength(1);
  expect(tree.root.findAllByProps({testID:'pebble-quip'})).toHaveLength(0);
  expect(jest.getTimerCount()).toBe(0);
 };
@@ -50,6 +66,7 @@ test('phase and scope changes show the latest literal immediately without remoun
   expect(tree.root.findByType(MotionSurface)===speech).toBe(true);
   expect(speech.props.transitionKey).toBe(`${scope}:${phase}`);
   expect(tree.root.findByProps({testID:'pebble-bob'})===avatar).toBe(true);
+  expect(tree.root.findByType(PebbleBob).props).toMatchObject({active:true,phase,scope});
  }
  await act(async()=>tree.unmount());expect(jest.getTimerCount()).toBe(0);
 });
@@ -100,6 +117,34 @@ test('both themes retain foreground status ink and scalable overlay geometry wit
   expect(StyleSheet.flatten(tree.root.findByType(MotionSurface).props.style).height).toBeUndefined();
   expect(StyleSheet.flatten(label(tree).props.style)).toMatchObject({fontSize:13,lineHeight:19,color:tokens[scheme].colors.foreground});
   expect(label(tree).props.numberOfLines).toBeUndefined();expect(label(tree).props.allowFontScaling).not.toBe(false);
+ }
+ await act(async()=>tree.unmount());
+});
+
+test('real observed activities drive ribbon families, including silent idle and animate:false questions',async()=>{
+ const inputs=[
+  [{connection:'Connected',hasConversation:true},'idle','idle'],
+  [{connection:'Connected',hasConversation:true,live:{run:{},generation:{}}},'waiting','think'],
+  [{connection:'Connected',hasConversation:true,live:{run:{},generation:{message:{content:[{type:'thinking',thinking:'private'}]}}}},'thinking','think'],
+  [{connection:'Connected',hasConversation:true,live:{run:{},generation:{message:{content:[{type:'text',text:'Hello'}]}}}},'writing','writing'],
+  [{connection:'Connected',hasConversation:true,live:{run:{},tools:[{status:'running'}]}},'working','tools'],
+  [{connection:'Connected',hasConversation:true,waitingForAnswer:true},'question','idle'],
+  [{connection:'Connected',hasConversation:true,live:{run:{},generation:{retry:{}}}},'retry','think'],
+ ] as const;
+ let tree!:Renderer.ReactTestRenderer;
+ for(const [input,phase,screen] of inputs){
+  const observed=composerActivity(input);
+
+  await act(async()=>{
+   const element=<PebblePresence active scope="real" activity={observed}/>;
+   if(tree)tree.update(element);else tree=Renderer.create(element);
+  });
+  expect(observed.phase).toBe(phase);
+  expect(tree.root.findByType(PebbleBob).props).toMatchObject({active:true,phase,scope:'real'});
+  expect(WISP_FAMILIES[observed.phase]).toBe(screen);
+  expect(tree.root.findByProps({testID:"wisp-ribbon"})).toBeDefined();
+  expect(jest.mocked(Animated.loop)).not.toHaveBeenCalled();
+  if(phase!=='idle')factual(tree,observed.text);
  }
  await act(async()=>tree.unmount());
 });

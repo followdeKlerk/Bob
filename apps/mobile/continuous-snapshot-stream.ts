@@ -1,4 +1,5 @@
 import {DeviceEventEmitter,NativeModules,Platform} from 'react-native';
+import type {StartupVisit} from './startup-diagnostics';
 import {snapshotStream,type SnapshotLifecycle,type SnapshotStream} from './snapshot-stream';
 import {retryDelay} from './network-policy';
 import {noteSnapshot} from './stream-diagnostics';
@@ -21,7 +22,7 @@ function parse(raw:string,scope:Scope):State{
 /** Reads the native stream's latest state, never the network. Native retains one
  * complete snapshot while the UI sleeps; invalidations carry no transcript and
  * are acknowledged/coalesced by readStream. Unmount removes only this observer. */
-export function nativeSnapshotStream(scope:Scope,onSnapshot:(data:string)=>void,onStatus:(status:string)=>void,onReconnect:(()=>void)|undefined,lifecycle:SnapshotLifecycle,onDisabled:()=>void):SnapshotStream{
+export function nativeSnapshotStream(scope:Scope,onSnapshot:(data:string)=>void,onStatus:(status:string)=>void,onReconnect:(()=>void)|undefined,lifecycle:SnapshotLifecycle,onDisabled:()=>void,diagnostic?:StartupVisit):SnapshotStream{
  const bridge=native()!,observerId=`stream-${processId}-${++observerSequence}`;
  let closed=false,foreground=lifecycle.active(),reading=false,dirty=false,visit=0,revision=0,epoch=0,hasSnapshot=false,attempt=0;
  let retry:ReturnType<typeof setTimeout>|undefined;
@@ -38,7 +39,8 @@ export function nativeSnapshotStream(scope:Scope,onSnapshot:(data:string)=>void,
   try{
    while(dirty&&foreground&&!closed){
     dirty=false;const currentVisit=visit;
-    const raw=await bridge.readStream(scope.backendId,scope.chat,observerId,revision);
+    const readTiming=diagnostic?.begin('native-read');
+    let raw;try{raw=await bridge.readStream(scope.backendId,scope.chat,observerId,revision);readTiming?.();}catch(error){readTiming?.('error');throw error;}
     if(closed){release();return;}
     if(!foreground||currentVisit!==visit)continue;
     const value=parse(raw,scope);
@@ -86,17 +88,17 @@ export type ChatSnapshotStream=SnapshotStream&{setContinuous(enabled:boolean):vo
 /** Transport choice is independent of the mounted transcript/draft. Only the
  * selected owner's opt-in uses native continuity; other retained chats keep the
  * existing foreground-only read transport. Older apps retain their safe path. */
-export function chatSnapshotStream(url:string,headers:Record<string,string>,scope:Scope,onSnapshot:(data:string)=>void,onStatus:(status:string)=>void,onReconnect:(()=>void)|undefined,lifecycle:SnapshotLifecycle,continuous=false):ChatSnapshotStream{
+export function chatSnapshotStream(url:string,headers:Record<string,string>,scope:Scope,onSnapshot:(data:string)=>void,onStatus:(status:string)=>void,onReconnect:(()=>void)|undefined,lifecycle:SnapshotLifecycle,continuous=false,diagnostic?:StartupVisit):ChatSnapshotStream{
  let closed=false,generation=0,mode:boolean|undefined,current:SnapshotStream|undefined;
  const choose=(enabled:boolean)=>{
   if(closed)return;
   const next=enabled&&continuousSnapshotSupported();if(next===mode)return;
-  mode=next;const ticket=++generation;current?.close();
+  mode=next;diagnostic?.mark(next?'transport-native':'transport-sse');const ticket=++generation;current?.close();
   const valid=()=>!closed&&generation===ticket;
   const snapshot=(data:string)=>{if(valid())onSnapshot(data);};
   const status=(value:string)=>{if(valid())onStatus(value);};
   const reconnect=()=>{if(valid())onReconnect?.();};
-  current=next?nativeSnapshotStream(scope,snapshot,status,reconnect,lifecycle,()=>{if(valid())choose(false);}):snapshotStream(url,headers,snapshot,status,reconnect,lifecycle);
+  current=next?nativeSnapshotStream(scope,snapshot,status,reconnect,lifecycle,()=>{if(valid())choose(false);},diagnostic):snapshotStream(url,headers,snapshot,status,reconnect,lifecycle);
  };
  choose(continuous);
  return {setContinuous:choose,close(){if(closed)return;closed=true;generation++;current?.close();}};

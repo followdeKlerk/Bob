@@ -21,6 +21,11 @@ import java.util.UUID
 class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     private class UploadHttpError(val status: Int, val retryAfterMs: Double?) : Exception("Upload rejected (HTTP $status)")
     private data class Operation(val url: String, val token: String, val identity: String, val promise: Promise, val limit: Long)
+    private class Transfer(val id: String) {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile var connection: HttpURLConnection? = null
+    }
+    private val transfers = java.util.concurrent.ConcurrentHashMap<String, Transfer>()
     private var upload: Operation? = null
     private var download: Operation? = null
     private var markdownPromise: Promise? = null
@@ -108,16 +113,12 @@ class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJ
             setRequestProperty("x-bob-backend", op.identity)
         }
     }
-    private fun copy(input: InputStream, output: OutputStream, limit: Long) {
-        val buffer = ByteArray(65536); var count = 0L
-        while (true) {
-            val n = input.read(buffer); if (n < 0) return
-            count += n; require(count <= limit) { "Transfer exceeds configured limit" }; output.write(buffer, 0, n)
-        }
+    private fun copy(input: InputStream, output: OutputStream, limit: Long, progress: ((Long) -> Unit)? = null, cancelled: (() -> Boolean)? = null) {
+        AttachmentUploadStream.copy(input, output, limit, progress, cancelled)
     }
     private fun operation(url: String, token: String, identity: String, limit: Double, promise: Promise) =
         Operation(url, token, identity, promise, limit.toLong().also { require(it in 1..1073741824) })
-    private fun send(uri: Uri, op: Operation, stagedName: String? = null, stagedMime: String? = null) {
+    private fun send(uri: Uri, op: Operation, stagedName: String? = null, stagedMime: String? = null, transfer: Transfer? = null) {
         var name = "attachment"
         if (stagedName == null) context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
             if (it.moveToFirst()) {
@@ -128,10 +129,29 @@ class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJ
         if (stagedName != null) name = stagedName
         val connection = connection(op)
         try {
+            transfer?.connection = connection
+            check(transfer?.cancelled?.get() != true) { "Attachment transfer interrupted" }
             connection.requestMethod = "POST"; connection.doOutput = true; connection.setChunkedStreamingMode(65536)
             connection.setRequestProperty("Content-Type", stagedMime ?: context.contentResolver.getType(uri) ?: "application/octet-stream")
             connection.setRequestProperty("x-file-name", URLEncoder.encode(name, "UTF-8").replace("+", "%20"))
-            context.contentResolver.openInputStream(uri)!!.use { input -> connection.outputStream.use { copy(input, it, op.limit) } }
+            val total = if (uri.scheme == "file") File(requireNotNull(uri.path)).length() else -1L
+            var lastReport = 0L
+            fun report(bytes: Long, force: Boolean = false) {
+                if (transfer == null || transfer.cancelled.get()) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!force && now - lastReport < 100 && bytes != total) return
+                lastReport = now
+                context.getJSModule(com.facebook.react.modules.core.DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit("BobAttachmentUploadProgress", Arguments.createMap().apply {
+                        putString("transferId", transfer.id); putDouble("bytes", bytes.toDouble())
+                        if (total > 0) putDouble("total", total.toDouble())
+                    })
+            }
+            report(0, true)
+            context.contentResolver.openInputStream(uri)!!.use { input -> connection.outputStream.use {
+                copy(input, it, op.limit, { bytes -> report(bytes) }, { transfer?.cancelled?.get() == true })
+            } }
+            check(transfer?.cancelled?.get() != true) { "Attachment transfer interrupted" }
             if (connection.responseCode !in 200..299) {
                 val header = connection.getHeaderField("Retry-After")
                 val retryMs = header?.toDoubleOrNull()?.times(1000) ?: try {
@@ -331,18 +351,31 @@ class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJ
             promise.resolve(null)
         } catch (e: Exception) { promise.reject("attachment", e.message ?: "Attachment unavailable") }
     }
+    @ReactMethod fun cancelAttachmentUpload(transferId: String) {
+        transfers[transferId]?.let { it.cancelled.set(true); it.connection?.disconnect() }
+    }
+    @ReactMethod fun uploadAttachmentWithProgress(id: String, url: String, token: String, identity: String, limit: Double, transferId: String, promise: Promise) {
+        if (!Regex("^[A-Za-z0-9-]{1,120}$").matches(transferId)) { promise.reject("attachment", "Invalid transfer identity"); return }
+        val transfer = Transfer(transferId)
+        if (transfers.putIfAbsent(transferId, transfer) != null) { promise.reject("attachment", "Transfer already active"); return }
+        uploadStaged(id, url, token, identity, limit, promise, transfer)
+    }
     @ReactMethod fun uploadAttachment(id: String, url: String, token: String, identity: String, limit: Double, promise: Promise) {
+        uploadStaged(id, url, token, identity, limit, promise, null)
+    }
+    private fun uploadStaged(id: String, url: String, token: String, identity: String, limit: Double, promise: Promise, transfer: Transfer?) {
         Thread {
             try {
                 val item = staged[id] ?: error("Attachment is no longer available; choose it again")
-                send(Uri.fromFile(item.first), operation(url, token, identity, limit, promise), item.second, item.third)
+                send(Uri.fromFile(item.first), operation(url, token, identity, limit, promise), item.second, item.third, transfer)
             } catch (e: UploadHttpError) {
                 promise.reject("http_${e.status}", e.message, Arguments.createMap().apply {
                     putInt("httpStatus", e.status)
                     e.retryAfterMs?.takeIf { it.isFinite() && it >= 0 }?.let { putDouble("retryAfterMs", it) }
                 })
             } catch (e: IllegalArgumentException) { promise.reject("attachment", e.message ?: "Attachment unavailable") }
-            catch (e: Exception) { promise.reject("transfer", e.message ?: "Transfer failed") }
+            catch (e: Exception) { promise.reject("transfer", "Attachment transfer failed or interrupted") }
+            finally { transfer?.let { transfers.remove(it.id, it) } }
         }.start()
     }
     @ReactMethod fun chooseUpload(url: String, token: String, identity: String, limit: Double, promise: Promise) {

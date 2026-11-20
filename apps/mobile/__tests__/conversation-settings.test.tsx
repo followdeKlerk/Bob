@@ -124,3 +124,20 @@ test('load errors and explicit retry stay inside the panel, never showing editab
  expect(field('Conversation instructions').props.value).toBe('');
  expect(tree!.root.findAllByProps({accessibilityLabel:'Retry loading instructions and folder'})).toHaveLength(0);
 });
+
+
+test('standalone editors have separate padded cards with local wrapping save actions and scalable labels',async()=>{
+ await act(async()=>{tree=Renderer.create(<ConversationSettings standalone instructions="Be concise" folder="/workspace" inherited={false} onInstructionsChange={jest.fn()} onFolderChange={jest.fn()} onLoad={load} onSave={save}/>);});
+ expect(load).toHaveBeenCalledTimes(1);
+ expect(tree!.root.findAllByProps({accessibilityLabel:'Instructions & folder'})).toHaveLength(0);
+ const instructions=tree!.root.findByProps({testID:'conversation-instructions-card'}),folder=tree!.root.findByProps({testID:'conversation-folder-card'});
+ for(const card of [instructions,folder]){
+  expect(StyleSheet.flatten(card.props.style)).toMatchObject({padding:18,gap:12});
+  expect(card.findAllByType(Text).some(node=>node.props.accessibilityRole==='header'&&StyleSheet.flatten(node.props.style).fontSize===16)).toBe(true);
+ }
+ expect(instructions.findAllByProps({accessibilityLabel:'Save conversation override'}).length).toBeGreaterThan(0);
+ expect(folder.findAllByProps({accessibilityLabel:'Set conversation folder'}).length).toBeGreaterThan(0);
+ expect(folder.findAllByProps({accessibilityLabel:'Save conversation override'})).toHaveLength(0);
+ for(const label of ['Save conversation override','Set conversation folder','Use backend default instructions'])expect(StyleSheet.flatten(press(label).props.style)).toMatchObject({minHeight:48,maxWidth:'100%',flexShrink:1});
+ expect(StyleSheet.flatten(field('Conversation instructions').props.style)).toMatchObject({minHeight:144,borderRadius:18});
+});

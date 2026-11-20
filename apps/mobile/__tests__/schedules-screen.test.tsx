@@ -129,3 +129,43 @@ test('schedules uses the same asset-backed filter component as Sessions and chan
   expect(request).toHaveBeenCalledTimes(1);expect(request.mock.calls.every(args=>args[1]!=='POST')).toBe(true);
  }finally{await act(async()=>tree.unmount());}
 });
+
+test('every empty filter retains exactly one prominent Create and reachable refresh without duplicate empty actions',async()=>{
+ const compose=jest.fn(),request=jest.fn(async()=>({jobs:[]}));let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<SchedulesScreen visible request={request} onCompose={compose} onOpenChat={()=>{}}/>);});
+ try{
+  for(const label of ['Active','Paused','Finished']){
+   await act(async()=>press(tree,label));
+   expect(tree.root.findAllByType(SectionAction).map(node=>node.props.label)).toEqual(['Create a schedule in chat']);
+   expect(tree.root.findByProps({testID:'empty-state'}).findAll(node=>typeof node.props.onPress==='function')).toHaveLength(0);
+   expect(text(tree)).not.toContain('Saved schedules and their next run appear here.');
+   expect(tree.root.findAllByType(RoundAction).map(node=>node.props.label)).toContain('Refresh schedules');
+  }
+  act(()=>press(tree,'Create a schedule in chat'));expect(compose).toHaveBeenCalledWith('Create a schedule: ');
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('schedule filters opt into intrinsic wrapping while shared segments keep the compact default',async()=>{
+ const request=jest.fn(async()=>({jobs:[job]}));let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<SchedulesScreen visible request={request} onCompose={()=>{}} onOpenChat={()=>{}}/>);});
+ try{
+  expect(tree.root.findByType(SectionSegments).props.wrap).toBe(true);
+  const list=tree.root.findAll(node=>node.props.accessibilityRole==='tablist')[0];
+  expect(StyleSheet.flatten(list.props.style)).toMatchObject({height:'auto',flexWrap:'wrap'});
+  for(const label of ['Active','Paused','Finished']){
+   const tab=tree.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0];
+   expect(StyleSheet.flatten(tab.props.style)).toMatchObject({flex:0,flexGrow:1,flexShrink:0,flexBasis:'auto',minHeight:48,maxWidth:'100%'});
+   const text=tab.findAllByType(NativeText)[0];
+   expect(text.props.allowFontScaling).not.toBe(false);expect(text.props.numberOfLines).toBeUndefined();expect(text.props.adjustsFontSizeToFit).not.toBe(true);
+   await act(async()=>tab.props.onPress());
+   expect(tree.root.findByType(SectionSegments).props.value).toBe(label.toLowerCase());
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async()=>tree.update(<SectionSegments label="Default segments" options={[{value:'one',label:'One'},{value:'two',label:'Two'}]} value="one" onChange={()=>{}}/>));
+  const defaultList=tree.root.findAll(node=>node.props.accessibilityRole==='tablist')[0];
+  expect(StyleSheet.flatten(defaultList.props.style).flexWrap).toBeUndefined();
+  const defaultTab=tree.root.findAll(node=>node.props.accessibilityRole==='tab'&&typeof node.props.onPress==='function')[0];
+  expect(StyleSheet.flatten(defaultTab.props.style)).toMatchObject({flex:1,paddingHorizontal:4});
+  expect(StyleSheet.flatten(defaultTab.props.style).flexBasis).toBeUndefined();
+ }finally{await act(async()=>tree.unmount());}
+});

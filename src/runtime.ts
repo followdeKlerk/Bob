@@ -51,6 +51,7 @@ export {createBackendModels} from './backend-models.js';
 export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean}={}) {
   const releaseOwner=acquireOwner(state.dir);
   let disposeCustom=()=>{};
+  let closeCatalog=async()=>{};
   let closeMemory=async()=>{};
   let closeLearning=async()=>{};
   let closePush=async()=>{};
@@ -65,7 +66,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const errors:unknown[]=[];
     // Join native invocations before destroying the VM host. Attempt every cleanup,
     // even on startup failure or when another resource's close throws.
-    for(const dispose of [disposeInteractive,closeMaintenanceReports,closePush,closeLearning,closeMemory,closeReplyPresentation,()=>openedHarness?.close(ctx),closeCodemode,closeWeb,disposeCustom,releaseOwner]){
+    for(const dispose of [closeCatalog,disposeInteractive,closeMaintenanceReports,closePush,closeLearning,closeMemory,closeReplyPresentation,()=>openedHarness?.close(ctx),closeCodemode,closeWeb,disposeCustom,releaseOwner]){
       try {await dispose();} catch(error){errors.push(error);}
     }
     if(errors.length)throw new AggregateError(errors,'Runtime cleanup failed');
@@ -81,7 +82,9 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       prepareFreshPi15Floor(state.dir);floor=readControlFloor(state.dir,true);
     }
     assertRuntimeFloor(floor,durableVersion);
-    const baseModels = testModels ?? createBackendModels(state);
+    const catalog=testModels?undefined:createBackendModels(state);
+    const baseModels = testModels ?? catalog!;
+    if(catalog)closeCatalog=()=>catalog.closeCatalog();
     const registry = createRegistry();
     const memory=backendMemory(state);
     const web=createWebTools(state.get<string>("browserExecutable")??"/usr/bin/chromium");closeWeb=()=>web.close();
@@ -184,6 +187,8 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       await Promise.all(retiring.map(id=>harness.waitForTask(id,ctx)));
       closeMaintenanceReports=watchMaintenanceReports(state,harness).close;
     }
+    // Cache is restored synchronously; public-catalog IO never gates runtime startup.
+    catalog?.startCatalog();
     return {
       harness,
       replyPresentation,

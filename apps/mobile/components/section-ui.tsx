@@ -10,8 +10,20 @@ import {Button} from './ui/button';
 import {Tabs,TabsList,TabsTrigger} from './ui/tabs';
 import {Text as ControlText} from './ui/text';
 import {EdgeFade} from './edge-fade';
+import {SafeAreaView,type Edge} from 'react-native-safe-area-context';
 
 export const SECTION_HEADING_TOP=28;
+const SectionInsets=React.createContext<readonly Edge[]>([]);
+/** Edge-to-edge section viewport. A session already owns side/bottom insets;
+ * same-window overlays own all four. Nested section viewports inherit ownership.
+ * Bottom uses maximum, not additive: hosted IME overlap includes the nav inset.
+ * No keyboard listener or entrance here: those belong to the existing host. */
+export function SectionViewport({children,edges=['top'],style}:{children:React.ReactNode;edges?:readonly Edge[];style?:StyleProp<ViewStyle>}){
+ const owned=React.useContext(SectionInsets);
+ const applied=edges.filter(edge=>!owned.includes(edge));
+ const modes=Object.fromEntries(applied.map(edge=>[edge,edge==='bottom'?'maximum':'additive'])) as Partial<Record<Edge,'maximum'|'additive'>>;
+ return <SafeAreaView testID="section-viewport" edges={modes} style={[{flex:1,minHeight:0},style]}><SectionInsets.Provider value={[...owned,...applied]}>{children}</SectionInsets.Provider></SafeAreaView>;
+}
 
 /** Shared chrome for non-chat destinations. Keep content readable as text grows. */
 export const sectionStylesTheme=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
@@ -28,8 +40,8 @@ export const sectionStylesTheme=themed(({colors,menuChrome,shadows})=>StyleSheet
 }));
 /** Orientation stays at the top; thumb-reachable controls live in SectionActions. */
 export function SectionHeading({title,subtitle,style}:{title:string;subtitle?:string;style?:StyleProp<ViewStyle>}){
- const s=useThemedValue(sectionStylesTheme);
- return <View pointerEvents="box-none" testID="section-heading" style={[s.heading,style]}>
+ const s=useThemedValue(sectionStylesTheme),insets=React.useContext(SectionInsets);
+ return <View pointerEvents="box-none" testID="section-heading" style={[s.heading,insets.includes('top')&&{paddingTop:16},style]}>
   <View pointerEvents="box-none" testID="section-heading-row" style={s.headingRow}>
    <View pointerEvents="none" style={s.titleBox}><Text typography="ui" accessibilityRole="header" style={s.title}>{title}</Text></View>
   </View>
@@ -76,11 +88,11 @@ export function SectionActions({onBack,leading,children,menu,overlay=false}:{onB
 /** Use the licensed React Native Reusables asset, not bespoke boxed buttons.
  * Only palette and accessible sizing are adapted; selection adds no glyph or
  * font-weight change that could reflow the labels. Native text remains scalable. */
-export function SectionSegments<T extends string>({label,options,value,onChange,style}:{label:string;options:readonly {value:T;label:string}[];value:T;onChange:(value:T)=>void;style?:StyleProp<ViewStyle>}){
+export function SectionSegments<T extends string>({label,options,value,onChange,style,wrap=false}:{wrap?:boolean;label:string;options:readonly {value:T;label:string}[];value:T;onChange:(value:T)=>void;style?:StyleProp<ViewStyle>}){
  const {colors}=useTheme();
  const s=useThemedValue(sTheme);
 
- return <Tabs value={value} onValueChange={next=>{const option=options.find(item=>item.value===next);if(option){if(option.value!==value)selectionHaptic();onChange(option.value);}}} style={style}><TabsList accessibilityRole="tablist" accessibilityLabel={label} style={s.segments}>{options.map(option=><TabsTrigger key={option.value} value={option.value} accessibilityRole="tab" accessibilityLabel={option.label} style={[s.segment,{backgroundColor:value===option.value?colors.selectedSurface:colors.surface,borderColor:value===option.value?colors.foreground:colors.border}]}><ControlText style={[s.segmentLabel,{color:colors.foreground}]}>{option.label}</ControlText></TabsTrigger>)}</TabsList></Tabs>;
+ return <Tabs value={value} onValueChange={next=>{const option=options.find(item=>item.value===next);if(option){if(option.value!==value)selectionHaptic();onChange(option.value);}}} style={style}><TabsList accessibilityRole="tablist" accessibilityLabel={label} style={[s.segments,wrap&&s.wrappingSegments]}>{options.map(option=><TabsTrigger key={option.value} value={option.value} accessibilityRole="tab" accessibilityLabel={option.label} style={[s.segment,wrap&&s.wrappingSegment,{backgroundColor:value===option.value?colors.selectedSurface:colors.surface,borderColor:value===option.value?colors.foreground:colors.border}]}><ControlText style={[s.segmentLabel,{color:colors.foreground}]}>{option.label}</ControlText></TabsTrigger>)}</TabsList></Tabs>;
 }
 export function RoundAction({label,icon:Icon,onPress,disabled=false,primary=false,selected}:{label:string;selected?:boolean;icon:LucideIcon;onPress:()=>void;disabled?:boolean;primary?:boolean;compact?:boolean}){
  const {colors}=useTheme();
@@ -123,6 +135,9 @@ const sTheme=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
  actionPrimary:{...menuButtonChrome({colors,shadows}).primary},
  actionText:{...menuButtonChrome({colors,shadows}).label,color:colors.foreground,fontSize:15,lineHeight:23,fontWeight:'500',flexShrink:1,textAlign:'center'},
  switch:{width:44,height:28,borderRadius:14,padding:3,justifyContent:'center'},thumb:{width:22,height:22,borderRadius:11},
+ // Opt-in intrinsic widths wrap whole controls instead of splitting short labels.
+ wrappingSegments:{flexWrap:'wrap'},
+ wrappingSegment:{flex:0,flexGrow:1,flexShrink:0,flexBasis:'auto',paddingHorizontal:12},
  segments:{height:'auto',minHeight:54,width:'100%',marginRight:0,alignItems:'stretch',backgroundColor:'transparent',gap:8,padding:0},
  segment:{...menuButtonChrome({colors,shadows}).pill,height:'auto',flex:1,minWidth:48,minHeight:48,paddingHorizontal:4,paddingVertical:8,justifyContent:'center'},
  segmentLabel:{...menuButtonChrome({colors,shadows}).label,fontSize:15,lineHeight:23,fontWeight:'500',textAlign:'center',flexShrink:1,minWidth:0},

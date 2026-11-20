@@ -48,6 +48,8 @@ test('real Notes UI creates a category and formatted checklist offline, saves on
   expect(await AsyncStorage.getItem(`note-editor:v1:${backend}`)).toBeNull();
   await act(async()=>tree.unmount());await mount();
   act(()=>press(tree,'Open note My checklist'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  act(()=>press(tree,'Edit note'));
   expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toContain('**Remember this**');
   const assigned=tree.root.findAll(node=>node.props.accessibilityLabel==='Assign category Work'&&node.props.accessibilityRole==='checkbox')[0];expect(assigned.props.accessibilityState.checked).toBe(true);
   act(()=>input(tree,'Note body','A draft that is not yet saved'));
@@ -55,6 +57,8 @@ test('real Notes UI creates a category and formatted checklist offline, saves on
   await act(async()=>tree.unmount());await mount();
   expect(tree.root.findAllByProps({accessibilityLabel:'Resume unsaved note'})).toHaveLength(0);
   act(()=>press(tree,'Open note My checklist'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  act(()=>press(tree,'Edit note'));
   expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe('A draft that is not yet saved');
  }finally{await act(async()=>tree.unmount());}
 });
@@ -120,6 +124,8 @@ test('back saves a new note offline once and an empty new note is not created',a
   expect(cache.pending.filter((op:any)=>op.kind==='note')).toHaveLength(1);
   expect(cache.pending[0].value.body).toBe('Saved by Android back');
   act(()=>press(tree,'Open note Untitled'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  act(()=>press(tree,'Edit note'));
   await act(async()=>press(tree,'Save note and go back'));
   expect(JSON.parse((await AsyncStorage.getItem(`notes:v1:${backend}`))!).pending).toHaveLength(1);
  }finally{await act(async()=>tree.unmount());}
@@ -525,4 +531,193 @@ test('hosted Notes and categories use measured residual IME overlap without a se
   const category=active();expect(category.findByType(KeyboardAvoidingView).props.enabled).toBe(false);
   expect(StyleSheet.flatten(category.findByType(SectionHeading).parent!.props.style).paddingBottom).toBe(0);
  }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();Object.defineProperty(Platform,'OS',oldOS);}
+});
+
+test('table workflow inserts a native grid, reopens, cancels, edits dimensions and persists without touching surrounding Markdown',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ const mount=async()=>{await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={offline} visible topInset={0}/>);});};
+ await mount();
+ try{
+  act(()=>press(tree,'Create note'));act(()=>input(tree,'Note title','Tables'));
+  const before='Before\n\n- [ ] Keep task\n\n```md\n| not | a table |\n```\n\nAfter';
+  act(()=>input(tree,'Note body',before));
+  act(()=>tree.root.findByProps({accessibilityLabel:'Note body'}).props.onSelectionChange({nativeEvent:{selection:{start:2,end:2}}}));
+  act(()=>press(tree,'Insert table'));act(()=>input(tree,'Header column 1','Name'));act(()=>input(tree,'Row 1 column 1','Not applied'));
+  act(()=>press(tree,'Cancel table'));expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(before);
+  act(()=>press(tree,'Insert table'));act(()=>input(tree,'Header column 1','Name'));act(()=>input(tree,'Header column 2','Details'));
+  act(()=>input(tree,'Row 1 column 1','A | B \\ C'));act(()=>input(tree,'Row 1 column 2','One\nTwo'));
+  act(()=>press(tree,'Done table'));
+  const inserted=tree.root.findByProps({accessibilityLabel:'Note body'}).props.value;
+  await act(async()=>{});
+  expect(JSON.parse((await AsyncStorage.getItem(`note-editor:v1:${backend}`))!).body).toBe(inserted);
+  expect(inserted).toContain('Before\n\n| Name | Details |');expect(inserted).toContain(before.slice('Before'.length));
+  act(()=>press(tree,'Preview note'));
+  expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-table-grid')).toHaveLength(1);
+  expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-th')).toHaveLength(2);
+  act(()=>press(tree,'Edit table 1'));expect(tree.root.findByProps({accessibilityLabel:'Row 1 column 1'}).props.value).toBe('A | B \\ C');
+  act(()=>input(tree,'Row 1 column 1','Cancelled'));act(()=>press(tree,'Cancel table and return to note'));
+  act(()=>press(tree,'Edit table 1'));expect(tree.root.findByProps({accessibilityLabel:'Row 1 column 1'}).props.value).toBe('A | B \\ C');
+  act(()=>press(tree,'Add row'));act(()=>press(tree,'Add column'));
+  act(()=>input(tree,'Row 2 column 3','New corner'));
+  act(()=>tree.root.findByProps({accessibilityLabel:'Row 1 column 2'}).props.onFocus());
+  act(()=>press(tree,'Remove selected column'));
+  expect(tree.root.findByProps({accessibilityLabel:'Row 2 column 2'}).props.value).toBe('New corner');
+  act(()=>tree.root.findByProps({accessibilityLabel:'Row 1 column 1'}).props.onFocus());
+  act(()=>press(tree,'Remove selected row'));act(()=>press(tree,'Done table'));
+  act(()=>press(tree,'Keep task'));
+  await act(async()=>press(tree,'Save note'));
+  const cache=JSON.parse((await AsyncStorage.getItem(`notes:v1:${backend}`))!);
+  const persisted=cache.pending.find((op:any)=>op.kind==='note').value.body;
+  expect(persisted).toContain('New corner');expect(persisted).toContain('- [x] Keep task');expect(persisted).toContain('```md\n| not | a table |\n```');
+  await act(async()=>tree.unmount());await mount();act(()=>press(tree,'Open note Tables'));
+  expect(tree.root.findByProps({testID:'note-reader'}).findAllByProps({testID:'markdown-table-grid'}).length).toBeGreaterThan(0);
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  act(()=>press(tree,'Edit note'));
+  expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(persisted);
+  act(()=>press(tree,'Edit table 1'));act(()=>press(tree,'Cancel table'));
+  expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(persisted);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('table cells remain scrollable and labelled at large text; unsupported tables stay source-only',async()=>{
+ const dimensions=useWindowDimensions as jest.Mock;
+ dimensions.mockReturnValue({width:320,height:640,scale:1,fontScale:3.37});
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={offline} visible topInset={0}/>);});
+ try{
+  act(()=>press(tree,'Create note'));
+  const rich='Unchanged\n\n| Name | Value |\n|---|---|\n| **bold** | x |\n\nTail';
+  act(()=>input(tree,'Note body',rich));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Edit table 1'})).toHaveLength(0);
+  act(()=>press(tree,'Preview note'));
+  expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-table-grid')).toHaveLength(1);
+  act(()=>press(tree,'Insert table'));
+  const cell=tree.root.findByProps({accessibilityLabel:'Header column 1'});
+  expect(StyleSheet.flatten(cell.props.style).width).toBeLessThanOrEqual(272);
+  expect(cell.props.multiline).toBe(true);
+  expect(tree.root.findAllByType(ScrollView).some(node=>node.props.horizontal&&node.props.keyboardShouldPersistTaps==='handled')).toBe(true);
+  const removeHeader=tree.root.findAll(node=>node.props.accessibilityLabel==='Remove selected row'&&typeof node.props.onPress==='function')[0];
+  expect(removeHeader.props.disabled).toBe(true);
+  act(()=>press(tree,'Cancel table'));act(()=>press(tree,'Edit text'));
+  expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(rich);
+ }finally{await act(async()=>tree.unmount());dimensions.mockReturnValue({width:361,height:754,scale:1,fontScale:1});}
+});
+
+test.each([
+ '| Name | Detail |\n| --- | --- |\n| Ada | wraps naturally |',
+ 'Name | Detail\n:--- | ---:\nAda | **rich** text',
+ '| Name | Detail |\n| :---: | --- |\n| Ada | a |\n| ragged |',
+ '> Name | Detail\n> --- | ---\n> Ada | nested',
+])('card opens a full-screen native reader without creating a draft: %s',async body=>{
+ const id='22222222-2222-4222-8222-222222222222';
+ const note={id,title:'Readable table',body:`## Heading\n\n${body}\n\nAfter the table`,categoryIds:[],pinned:false,trashed:false,color:'neutral',revision:1,changeSeq:1,updatedAt:1};
+ const request=async()=>({backendId:backend,version:1,notes:[note],categories:[]});
+ let tree!:Renderer.ReactTestRenderer;
+ const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+ await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={request} visible topInset={72}/>);});
+ try{
+  const list=tree.root.findByType(FlatList),search=tree.root.findByProps({accessibilityLabel:'Search notes'});
+  act(()=>input(tree,'Search notes','Readable'));
+  await act(async()=>press(tree,'Open note Readable table'));
+  const reader=tree.root.findByProps({testID:'note-reader'});
+  expect(reader.findAll(node=>node.type===Text&&node.props.accessibilityRole==='header'&&node.props.children==='Readable table')).toHaveLength(1);
+  expect(reader.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-table-grid')).toHaveLength(1);
+  expect(reader.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-th')).toHaveLength(2);
+  expect(reader.findAllByType(ScrollView).some(node=>node.props.horizontal&&node.props.nestedScrollEnabled)).toBe(true);
+  expect(reader.findAll(node=>node.type===Text&&node.props.children==='After the table').length).toBeGreaterThan(0);
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  expect(await AsyncStorage.getItem(recoveryKey)).toBeNull();
+  expect(alert).not.toHaveBeenCalled();
+  // Android Back exits reading, never saves or opens a draft.
+  act(()=>tree.root.findByType(Modal).props.onRequestClose());
+  expect(tree.root.findAllByProps({testID:'note-reader'})).toHaveLength(0);
+  expect(tree.root.findByType(FlatList)).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search notes'})).toBe(search);expect(search.props.value).toBe('Readable');
+  act(()=>press(tree,'Open note Readable table'));await act(async()=>press(tree,'Edit note'));
+  expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(note.body);
+  expect(JSON.parse((await AsyncStorage.getItem(recoveryKey))!).body).toBe(note.body);
+  act(()=>input(tree,'Note body',`${note.body}\n\nUnsaved`));
+  act(()=>press(tree,'Discard unsaved draft'));
+  act(()=>alert.mock.calls.at(-1)![2]!.find(button=>button.text==='Discard draft')!.onPress!());
+  await act(async()=>{});
+  expect(tree.root.findByProps({testID:'note-reader'})).toBeTruthy();
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  expect(await AsyncStorage.getItem(recoveryKey)).toBeNull();
+  act(()=>press(tree,'Edit note'));act(()=>input(tree,'Note title','Updated title'));
+  await act(async()=>press(tree,'Save note and go back'));
+  expect(tree.root.findByProps({testID:'note-reader'}).findAll(node=>node.type===Text&&node.props.children==='Updated title').length).toBeGreaterThan(0);
+  expect(await AsyncStorage.getItem(recoveryKey)).toBeNull();
+  act(()=>press(tree,'Back to notes'));expect(tree.root.findByType(FlatList)).toBe(list);
+ }finally{await act(async()=>tree.unmount());alert.mockRestore();}
+});
+
+test('reader leaves fenced table examples verbatim and rich tables readable but Markdown-owned for editing',async()=>{
+ const body='```md\n| example | only |\n| --- | --- |\n| not | a grid |\n```\n\n| Real | Table |\n| --- | --- |\n| **bold** | [link](https://example.com) |';
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={offline} visible topInset={0}/>);});
+ try{
+  act(()=>press(tree,'Create note'));act(()=>input(tree,'Note title','Examples'));act(()=>input(tree,'Note body',body));await act(async()=>press(tree,'Save note'));
+  act(()=>press(tree,'Open note Examples'));
+  const reader=tree.root.findByProps({testID:'note-reader'});
+  expect(reader.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-table-grid')).toHaveLength(1);
+  expect(reader.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-code-block')).toHaveLength(1);
+  expect(reader.findAllByProps({accessibilityLabel:'Edit table 1'})).toHaveLength(0);
+  act(()=>press(tree,'Edit note'));expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(body);
+  expect(tree.root.findAllByProps({accessibilityLabel:'Edit table 1'})).toHaveLength(0);
+  act(()=>press(tree,'Insert table'));act(()=>input(tree,'Header column 1','Abandoned'));
+  act(()=>tree.root.findByType(Modal).props.onRequestClose());
+  expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(body);
+  await act(async()=>tree.root.findByType(Modal).props.onRequestClose());
+  expect(tree.root.findByProps({testID:'note-reader'})).toBeTruthy();
+  expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID==='markdown-table-grid')).toHaveLength(1);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('hosted Back separates table edit, Markdown edit, reader and list while hidden sections retain reader identity',async()=>{
+ const {OverlayHost,useOverlayBack}=require('../components/overlay-host');
+ const Probe=()=>{const back=useOverlayBack();return <View testID="notes-back-probe" onTouchEnd={back}/>;};
+ const body='| Name | Detail |\n| --- | --- |\n| Ada | Kept |';
+ let tree!:Renderer.ReactTestRenderer;
+ const render=(visible=true)=><OverlayHost><NotesScreen backendId={backend} request={offline} visible={visible} topInset={0}/><Probe/></OverlayHost>;
+ await act(async()=>{tree=Renderer.create(render());});
+ try{
+  act(()=>press(tree,'Create note'));act(()=>input(tree,'Note title','Hosted'));act(()=>input(tree,'Note body',body));await act(async()=>press(tree,'Save note'));
+  act(()=>press(tree,'Open note Hosted'));
+  expect(tree.root.findByProps({testID:'overlay-active'}).findByProps({testID:'note-reader'})).toBeTruthy();
+  await act(async()=>tree.update(render(false)));
+  expect(tree.root.findAllByProps({testID:'overlay-active'})).toHaveLength(0);
+  await act(async()=>tree.update(render()));
+  const list=tree.root.findByType(FlatList),reader=tree.root.findByProps({testID:'note-reader'});
+  expect(reader.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  act(()=>press(tree,'Edit note'));act(()=>press(tree,'Edit table 1'));
+  act(()=>input(tree,'Row 1 column 1','Do not apply'));
+  const back=()=>tree.root.findByProps({testID:'notes-back-probe'}).props.onTouchEnd();
+  act(()=>back());expect(tree.root.findByProps({accessibilityLabel:'Note body'}).props.value).toBe(body);
+  await act(async()=>back());
+  expect(tree.root.findByProps({testID:'overlay-active'}).findByProps({testID:'note-reader'})).toBeTruthy();
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  act(()=>back());
+  expect(tree.root.findAllByProps({testID:'overlay-active'})).toHaveLength(0);
+  expect(tree.root.findByType(FlatList)).toBe(list);
+  expect(back()).toBe(false);
+  expect(JSON.parse((await AsyncStorage.getItem(`notes:v1:${backend}`))!).pending.filter((op:any)=>op.kind==='note')).toHaveLength(1);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('unreadable recovery never blocks reading a saved note or overwrites recovery data',async()=>{
+ const body='Saved **Markdown**';
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={offline} visible topInset={0}/>);});
+ act(()=>press(tree,'Create note'));act(()=>input(tree,'Note title','Safe'));act(()=>input(tree,'Note body',body));await act(async()=>press(tree,'Save note'));await act(async()=>tree.unmount());
+ await AsyncStorage.setItem(recoveryKey,'unreadable original');
+ const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+ try{
+  await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={offline} visible topInset={0}/>);});
+  act(()=>press(tree,'Open note Safe'));
+  expect(tree.root.findByProps({testID:'note-reader'})).toBeTruthy();
+  expect(tree.root.findAllByProps({accessibilityLabel:'Note body'})).toHaveLength(0);
+  expect(tree.root.findAll(node=>node.props.accessibilityLabel==='Edit note'&&typeof node.props.onPress==='function')[0].props.disabled).toBe(true);
+  expect(alert).not.toHaveBeenCalled();expect(await AsyncStorage.getItem(recoveryKey)).toBe('unreadable original');
+  act(()=>press(tree,'Back to notes'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Discard unreadable draft'}).length).toBeGreaterThan(0);
+ }finally{await act(async()=>tree.unmount());alert.mockRestore();}
 });

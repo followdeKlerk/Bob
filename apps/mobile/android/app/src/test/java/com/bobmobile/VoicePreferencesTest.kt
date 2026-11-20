@@ -66,4 +66,18 @@ class VoicePreferencesTest {
         for (index in 0..40) saved.remember(plan("provider-update-$index"), true)
         assertTrue(saved.approved("provider-update-40")); assertFalse(saved.approved("provider-update-0"))
     }
+    @Test fun ashOptInIsOffByDefaultScopedAndIndependentOfMicrophoneConsent() {
+        val storage = storage(); val saved = VoicePreferences(storage)
+        val key = "ash:backend-a:https://synthetic.ts.net"
+        assertFalse(saved.ashApproved(key))
+        saved.setApproved(key, true)
+        assertTrue(VoicePreferences(storage).ashApproved(key))
+        assertFalse(saved.ashApproved("ash:backend-b:https://synthetic.ts.net"))
+        assertFalse(saved.ashApproved("ash:backend-a:https://other.ts.net"))
+        assertFalse(VoicePreferences(storage()).ashApproved(key)) // Different phone storage.
+        assertFalse(saved.approved(key)) // Never recognition/network audio consent.
+        saved.revoke(); assertTrue(saved.ashApproved(key))
+        saved.setApproved(key, false); assertFalse(VoicePreferences(storage).ashApproved(key))
+    }
+
 }

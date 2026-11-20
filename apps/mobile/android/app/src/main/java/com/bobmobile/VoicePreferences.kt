@@ -22,6 +22,11 @@ internal class VoicePreferences(private val prefs: SharedPreferences) {
         }
         edit.apply()
     }
+    fun ashApproved(key: String) = prefs.getBoolean(key, false)
+    fun setApproved(key: String, enabled: Boolean) {
+        // Separate from recognition approvals: revoking microphone consent must not enable/disable Ash.
+        prefs.edit().putBoolean(key, enabled).apply()
+    }
     fun revoke() { prefs.edit().remove("approved").apply() }
     fun useSystemVoice(value: Boolean) { prefs.edit().putString("voiceMode", if (value) "system" else "googleUK").apply() }
 }

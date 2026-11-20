@@ -15,6 +15,8 @@ import {ArrowLeft,Check,Plus,Pin,Trash2,RefreshCw,Eye,Pencil,Tags,NotebookPen} f
 import {NotesStore,type NotesTransport} from '../notes-store';
 import {noteSnippet,toggleNoteTask} from '../notes-format';
 import {ChatMarkdown} from './chat-markdown';
+import {NoteTableEditor} from './note-table-editor';
+import {insertNoteTable,newNoteTable,noteTables,tableMarkdown,type NoteTable} from '../note-tables';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {SectionHeading,SectionActions,SectionBody,RoundAction,SectionAction} from './section-ui';
 import {useKeyboardInset} from '../keyboard-inset';
@@ -60,12 +62,17 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
  useEffect(()=>store.subscribe(()=>refresh(value=>value+1)),[store]);
  useEffect(()=>{if(visible)void store.sync();const timer=setInterval(()=>{if(AppState.currentState==='active'&&(visible||store.pendingCount))void store.sync();},8000);const listener=AppState.addEventListener('change',state=>{if(state==='active'&&(visible||store.pendingCount))void store.sync();});return()=>{clearInterval(timer);listener.remove();};},[store,visible]);
  const [query,setQuery]=useState(''),[category,setCategory]=useState(''),[trash,setTrash]=useState(false),[editing,setEditing]=useState(false),[draft,setDraft]=useState<Draft>(),[preview,setPreview]=useState(false),[saving,setSaving]=useState(false),[draftError,setDraftError]=useState(''),[editorReady,setEditorReady]=useState(false);
+ const [reading,setReading]=useState<NoteRecord>();
+ const returningToReader=useRef(false);
+ const readNote=reading?(store.notes.find(note=>note.id===reading.id)??reading):undefined;
  const [recoveryError,setRecoveryError]=useState(''),[recoveryPending,setRecoveryPending]=useState(false),[recoveryRetry,setRecoveryRetry]=useState(0);
  const [managing,setManaging]=useState(false),[categoryForm,setCategoryForm]=useState<{id?:string;name:string;revision?:number}>({name:''});
  const editorWrites=useRef<Promise<unknown>>(Promise.resolve()),draftKey=`note-editor:v1:${backendId}`;
  const savingRef=useRef(false),categorySaving=useRef(false);
  const originalValue=useRef<string|undefined>(undefined);
  const [savingCategory,setSavingCategory]=useState(false);
+ const [tableEdit,setTableEdit]=useState<{table:NoteTable;body:string;caret:number}>();
+ const caret=useRef(0);
  const bodyInput=useRef<React.ComponentRef<typeof TextInput>>(null);
  const insets=useSafeAreaInsets();
  const keyboard=useKeyboardInset(),overlayKeyboard=useOverlayKeyboardClearance();
@@ -93,10 +100,10 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
  useEffect(()=>{if(category&&store.ready&&!categories.some(item=>item.id===category))setCategory('');},[category,categories,store.ready]);
  const notes=store.notes.filter(note=>note.trashed===trash&&(!category||note.categoryIds.includes(category))&&`${note.title}\n${note.body}\n${note.categoryIds.map(id=>categoryNames.get(id)??'').join(' ')}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.updatedAt-a.updatedAt||a.id.localeCompare(b.id));
  const invoke=(action:()=>Promise<unknown>)=>{void action().catch(error=>Alert.alert('Notes',String(error.message??error)));};
- const open=(note?:NoteRecord)=>{
+ const open=(note?:NoteRecord,fromReader=false)=>{
   if(!editorReady)return;
-  const next=()=>{originalValue.current=note?JSON.stringify(valueOf(note)):undefined;setDraft(note?{...valueOf(note),id:note.id,baseRevision:note.revision}:empty());setPreview(false);setEditing(true);};
-  if(draft)Alert.alert('Keep your unsaved draft?','Resume your draft, or discard it to open another note.',[{text:'Cancel',style:'cancel'},{text:'Resume draft',onPress:()=>setEditing(true)},{text:'Discard draft',style:'destructive',onPress:next}]);else next();
+  const next=()=>{returningToReader.current=fromReader;originalValue.current=note?JSON.stringify(valueOf(note)):undefined;setDraft(note?{...valueOf(note),id:note.id,baseRevision:note.revision}:empty());setPreview(false);setTableEdit(undefined);caret.current=note?.body.length??0;setEditing(true);};
+  if(draft)Alert.alert('Keep your unsaved draft?','Resume your draft, or discard it to open another note.',[{text:'Cancel',style:'cancel'},{text:'Resume draft',onPress:()=>{returningToReader.current=false;setReading(undefined);setEditing(true);}},{text:'Discard draft',style:'destructive',onPress:next}]);else next();
  };
  const save=async()=>{
   if(!draft||savingRef.current)return;
@@ -110,11 +117,12 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
     const id=draft.id??uuid();setDraft({...draft,id});
     await store.saveNote(value,id,draft.baseRevision);
    }
+   if(!returningToReader.current)setReading(undefined);
    setEditing(false);setDraft(undefined);originalValue.current=undefined;
   }catch(error){Alert.alert('Could not save note',`${String((error as Error).message??error)} Your text is still here. Try going back again to save.`);}
   finally{savingRef.current=false;setSaving(false);}
  };
- const closeEditor=()=>{void save();};
+ const closeEditor=()=>{if(savingRef.current)return;if(tableEdit){setTableEdit(undefined);return;}void save();};
  const recoveryNotice=recoveryError?<View testID="note-recovery-error" style={{gap:8}}><Text typography="ui" accessibilityLiveRegion="polite" style={s.status}>{recoveryError}</Text><Action label="Retry draft recovery" disabled={recoveryPending||saving} onPress={()=>setRecoveryRetry(value=>value+1)}/></View>:null;
  const saveCategory=()=>invoke(async()=>{
   if(categorySaving.current)return;categorySaving.current=true;setSavingCategory(true);
@@ -123,26 +131,51 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
  });
  const lastDraft=useRef<Draft|undefined>(undefined);if(draft)lastDraft.current=draft;
  const viewDraft=draft??lastDraft.current;
- const editOpen=!!(visible&&editing&&draft),categoryOpen=visible&&managing;
- const editTransition=useModalTransition(editOpen,visible),categoryTransition=useModalTransition(categoryOpen,visible);
+ const tables=useMemo(()=>noteTables(viewDraft?.body??''),[viewDraft?.body]);
+ const editOpen=!!(visible&&editing&&draft),readerOpen=!!(visible&&readNote&&!editing),noteOpen=editOpen||readerOpen,categoryOpen=visible&&managing;
+ const editTransition=useModalTransition(noteOpen,visible),categoryTransition=useModalTransition(categoryOpen,visible);
  const previousEditors=useRef({editOpen,categoryOpen});
  useLayoutEffect(()=>{const previous=previousEditors.current;if(hostAvailable&&((previous.editOpen&&!editOpen)||(previous.categoryOpen&&!categoryOpen)))Keyboard.dismiss();previousEditors.current={editOpen,categoryOpen};},[editOpen,categoryOpen,hostAvailable]);
  const editorOverlay=viewDraft?<MenuTheme><KeyboardAvoidingView enabled={Platform.OS==='android'&&!hostAvailable} behavior="height" style={{flex:1}}><Animated.View pointerEvents={editOpen?'auto':'none'} style={[{flex:1},editTransition.panel]}><SafeAreaView style={[s.screen,{flex:1,paddingBottom:modalKeyboard}]}>
    <SectionHeading title={viewDraft.id?'Edit note':'New note'}/>
-   <SectionBody footer={<SectionActions overlay leading={<RoundAction label="Save note and go back" disabled={saving} onPress={closeEditor} icon={ArrowLeft}/>}>
-    <RoundAction label={preview?'Edit text':'Preview note'} icon={preview?Pencil:Eye} selected={preview} disabled={saving} onPress={()=>{bodyInput.current?.blur();setPreview(value=>!value);}}/>
-    <SectionAction disabled={saving} text="Discard" label="Discard unsaved draft" onPress={()=>Alert.alert('Discard unsaved changes?','Saved notes and server copies are not deleted.',[{text:'Keep editing',style:'cancel'},{text:'Discard draft',style:'destructive',onPress:()=>{setEditing(false);setDraft(undefined);}}])}/>
-    <SectionAction text="Save" label={saving?'Saving note…':'Save note'} primary busy={saving} disabled={saving||(!viewDraft.title.trim()&&!viewDraft.body.trim())} onPress={()=>void save()}/></SectionActions>}>{clearance=>
+   <SectionBody footer={<SectionActions overlay leading={<RoundAction label={tableEdit?'Cancel table and return to note':'Save note and go back'} disabled={saving} onPress={closeEditor} icon={ArrowLeft}/>}>
+    <RoundAction label={preview?'Edit text':'Preview note'} icon={preview?Pencil:Eye} selected={preview} disabled={saving||!!tableEdit} onPress={()=>{bodyInput.current?.blur();setPreview(value=>!value);}}/>
+    <SectionAction disabled={saving||!!tableEdit} text="Discard" label="Discard unsaved draft" onPress={()=>Alert.alert('Discard unsaved changes?','Saved notes and server copies are not deleted.',[{text:'Keep editing',style:'cancel'},{text:'Discard draft',style:'destructive',onPress:()=>{if(savingRef.current)return;if(!returningToReader.current)setReading(undefined);setEditing(false);setDraft(undefined);originalValue.current=undefined;}}])}/>
+    <SectionAction text="Save" label={saving?'Saving note…':'Save note'} primary busy={saving} disabled={saving||!!tableEdit||(!viewDraft.title.trim()&&!viewDraft.body.trim())} onPress={()=>void save()}/></SectionActions>}>{clearance=>
    <ScrollView style={s.bodyRegion} keyboardShouldPersistTaps="handled" pointerEvents={saving?'none':'auto'} contentContainerStyle={{padding:16,paddingBottom:clearance+16,gap:8}}>
     {recoveryNotice}
-    <TextInput typography="ui" accessibilityLabel="Note title" editable={!saving} placeholder="Title" placeholderTextColor={colors.muted} value={viewDraft.title} maxLength={200} onChangeText={title=>setDraft({...viewDraft,title})} style={[s.input,{fontWeight:'600'}]}/>
-    {preview&&<NotesPreview body={viewDraft.body} onToggle={line=>setDraft({...viewDraft,body:toggleNoteTask(viewDraft.body,line)})}/>}<View testID="note-editor-input" accessibilityElementsHidden={preview} importantForAccessibility={preview?'no-hide-descendants':'auto'} style={preview?{display:'none'}:undefined}><TextInput typography="ui" ref={bodyInput} accessibilityLabel="Note body" editable={!saving} placeholder="Write a note…" placeholderTextColor={colors.muted} multiline textAlignVertical="top" value={viewDraft.body} maxLength={100000} onChangeText={body=>setDraft({...viewDraft,body})} style={[s.input,{minHeight:240,lineHeight:26}]}/></View>
+    <TextInput typography="ui" accessibilityLabel="Note title" editable={!saving&&!tableEdit} placeholder="Title" placeholderTextColor={colors.muted} value={viewDraft.title} maxLength={200} onChangeText={title=>setDraft({...viewDraft,title})} style={[s.input,{fontWeight:'600'}]}/>
+    {tableEdit?<NoteTableEditor table={tableEdit.table} onCancel={()=>setTableEdit(undefined)} onDone={cells=>{
+     const markdown=tableMarkdown(tableEdit.table,cells);
+     const body=tableEdit.table.source?tableEdit.body.slice(0,tableEdit.table.start)+markdown+tableEdit.body.slice(tableEdit.table.end):insertNoteTable(tableEdit.body,tableEdit.caret,markdown);
+     if(body.length>100000){Alert.alert('Table is too large','Notes support up to 100,000 characters. Remove some cells or text before applying this table.');return;}
+     setDraft({...viewDraft,body});setTableEdit(undefined);
+    }}/>:<>
+    <Action label="Insert table" onPress={()=>{bodyInput.current?.blur();setTableEdit({table:newNoteTable(),body:viewDraft.body,caret:caret.current});}}/>
+    {tables.map((table,index)=>table.supported?<Action key={table.start} label={`Edit table ${index+1}`} text={`Edit table ${index+1} · ${table.cells.length-1} rows × ${table.cells[0].length} columns`} onPress={()=>{bodyInput.current?.blur();setTableEdit({table,body:viewDraft.body,caret:caret.current});}}/>:<Text key={table.start} typography="ui" style={s.status}>Table {index+1} uses rich formatting or uneven rows. Edit it in the note’s Markdown text to preserve formatting.</Text>)}
+    {preview&&<NotesPreview body={viewDraft.body} onToggle={line=>setDraft({...viewDraft,body:toggleNoteTask(viewDraft.body,line)})}/>}<View testID="note-editor-input" accessibilityElementsHidden={preview} importantForAccessibility={preview?'no-hide-descendants':'auto'} style={preview?{display:'none'}:undefined}><TextInput typography="ui" ref={bodyInput} accessibilityLabel="Note body" editable={!saving} placeholder="Write a note…" placeholderTextColor={colors.muted} multiline textAlignVertical="top" value={viewDraft.body} onSelectionChange={event=>{caret.current=event.nativeEvent.selection.end;}} maxLength={100000} onChangeText={body=>setDraft({...viewDraft,body})} style={[s.input,{minHeight:240,lineHeight:26}]}/></View>
+    </>}
+    {!tableEdit&&<>
     <Text typography="ui" style={s.label}>Categories</Text><View style={s.wrap}>{categories.length?categories.map(item=><Pressable key={item.id} accessibilityRole="checkbox" accessibilityLabel={`Assign category ${item.name}`} accessibilityState={{checked:viewDraft.categoryIds.includes(item.id)}} onPress={()=>setDraft({...viewDraft,categoryIds:viewDraft.categoryIds.includes(item.id)?viewDraft.categoryIds.filter(id=>id!==item.id):viewDraft.categoryIds.length<20?[...viewDraft.categoryIds,item.id]:viewDraft.categoryIds})} style={[s.chip,viewDraft.categoryIds.includes(item.id)&&s.selected]}><Text typography="ui" style={s.small}>{item.name}</Text></Pressable>):<Text typography="ui" style={s.status}>Create categories from the Notes screen.</Text>}</View>
     <Text typography="ui" style={s.label}>Shade</Text><View style={s.wrap}>{(Object.keys(palette) as (keyof typeof palette)[]).map(color=><Pressable key={color} accessibilityRole="radio" accessibilityLabel={`Note shade: ${shadeLabels[color]}`} accessibilityState={{checked:viewDraft.color===color}} onPress={()=>setDraft({...viewDraft,color})} style={[s.color,{backgroundColor:palette[color]},viewDraft.color===color&&s.swatchSelected]}>{viewDraft.color===color&&<Check size={20} color={colors.foreground}/>}</Pressable>)}</View>
     <Action label={viewDraft.pinned?'Unpin this note':'Pin this note'} onPress={()=>setDraft({...viewDraft,pinned:!viewDraft.pinned})}/>
+    </>}
    </ScrollView>
    }</SectionBody>
   </SafeAreaView></Animated.View></KeyboardAvoidingView></MenuTheme>:null;
+ // The reader owns no draft and has no mutation handlers. Parse the complete
+ // document so fenced examples, nested tables and Markdown variants stay intact.
+ const readerOverlay=readNote?<MenuTheme><Animated.View pointerEvents={readerOpen?'auto':'none'} style={[{flex:1},editTransition.panel]}><SafeAreaView testID="note-reader" style={[s.screen,{flex:1}]}>
+  <SectionHeading title="Note"/>
+  <SectionBody footer={<SectionActions overlay leading={<RoundAction label="Back to notes" icon={ArrowLeft} onPress={()=>setReading(undefined)}/>}><SectionAction text="Edit" label="Edit note" primary disabled={!editorReady||!store.ready} onPress={()=>open(readNote,true)}/></SectionActions>}>{clearance=><ScrollView style={s.bodyRegion} contentContainerStyle={{padding:16,paddingBottom:clearance+16,gap:12}}>
+   <Text typography="ui" accessibilityRole="header" style={s.readerTitle}>{readNote.title||'Untitled'}</Text>
+   {readNote.conflictOf&&<Text typography="ui" style={s.status}>Preserved conflict copy</Text>}
+   {readNote.trashed&&<Text typography="ui" style={s.status}>In Trash · Return to the list to restore this note.</Text>}
+   {recoveryNotice}
+   {readNote.body?<ChatMarkdown text={readNote.body}/>:<Text typography="ui" style={s.body}>This note is empty.</Text>}
+  </ScrollView>}</SectionBody>
+ </SafeAreaView></Animated.View></MenuTheme>:null;
+ const closeNote=()=>{if(editOpen)closeEditor();else setReading(undefined);};
  const categoryOverlay=<MenuTheme><KeyboardAvoidingView enabled={Platform.OS==='android'&&!hostAvailable} behavior="height" style={{flex:1}}><Animated.View pointerEvents={categoryOpen?'auto':'none'} style={[{flex:1},categoryTransition.panel]}><SafeAreaView style={[s.screen,{flex:1,paddingBottom:modalKeyboard}]}><SectionHeading title="Categories"/><SectionBody footer={<SectionActions overlay leading={<RoundAction label="Close categories" disabled={savingCategory} onPress={()=>setManaging(false)} icon={ArrowLeft}/>}>
    {categoryForm.id&&<SectionAction label="Cancel category rename" text="Cancel" disabled={savingCategory} onPress={()=>setCategoryForm({name:''})}/>}
    <SectionAction label={categoryForm.id?'Save category name':'Create category'} text={categoryForm.id?'Save':'Create'} primary busy={savingCategory} disabled={savingCategory||!categoryForm.name.trim()} onPress={saveCategory}/>
@@ -151,7 +184,7 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
    <TextInput typography="ui" ref={categoryInput} accessibilityLabel="Category name" editable={!savingCategory} placeholder="Category name" placeholderTextColor={colors.muted} maxLength={60} value={categoryForm.name} onChangeText={name=>setCategoryForm({...categoryForm,name})} style={s.input}/>
    {categories.map((item:CategoryRecord)=><View key={item.id} style={s.categoryRow}><Text typography="ui" style={s.categoryName}>{item.name}</Text><View style={s.wrap}><Action label={`Rename ${item.name}`} text="Rename" disabled={savingCategory} onPress={()=>{setCategoryForm({id:item.id,name:item.name,revision:item.revision});categoryScroll.current?.scrollTo({y:0,animated:true});categoryInput.current?.focus();}}/><Action label={`Remove category ${item.name}`} text="Remove" disabled={savingCategory} onPress={()=>Alert.alert('Remove category?','Your notes will be kept.',[{text:'Cancel',style:'cancel'},{text:'Remove',style:'destructive',onPress:()=>invoke(async()=>{await store.saveCategory({name:item.name,deleted:true},item.id);if(category===item.id)setCategory('');})}])}/></View></View>)}
   </ScrollView>}</SectionBody></SafeAreaView></Animated.View></KeyboardAvoidingView></MenuTheme>;
- const hostedEditor=useOverlayHost(editOpen,editTransition.mounted&&visible,editorOverlay,()=>{if(editOpen)closeEditor();});
+ const hostedEditor=useOverlayHost(noteOpen,editTransition.mounted&&visible,editOpen?editorOverlay:readerOverlay,closeNote);
  const hostedCategory=useOverlayHost(categoryOpen,categoryTransition.mounted&&visible,categoryOverlay,()=>{if(categoryOpen&&!categorySaving.current)setManaging(false);});
  if(!visible)return null;
  // This absolute overlay owns its IME clearance; App already consumes the bottom safe area.
@@ -168,7 +201,7 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
    </View>}
    ListEmptyComponent={<EmptyState icon={NotebookPen} title={!store.ready?'Loading notes…':query||category?'No matching notes':trash?'Trash is empty':'A place for your notes'} description={!store.ready?'Your saved notes will appear here.':query||category?'Try another search or category.':trash?'Deleted notes can be restored here.':'Keep ideas, plans and checklists together. Tap + to add a note.'}/>}
    renderItem={({item})=><View testID={`note-row-${item.id}`} style={[s.noteRow,item.color!=='neutral'&&{backgroundColor:palette[item.color]}]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Open note ${item.title||'Untitled'}`} disabled={!editorReady} onPress={()=>open(item)} style={s.noteLink}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Open note ${item.title||'Untitled'}`} onPress={()=>{Keyboard.dismiss();setReading(item);}} style={s.noteLink}>
      <Text typography="ui" numberOfLines={3} style={s.noteTitle}>{item.title||'Untitled'}</Text>{!!item.body&&<Text typography="ui" numberOfLines={6} style={s.snippet}>{noteSnippet(item.body)}</Text>}
      {!!item.categoryIds.length&&<Text typography="ui" numberOfLines={2} style={s.status}>{item.categoryIds.map(id=>categoryNames.get(id)).filter(Boolean).join(' · ')}</Text>}
      {item.conflictOf&&<Text typography="ui" style={s.status}>Preserved conflict copy</Text>}{store.isPending('note',item.id)&&store.localError&&<Text typography="ui" style={s.status}>Local save failed</Text>}
@@ -176,11 +209,12 @@ function NotesScreenContent({menu,backendId,request,visible,topInset}:{menu?:Rea
     <View style={s.cardActions}><Pressable accessibilityRole="button" accessibilityLabel={`${item.pinned?'Unpin':'Pin'} note ${item.title||'Untitled'}`} onPress={()=>invoke(()=>store.saveNote({...valueOf(item),pinned:!item.pinned},item.id))} style={s.icon}><Pin size={18} color={item.pinned?colors.accent:colors.muted}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`${item.trashed?'Restore':'Trash'} note ${item.title||'Untitled'}`} onPress={()=>invoke(()=>store.saveNote({...valueOf(item),trashed:!item.trashed},item.id))} style={s.icon}>{item.trashed?<ArrowLeft size={18} color={colors.muted}/>:<Trash2 size={18} color={colors.muted}/>}</Pressable></View>
    </View>}/>
   }</SectionBody>
-  {!hostedEditor&&editOpen&&<Modal visible transparent animationType="none" onRequestClose={closeEditor}>{editorOverlay}</Modal>}
+  {!hostedEditor&&noteOpen&&<Modal visible transparent animationType="none" onRequestClose={closeNote}>{editOpen?editorOverlay:readerOverlay}</Modal>}
   {!hostedCategory&&categoryOpen&&<Modal visible transparent animationType="none" onRequestClose={()=>{if(!categorySaving.current)setManaging(false);}}>{categoryOverlay}</Modal>}
  </MotionSurface>;
 }
 const sTheme=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
+ readerTitle:{fontSize:26,lineHeight:36,fontWeight:'700',color:colors.foreground,flexShrink:1},
  bodyRegion:{flex:1,minHeight:0},screen:{backgroundColor:colors.background},
  searchHeader:{paddingHorizontal:16,paddingBottom:8},
  icon:{width:48,height:48,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},input:{...menuChrome.input,minHeight:48,color:colors.foreground,padding:14,fontSize:16},

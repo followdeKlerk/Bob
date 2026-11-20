@@ -15,7 +15,10 @@ export const SPEECH_CAPTURE_HELP='Voice Chat sends final words once and reads th
 type Pending={initial:string;generation:number;language?:string;providers?:VoiceProvider[];error?:string;resolve:(value:VoiceProvider|undefined)=>void;signal:AbortSignal};
 type NetworkConsent={provider:VoiceProvider;resolve:(value:boolean)=>void;signal:AbortSignal};
 /** Ephemeral selection UI. Closing, backgrounding or replacing the owner resolves without capture. */
-export function useSpeechOptions(session:VoiceInputSession){
+type AutomaticSpeechOptions={ashEnabled():Promise<boolean>;setAshEnabled(enabled:boolean):Promise<void>};
+export function useSpeechOptions(session:VoiceInputSession,automatic?:AutomaticSpeechOptions){
+ const automaticRef=useRef(automatic);automaticRef.current=automatic;
+ const [ash,setAsh]=useState<boolean>();
  const hostAvailable=useOverlayHostAvailable(),overlayKeyboard=useOverlayKeyboardClearance(),keyboard=useKeyboardInset();
  const [pending,setPending]=useState<Pending|null>(null);
  const [consent,setConsent]=useState<NetworkConsent|null>(null);
@@ -49,6 +52,21 @@ export function useSpeechOptions(session:VoiceInputSession){
   }));
   return()=>{session.setPicker(undefined);session.setConsent(undefined);close();settleConsent();};
  },[session,close,settleConsent]);
+ useEffect(()=>{
+  let live=true;setAsh(undefined);
+  if(pending&&automaticRef.current)void automaticRef.current.ashEnabled().then(value=>{if(live)setAsh(value);},()=>{});
+  return()=>{live=false;};
+ },[pending?.resolve]);
+ const toggleAsh=()=>{
+  if(!automaticRef.current||ash===undefined)return;
+  const expected=owner.current;
+  const enabled=!ash;
+  if(!enabled){void automaticRef.current.setAshEnabled(false).catch(error=>Alert.alert('Speech options',String(error.message)));return;}
+  Alert.alert('Enable Ash for Voice Chat?', 'Only public reply text goes to OpenAI using gpt-realtime-2.1-mini, Ash at 1.2×. Usage is billed. No microphone audio is sent by this playback feature. This opt-in applies only to this phone and paired backend. Android offline remains the default; manual speaker buttons are unchanged. Failed playback shows an error, never an automatic replay.',[
+   {text:'Cancel',style:'cancel'},
+   {text:'Enable Ash',onPress:()=>{if(owner.current===expected&&expected&&!expected.signal.aborted)void automaticRef.current?.setAshEnabled(true).catch(error=>Alert.alert('Speech options',String(error.message)));}},
+  ]);
+ };
  const entryLoad=useRef<(language:string)=>Promise<void>>(async()=>{});
  const choose=(provider:VoiceProvider,expected:Pending)=>{const old=owner.current;if(!old||old.resolve!==expected.resolve||expected.generation!==loadGeneration.current||old.signal.aborted)return;loadGeneration.current++;owner.current=null;setPending(null);old.resolve(provider);};
  const request=(tag:string)=>{if(pending&&pending.resolve===owner.current?.resolve&&pending.generation===loadGeneration.current)void entryLoad.current(tag);};
@@ -94,6 +112,7 @@ export function useSpeechOptions(session:VoiceInputSession){
      </>}
      {!language&&<>
       {row('Forget network speech approval','Ask again before any network-capable provider receives audio. Keeps your language/provider choice.',()=>manage(()=>void session.revokeApprovals()))}
+      {automatic&&row(ash===true?'Voice Chat replies: Ash · 1.2×':ash===false?'Voice Chat replies: Android offline':'Voice Chat reply options unavailable', 'Ash on gpt-realtime-2.1-mini is optional and billed; sends only public reply text to OpenAI, not microphone audio. Manual speaker unchanged. Tap to change for this phone and backend.',()=>manage(toggleAsh))}
       {row('Use Google UK voice','Read replies with Google’s installed offline en-GB voice where available.',()=>manage(()=>void voicePreference(false)))}
       {row('Android voice & speed','Use Android’s chosen engine, voice and speed instead of Bob’s Google UK default.',()=>manage(()=>void voicePreference(true)))}
       <Text style={{color:colors.muted}}>{SPEECH_CAPTURE_HELP}</Text>

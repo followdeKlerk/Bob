@@ -53,6 +53,8 @@ internal object AppDiagnostics {
             .put("versionName", version.name).put("versionCode", version.code)
             .put("androidSdk", Build.VERSION.SDK_INT).put("deviceModel", Build.MODEL)
             .put("events", json(read(context)))
+            .put("startupTimings", startupReport(context))
+            .put("startupTimingBasis", "monotonic_ms_per_JS_run_and_visit; pending_wait_is_elapsedMs_minus_startMs; frame_is_JS_animation_callback_not_display_confirmation")
             .put("crashCapture", "code_only_best_effort")
             .put("crashCaptureHandlerActive", CrashDiagnostics.handlerActive())
             .put("crashes", CrashDiagnostics.report(context))
@@ -71,4 +73,54 @@ internal object AppDiagnostics {
         } else report.put("systemExitHistory", "requires_android_11")
         return report.put("exits", exits).toString(2)
     }
+    private val phases = setOf("saved-shell", "shell-ready", "selected-context", "draft-read", "pending-read", "list-cache", "list-request", "configure", "profile-known", "profile-writable", "credential", "list-credential", "list-http", "history-credential", "history-http", "configure-credential", "configure-http", "native-credential", "native-start", "native-read", "history-empty", "history-nonempty", "history-more", "snapshot-empty", "snapshot-nonempty", "cached-snapshot-empty", "cached-snapshot-nonempty", "snapshot-cache", "transport-start", "transport-native", "transport-sse", "transport-connected", "transport-waiting", "snapshot-received", "snapshot-applied", "history-cache", "history-request", "history-received", "history-merged", "transcript-commit", "transcript-frame", "editor-ready", "background", "foreground")
+    internal fun safeStartup(raw: String): JSONArray {
+        require(raw.length <= 32768)
+        val input = JSONArray(raw); val output = JSONArray()
+        fun number(obj: JSONObject, key: String): Long {
+            val n = obj.opt(key); require(n is Number && n.toDouble().isFinite() && n.toDouble() >= 0 && n.toDouble() <= 86400000 && n.toDouble() == n.toLong().toDouble())
+            return n.toLong()
+        }
+        for (i in maxOf(0, input.length()-6) until input.length()) {
+            val obj = input.getJSONObject(i); val kind = obj.getString("kind"); require(kind in setOf("js-runtime", "conversation"))
+            val visit = JSONObject().put("visit", number(obj,"visit")).put("kind",kind).put("sinceJsMs",number(obj,"sinceJsMs")).put("elapsedMs",number(obj,"elapsedMs"))
+            require(obj.opt("closed") is Boolean); visit.put("closed",obj.getBoolean("closed"))
+            val rows = obj.getJSONArray("phases"); require(rows.length() <= phases.size); val safe = JSONArray(); val seen = mutableSetOf<String>()
+            for (j in 0 until rows.length()) {
+                val row = rows.getJSONObject(j); val name = row.getString("phase"); val outcome = row.getString("outcome")
+                require(name in phases && seen.add(name) && outcome in setOf("pending","ok","error","cancelled"))
+                val start = number(row,"startMs"); val item = JSONObject().put("phase",name).put("startMs",start).put("outcome",outcome)
+                if (row.has("endMs")) { val end = number(row,"endMs"); require(end >= start); item.put("endMs",end).put("durationMs",end-start) }
+                if (outcome == "pending") item.put("waitingMs", maxOf(0, number(obj,"elapsedMs") - start))
+                safe.put(item)
+            }
+            output.put(visit.put("phases",safe))
+        }
+        return output
+    }
+    @Synchronized fun startup(context: Context, raw: String, slot: Int?): Int {
+        val safe = safeStartup(raw)
+        val prefs = context.getSharedPreferences("app-diagnostics", Context.MODE_PRIVATE)
+        val saved = try { JSONArray(prefs.getString("startup", "[]")) } catch (_: Exception) { JSONArray() }
+        val sequence = slot ?: (prefs.getInt("startupSequence",0) + 1)
+        val out = JSONArray()
+        for (i in maxOf(0,saved.length()-3) until saved.length()) {
+            val item = saved.optJSONObject(i) ?: continue
+            if (item.optInt("run") != sequence) out.put(item)
+        }
+        val bounded = JSONArray()
+        for (i in maxOf(0,out.length()-2) until out.length()) bounded.put(out.getJSONObject(i))
+        val version = InstalledAppVersion.get(context)
+        bounded.put(JSONObject().put("run",sequence).put("versionCode",version.code).put("visits",safe))
+        prefs.edit().putString("startup",bounded.toString()).putInt("startupSequence",sequence).apply()
+        return sequence
+    }
+    private fun startupReport(context: Context): JSONArray = try {
+        val saved = JSONArray(context.getSharedPreferences("app-diagnostics",Context.MODE_PRIVATE).getString("startup","[]")); val out = JSONArray()
+        for (i in maxOf(0,saved.length()-3) until saved.length()) {
+            val item = saved.getJSONObject(i)
+            out.put(JSONObject().put("run",item.getInt("run")).put("versionCode",item.getLong("versionCode")).put("visits",safeStartup(item.getJSONArray("visits").toString())))
+        }
+        out
+    } catch (_: Exception) { JSONArray() }
 }

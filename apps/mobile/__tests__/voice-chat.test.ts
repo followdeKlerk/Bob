@@ -104,3 +104,61 @@ test('a delayed interruption Stop cannot start capture in a newly selected voice
  const pressing=session.press();session.configure('other-chat/visit',true,true);release();await pressing;
  expect(NativeModules.BobVoiceInput.start).toHaveBeenCalledTimes(1);
 });
+
+const remoteAudio={endpoint:backend.endpoint,backendId:backend.backendId,token:'synthetic-test-token',chat:7,requestId:'request-a'};
+function useAsh(voiceReply:jest.Mock=jest.fn(async()=>remoteAudio)){
+ session.dispose();
+ NativeModules.BobSpeech.speakVoiceReply=jest.fn(async()=>{});
+ session=new VoiceChatSession(changed,{send,read,sameDevice,voiceReply});
+ session.configure('backend-a|pairing-1|chat7|visit1',true,true);
+ return voiceReply;
+}
+test('opted-in automatic reply uses exact operation native PCM, never sends text or starts another mic',async()=>{
+ const prepare=useAsh();await speak();
+ expect(prepare).toHaveBeenCalledWith(interest);
+ expect(NativeModules.BobSpeech.speakVoiceReply).toHaveBeenCalledWith(backend.endpoint,backend.backendId,'synthetic-test-token',7,'request-a',expect.stringContaining('voice-chat-'));
+ expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+ expect(NativeModules.BobVoiceInput.start).toHaveBeenCalledTimes(1);
+});
+test.each(['stop','background','scope','interrupt'])('%s before native PCM bytes revokes delayed credential/option lookup',async cause=>{
+ let release!:(value:any)=>void;
+ useAsh(jest.fn(()=>new Promise(resolve=>{release=resolve;})));await speak();
+ if(cause==='stop')await session.stop();
+ else if(cause==='background')session.background();
+ else if(cause==='scope')session.configure('different-pairing',true,true);
+ else await session.press();
+ release(remoteAudio);await flush();
+ expect(NativeModules.BobSpeech.speakVoiceReply).not.toHaveBeenCalled();
+ expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+});
+test('PCM failure after possible audible start is visible, never restarts or falls back to Android',async()=>{
+ useAsh();await speak();
+ const playback=NativeModules.BobSpeech.speakVoiceReply.mock.calls[0][5];
+ speechEvent({id:playback,state:'speaking'});
+ speechEvent({id:playback,state:'error',message:'Incomplete voice stream. No automatic replay.'});
+ session.wake();jest.advanceTimersByTime(30000);await flush();
+ expect(session.snapshot().phase).toBe('error');
+ expect(NativeModules.BobSpeech.speakVoiceReply).toHaveBeenCalledTimes(1);
+ expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+ expect(send).toHaveBeenCalledTimes(1);
+});
+test('before-start remote failure is visible too, rather than guessing whether replay is safe',async()=>{
+ useAsh();NativeModules.BobSpeech.speakVoiceReply.mockRejectedValueOnce(Error('Admission failed'));
+ await speak();expect(session.snapshot().phase).toBe('error');
+ expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
+});
+test('Android offline remains the automatic default when the per-backend opt-in is false',async()=>{
+ useAsh(jest.fn(async()=>undefined));await speak();
+ expect(NativeModules.BobSpeech.speak).toHaveBeenCalledTimes(1);
+ expect(NativeModules.BobSpeech.speakVoiceReply).not.toHaveBeenCalled();
+});
+
+test('manual playback taking ownership during delayed remote lookup fences automatic PCM',async()=>{
+ let release!:(value:any)=>void;
+ useAsh(jest.fn(()=>new Promise(resolve=>{release=resolve;})));await speak();
+ const {startSpeech}=require('../speech');
+ await startSpeech('manual-reply','Deliberately chosen manual playback');
+ release(remoteAudio);await flush();
+ expect(NativeModules.BobSpeech.speakVoiceReply).not.toHaveBeenCalled();
+ expect(speechSnapshot()).toBe('manual-reply');
+});

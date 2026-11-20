@@ -3,12 +3,25 @@ import {anthropicProvider} from '@earendil-works/pi-ai/providers/anthropic';
 import {bobOpenAIProvider} from './openai-provider.js';
 import {providerCredentials} from './provider-auth.js';
 import type {State} from './state.js';
+import {catalogStore,withRemoteCatalog,type CatalogOptions} from './remote-model-catalog.js';
 
-export function createBackendModels(state:State){
-  const models=createModels({credentials:providerCredentials(state),authContext:{
+export function createBackendModels(state:State,options:CatalogOptions={}){
+  const models=createModels({modelsStore:catalogStore(state),credentials:providerCredentials(state),authContext:{
     env:async name=>name==='OPENAI_API_KEY'?state.get<string>('openaiKey'):name==='ANTHROPIC_API_KEY'?state.get<string>('anthropicKey'):undefined,
     fileExists:async()=>false,
   }});
-  models.setProvider(bobOpenAIProvider());models.setProvider(anthropicProvider());
-  return models;
+  for(const provider of [bobOpenAIProvider(),anthropicProvider()]){
+    models.setProvider(withRemoteCatalog(provider,state.get('remoteModelCatalog.v1.'+provider.id),options));
+  }
+  let closed=false,running:Promise<unknown>|undefined,timer:ReturnType<typeof setInterval>|undefined;
+  const controller=new AbortController();
+  const refreshCatalog=()=>{
+    if(closed)return Promise.resolve();
+    return running??=(models.refresh({signal:controller.signal}).finally(()=>{running=undefined;}));
+  };
+  return Object.assign(models,{
+    refreshCatalog,
+    startCatalog(){if(closed||timer)return;void refreshCatalog();timer=setInterval(()=>{void refreshCatalog();},60000);timer.unref();},
+    async closeCatalog(){closed=true;if(timer)clearInterval(timer);controller.abort();await running;},
+  });
 }

@@ -7,7 +7,7 @@ jest.mock('react',()=>{
  return {...actual,__effectPhase:()=>phase,useLayoutEffect:(effect:()=>any,deps:any)=>actual.useLayoutEffect(track(effect,'layout'),deps),useEffect:(effect:()=>any,deps:any)=>actual.useEffect(track(effect,'passive'),deps)};
 });
 import {menuThemes} from '../menu-theme';
-jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useAnimatedProps:(fn:any)=>fn(),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
+jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useDerivedValue:(fn:any)=>({get value(){return fn();}}),useFrameCallback:()=>require('react').useRef({setActive:jest.fn()}).current,useAnimatedProps:(fn:any)=>fn(),useAnimatedRef:()=>{const ref=require('react').useRef(null);return require('react').useMemo(()=>{const callback:any=(value:any)=>{ref.current=value;};Object.defineProperty(callback,'current',{get:()=>ref.current});return callback;},[]);},measure:(ref:any)=>{let result=null;ref.current?.measureInWindow?.((_x:any,pageY:any,_width:any,height:any)=>{result={pageY,height};});return result;},useAnimatedStyle:(read:any)=>new Proxy({},{get:(_target,key)=>read()[key],ownKeys:()=>Reflect.ownKeys(read()),getOwnPropertyDescriptor:()=>({enumerable:true,configurable:true})}),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {Alert,AppState,DeviceEventEmitter,NativeModules,Platform,StyleSheet,TextInput,Image,Text,Keyboard,Modal,Dimensions,ScrollView,View,BackHandler,Animated,AccessibilityInfo,PanResponder} from 'react-native';
@@ -23,6 +23,7 @@ import {colors,lightColors} from '../theme';
 import {readOutbox} from '../outbox-storage';
 import {MessageOutbox} from '../message-outbox';
 import {DraftInput} from '../components/draft-input';
+import * as keyboardLayout from '../components/keyboard-layout';
 import {EdgeFade} from '../components/edge-fade';
 import {InlineSurface} from '../components/inline-surface';
 import {forgetInlineHeight} from '../inline-visual-policy';
@@ -45,10 +46,10 @@ jest.mock('react-native-sse',()=>jest.fn(()=>({addEventListener:jest.fn(),close:
 jest.mock('uuid',()=>({v4:()=> '5aaee20e-e260-4403-80da-b97ce80664a1'}));
 jest.mock('../components/ui/button',()=>({Button:require('react-native').Pressable}));
 jest.mock('../components/ui/text',()=>({Text:require('react-native').Text,TextClassContext:require('react').createContext(undefined)}));
-jest.mock('react-native-safe-area-context',()=>({SafeAreaProvider:require('react-native').View,SafeAreaView:require('react-native').View,useSafeAreaInsets:()=>({top:0,bottom:0,left:0,right:0})}));
+jest.mock('react-native-safe-area-context',()=>({SafeAreaProvider:require('react-native').View,SafeAreaView:require('react-native').View,useSafeAreaInsets:jest.fn(()=>({top:0,bottom:0,left:0,right:0}))}));
 jest.mock('react-native-keychain',()=>({getGenericPassword:jest.fn(async()=>false)}));
 jest.mock('@react-native-async-storage/async-storage',()=>{const values=new Map();return{getItem:jest.fn(async(key:string)=>values.get(key)??null),setItem:jest.fn(async(key:string,value:string)=>{values.set(key,value);}),removeItem:jest.fn(async(key:string)=>{values.delete(key);}),getMany:jest.fn(async(keys:string[])=>Object.fromEntries(keys.map(key=>[key,values.get(key)??null]))),setMany:jest.fn(async(items:Record<string,string>)=>{for(const [key,value] of Object.entries(items))values.set(key,value);}),removeMany:jest.fn(async(keys:string[])=>{for(const key of keys)values.delete(key);}),getAllKeys:jest.fn(async()=>Array.from(values.keys())),clear:jest.fn(async()=>values.clear())};});
-beforeEach(async()=>{await AsyncStorage.clear();});
+beforeEach(async()=>{await AsyncStorage.clear();jest.mocked(require('react-native-safe-area-context').useSafeAreaInsets).mockReturnValue({top:0,bottom:0,left:0,right:0});});
 afterEach(()=>jest.restoreAllMocks());
 // Exercise the actual menu trigger/rows on Chat, and real tabs elsewhere.
 // Retained sessions intentionally contain duplicate controls. Existing single-view
@@ -84,7 +85,19 @@ test('unpaired app mounts the real screen and history/navigation hooks without a
  await act(async()=>tree.unmount());
 });
 
-test.each(['light','dark'] as const)('menus follow %s appearance across every root and preserve draft, controls and list',async(scheme)=>{
+test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menus follow %s appearance (native popup geometry: %s, top inset: %i) across every root and preserve draft, controls and list',async(scheme,nativePopup,top)=>{
+ jest.mocked(require('react-native-safe-area-context').useSafeAreaInsets).mockReturnValue({top,bottom:24,left:0,right:0});
+ jest.replaceProperty(keyboardLayout,'nativeKeyboardLayout',nativePopup);
+ let measuredRowY=552,measuredHostHeight=900;
+ jest.spyOn((View as any).prototype,'measureInWindow').mockImplementation(function(this:any,callback:any){if(this.props.testID==='composer-row')callback(0,measuredRowY,400,50);if(this.props.testID==='plus-menu-viewport')callback(0,0,400,measuredHostHeight);});
+ const frames=new Set<()=>void>();
+ const reanimated=require('react-native-reanimated');
+ if(nativePopup){
+  jest.spyOn(reanimated,'useFrameCallback').mockImplementation((callback:any)=>React.useRef({setActive:(active:boolean)=>{if(active)frames.add(callback);else frames.delete(callback);}}).current);
+ }
+ const samplePopup=()=>{for(const callback of frames)callback();};
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(false);
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
  const menuTheme=menuThemes[scheme];
  await AsyncStorage.setItem('appearance',scheme);
  jest.replaceProperty(Platform,'OS','android');
@@ -109,17 +122,40 @@ test.each(['light','dark'] as const)('menus follow %s appearance across every ro
    expect(activeRoot(tree).findByType(DraftInput)).toBe(editor);expect(activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'})).toBe(plus);expect(activeRoot(tree).findByProps({accessibilityLabel:'Send message'})).toBe(send);
    expect(activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0]).toBe(list);
   };
-  // The popup shares the composer's coordinate space, not a resized Modal window.
+  // The popup measures the actual composer and shared overlay viewport. Native
+  // geometry follows UI frames even when the settled JS IME event is stale.
   act(()=>activeRoot(tree).findByProps({testID:'composer-row'}).props.onLayout({nativeEvent:{layout:{height:50}}}));
+  const idleFrames=frames.size;
+  const popupTiming=jest.spyOn(Animated,'timing');
   await act(async()=>plus.props.onPress());
+  expect(popupTiming.mock.calls.filter(([,config])=>config.duration===180)).toHaveLength(1);
   const popup=()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({testID:'plus-menu-popup'});
-  expect(StyleSheet.flatten(popup().props.style)).toMatchObject({bottom:348,backgroundColor:menuTheme.colors.background});check();
+  const placement=()=>tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'plus-menu-placement'}).at(-1)!;
+  act(samplePopup);
+  expect(StyleSheet.flatten(popup().props.style)).toMatchObject({backgroundColor:menuTheme.colors.background});
+  expect(StyleSheet.flatten(placement().props.style)).toMatchObject({bottom:354,maxHeight:538});check();
+  expect(dismissKeyboard).not.toHaveBeenCalled();
+  // A keyboard notification alone cannot relocate a natively anchored popup.
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:0}));
-  expect(StyleSheet.flatten(popup().props.style).bottom).toBe(68);check();
-  act(()=>activeRoot(tree).findByProps({testID:'composer-row'}).props.onLayout({nativeEvent:{layout:{height:100}}}));
-  expect(StyleSheet.flatten(popup().props.style).bottom).toBe(118);check();
+  expect(StyleSheet.flatten(placement().props.style).bottom).toBe(354);check();
+  measuredRowY=832;
+  act(()=>{samplePopup();activeRoot(tree).findByProps({testID:'composer-row'}).props.onLayout({nativeEvent:{layout:{height:100}}});});
+  expect(StyleSheet.flatten(placement().props.style).bottom).toBe(74);check();
+  // Same screen-space anchor in an Activity-resized overlay: do not count IME twice.
+  measuredHostHeight=620;measuredRowY=552;
+  act(()=>{samplePopup();tree.root.findAllByProps({testID:'plus-menu-viewport'}).at(-1)!.props.onLayout?.();});
+  expect(StyleSheet.flatten(placement().props.style)).toMatchObject({bottom:74,maxHeight:538});
+  expect(popupTiming.mock.calls.filter(([,config])=>config.duration===180)).toHaveLength(1);
   await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'Dismiss chat actions'}).props.onPress());
   expect(activeRoot(tree).findAllByProps({testID:'chat-actions-overlay'})).toHaveLength(0);check();
+  expect(tree.root.findAllByProps({testID:'plus-menu-popup'})).toHaveLength(0);
+  expect(frames.size).toBe(idleFrames);expect(dismissKeyboard).not.toHaveBeenCalled();
+  // Reopen before an old entrance could finish; close is synchronous and leaves
+  // no retained popup to paint over the next overlay or consume Back/touches.
+  await act(async()=>plus.props.onPress());act(samplePopup);
+  expect(tree.root.findAll(node=>node.type===View&&node.props.testID==='overlay-active')).toHaveLength(1);
+  await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'Dismiss chat actions'}).props.onPress());
+  expect(tree.root.findAllByProps({testID:'plus-menu-popup'})).toHaveLength(0);check();
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.onPress());
   expect(dismissKeyboard).toHaveBeenCalled();expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).length).toBeGreaterThan(0);check();
   // Model the native IME hide after opening the menu, then close its visible control.
@@ -159,7 +195,7 @@ test.each(['light','dark'] as const)('menus follow %s appearance across every ro
   expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findAllByType(SectionHeading).map(node=>node.props.title)).toEqual(['Settings']);
   const settingsFooter=activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionActions);
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280}));
-  expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'section-overlay'}).props.style).bottom).toBe(280);
+  expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'section-overlay'}).props.style).bottom).toBe(256);
   expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionActions)).toBe(settingsFooter);
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:0}));
   await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Appearance'&&typeof node.props.onPress==='function')[0].props.onPress());
@@ -177,11 +213,39 @@ test.each(['light','dark'] as const)('menus follow %s appearance across every ro
   await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===`${scheme==='dark'?'Dark':'Light'} theme`&&typeof node.props.onPress==='function')[0].props.onPress());
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'rounded-app-surface'}).props.style).backgroundColor).toBe(scheme==='dark'?colors.background:lightColors.background);
   await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Back to previous menu'&&typeof node.props.onPress==='function')[0].props.onPress());
-  for(const page of ['Appearance','Conversation settings','Notifications','Voice','Phone & location','Connection','Storage & cache','App & updates','Advanced']){
+  for(const page of ['Appearance','Conversation settings','Notifications','Voice','Phone & location','Connection','Storage & cache','App & updates']){
    expect(activeRoot(tree).findAllByType(SectionHeading).some(node=>node.props.title==='Settings')).toBe(true);
    await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===page&&typeof node.props.onPress==='function')[0].props.onPress());
    expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionHeading).props.title).toBe(page==='Storage & cache'?'Caching':page);
    const section=activeRoot(tree).findByProps({testID:'section-overlay'});
+   expect(section.findAllByProps({testID:'section-viewport'})[0].props.edges).toEqual({top:'additive'});
+   if(['Voice','Conversation settings','Phone & location','Connection','App & updates'].includes(page)){
+    expect(section.findByType(SectionBody).props.fadeTop).toBe(false);
+    expect(section.findAllByType(EdgeFade).filter(node=>node.props.edge==='top')).toHaveLength(0);
+   }
+   if(page==='Voice'||page==='App & updates'){
+    expect(section.findAllByType(SettingsGroup)).toHaveLength(0); // page title already supplies the category
+    const helpLabel=page==='Voice'?'Recognition & Voice Chat':'About diagnostics';
+    const help=section.findAll(node=>node.props.accessibilityLabel===helpLabel&&typeof node.props.onPress==='function')[0];
+    expect(help.props.accessibilityState.expanded).toBe(false);
+    expect(StyleSheet.flatten(help.props.style)).toMatchObject({minHeight:56,paddingVertical:14});
+    expect(StyleSheet.flatten(help.props.style).borderRadius??0).toBe(0); // row, not a pill inside a card
+    await act(async()=>help.props.onPress());
+    expect(help.props.accessibilityState.expanded).toBe(true);
+    const helpText=section.findAllByType(Text).map(node=>node.props.children).flat(Infinity).join(' ');
+    expect(helpText).toContain(page==='Voice'?'installed provider names and network approval':'No chat content, identifiers, credentials, URLs, location or raw errors.');
+   }
+   if(page==='Phone & location'){
+    const summary=section.findAllByType(Text).map(node=>node.props.children).flat(Infinity).join(' ');
+    expect(summary).toContain('not continuous tracking');
+    expect(summary).toContain('Coordinates go to your backend and model and stay in chat history');
+    const privacy=section.findAll(node=>node.props.accessibilityLabel==='Location privacy & permissions'&&typeof node.props.onPress==='function')[0];
+    expect(privacy.props.accessibilityState.expanded).toBe(false);
+    await act(async()=>privacy.props.onPress());
+    const guidance=section.findAllByType(Text).map(node=>node.props.children).flat(Infinity).join(' ');
+    for(const fact of ['visible Android service','precise location','unrestricted battery','Reopen Bob'])expect(guidance).toContain(fact);
+    expect(section.findAll(node=>node.props.accessibilityLabel==='Android location settings'&&typeof node.props.onPress==='function').length).toBeGreaterThan(0);
+   }
    expect(StyleSheet.flatten(section.props.style).backgroundColor).toBe(menuTheme.colors.background);
    const title=section.findByType(SectionHeading).findAllByType(Text).find(node=>node.props.accessibilityRole==='header')!;
    expect(StyleSheet.flatten(title.props.style).color).toBe(menuTheme.colors.foreground);
@@ -190,6 +254,9 @@ test.each(['light','dark'] as const)('menus follow %s appearance across every ro
    expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionHeading).props.title).toBe('Settings');check();
   }
 
+  // Restore the original zero-inset composer fixture; section cutouts above
+  // intentionally exercise a different viewport than the skill popup below.
+  jest.mocked(require('react-native-safe-area-context').useSafeAreaInsets).mockReturnValue({top:0,bottom:0,left:0,right:0});
   await navigateTo(tree,'Chat');check();
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}).props.onPress());
   await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'More'}).props.onPress());
@@ -2071,6 +2138,11 @@ test('Android Back dispatch gives the actual active overlay priority over retain
  const press=(label:string)=>tree.root.findByProps({testID:'overlay-active'}).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
  try{
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Retain me'));
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}).props.onPress());
+  const dismissed=jest.spyOn(Keyboard,'dismiss').mockImplementation(()=>{});
+  act(()=>expect(dispatch()).toBe(true));
+  expect(tree.root.findAllByProps({testID:'plus-menu-popup'})).toHaveLength(0);
+  expect(dismissed).not.toHaveBeenCalled();expect(draft.props.value).toBe('Retain me');
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}).props.onPress());
   await act(async()=>press('Drawing'));
   const canvas=tree.root.findByProps({testID:'overlay-active'}).findAll(node=>node.props.accessibilityLabel==='Drawing canvas'&&typeof node.props.onLayout==='function')[0];

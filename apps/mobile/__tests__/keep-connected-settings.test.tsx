@@ -14,7 +14,34 @@ afterEach(async()=>{if(tree)await act(async()=>tree!.unmount());tree=undefined;}
 test('accessible opt-in has normal-flow battery and refresh controls and honest locked-phone boundaries',async()=>{
  const value=state();await mount(value);expect(control('Enable keep connected').props.accessibilityRole).toBe('switch');expect(control('Enable keep connected').props.accessibilityState.checked).toBe(false);
  await act(async()=>{control('Enable keep connected').props.onPress();control('Keep connected battery settings').props.onPress();control('Refresh connection status').props.onPress();});expect(value.toggle).toHaveBeenCalledTimes(1);expect(value.openBatterySettings).toHaveBeenCalledTimes(1);expect(value.refresh).toHaveBeenCalledTimes(1);
- expect(text()).toContain('persistent Android notification');expect(text()).toContain('no deliberate disconnect or fresh chat reload');expect(text()).toContain('screen-off wake lock');expect(text()).toContain('screen can still turn off');expect(text()).toContain('does not allow phone tools while locked');expect(text()).toContain('force-stop');expect(text()).toContain('Tailscale');
+ const notice=[
+  'Keeps the selected chat streaming in the background or while locked.',
+  'Requires a persistent Android notification',
+  'uses more battery to keep the CPU awake.',
+  'Phone tools still require Bob in the foreground.',
+ ];
+ const details=[
+  'Returning to Bob uses the stream already running, without a deliberate disconnect or fresh chat reload.',
+  'The screen can still turn off.',
+  'allow unrestricted background use for Bob and, if you use Tailscale, Tailscale too.',
+  'Phone makers may have additional battery restrictions.',
+  'Android, force-stop, a lost network or a stopped VPN can interrupt the stream.',
+  'Real interruptions reconnect automatically.',
+  'Reopen Bob if Android stops its process.',
+ ];
+ for(const copy of notice)expect(text()).toContain(copy);
+ expect(text()).toContain('Battery restrictions may apply');
+ expect(control('Connection help').props.accessibilityRole).toBe('button');
+ expect(control('Connection help').props.accessibilityState.expanded).toBe(false);
+ for(const copy of details)expect(text()).not.toContain(copy);
+ await act(async()=>{control('Connection help').props.onPress();});
+ expect(control('Connection help').props.accessibilityState.expanded).toBe(true);
+ for(const copy of [...notice,...details])expect(text()).toContain(copy);
+ await act(async()=>{control('Connection help').props.onPress();});
+ expect(control('Connection help').props.accessibilityState.expanded).toBe(false);
+ for(const copy of notice)expect(text()).toContain(copy);
+ for(const copy of details)expect(text()).not.toContain(copy);
+ expect(value.toggle).toHaveBeenCalledTimes(1);expect(value.openBatterySettings).toHaveBeenCalledTimes(1);expect(value.refresh).toHaveBeenCalledTimes(1);
 });
 test('enabled connection and errors are announced, with busy controls disabled',async()=>{
  await mount(state({enabled:true,running:true,status:'reconnecting',busy:true,error:'Pair this phone again.'}));expect(control('Disable keep connected').props.accessibilityState).toMatchObject({checked:true,disabled:true,busy:true});expect(text()).toContain('Offline · reconnecting');expect(control('Refresh connection status').props.disabled).toBe(true);

@@ -3,6 +3,7 @@
 // Bob owns delivery and completion: no launcher, Linux, local agent, or second sender.
 import {VoiceInputSession,type VoicePhase,type VoiceDetails} from './voice-input';
 import {replyText} from './reply-text';
+import type {VoiceReplyAudio} from './speech';
 import {speechSnapshot,speechState,startSpeech,stopSpeech} from './speech';
 import type {Backend} from './use-mobile-runtime';
 
@@ -13,6 +14,9 @@ export type VoiceChatPort={
  send(text:string,current:()=>boolean):Promise<VoiceInterest>;
  read(path:string,interest:VoiceInterest,signal:AbortSignal):Promise<any>;
  sameDevice(interest:VoiceInterest):Promise<boolean>;
+ voiceReply?(interest:VoiceInterest):Promise<VoiceReplyAudio|undefined>;
+ ashEnabled?():Promise<boolean>;
+ setAshEnabled?(enabled:boolean):Promise<void>;
 };
 class VoiceReceiptError extends Error {}
 const positive=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
@@ -46,6 +50,12 @@ export class VoiceChatSession {
   },text=>void this.final(text),message=>this.publish({phase:'error',message}),undefined,(details:VoiceDetails)=>this.publish(details));
  }
  snapshot(){return this.state;}
+ ashEnabled(){return this.port.ashEnabled?.()??Promise.resolve(false);}
+ async setAshEnabled(enabled:boolean){
+  if(!this.port.setAshEnabled)throw Error('Ash is unavailable in this build.');
+  this.cancel(false);
+  await this.port.setAshEnabled(enabled);
+ }
  private publish(change:Partial<VoiceChatState>){this.state={...this.state,...change};if(!this.disposed)this.changed(this.state);}
  configure(scope:string,active:boolean,foreground:boolean){
   if(this.scope!==scope||!active||!foreground&&!this.capture.ownsExternal())this.cancel(true);
@@ -67,9 +77,9 @@ export class VoiceChatSession {
  }
  async press(chooseProvider=false){
   if(!this.active)return;
-  const epoch=this.epoch,scope=this.scope;
+  let epoch=this.epoch;const scope=this.scope;
   if(this.state.phase==='waiting')return; // one turn until its exact settlement; no joined-work heuristic
-  if(this.playing){const id=this.playing;if(!await stopSpeech(id))return;this.playing=undefined;}
+  if(this.playing){const id=this.playing;this.cancel(false);epoch=this.epoch;if(!await stopSpeech(id))return;}
   if(!this.active||this.epoch!==epoch||this.scope!==scope)return;
   if(!this.state.open)this.publish({open:true});
   this.reply=undefined;
@@ -152,7 +162,12 @@ export class VoiceChatSession {
   if(this.epoch!==epoch||!this.active)return;
   const id=`voice-chat-${++voiceSequence}`;this.playing=id;
   this.capture.cancel();this.publish({phase:'speaking',message:'Reading reply · tap headphones to interrupt'});
-  const admitted=await startSpeech(id,text,{onError:message=>{if(this.epoch===epoch)this.publish({phase:'error',message});}});
+  let admitted=false;
+  try{
+   const voiceReply=this.reply&&await this.port.voiceReply?.(this.reply.interest);
+   if(this.epoch!==epoch||!this.active)return;
+   admitted=await startSpeech(id,text,{voiceReply:voiceReply||undefined,onError:message=>{if(this.epoch===epoch)this.publish({phase:'error',message});}});
+  }catch(error){if(this.epoch===epoch)this.publish({phase:'error',message:error instanceof Error?error.message:'Voice playback could not start.'});}
   if(this.epoch!==epoch){if(speechState().phase!=='stop-unconfirmed')void stopSpeech(id);return;}
   if(!admitted&&speechSnapshot()!==id){this.playing=undefined;if(this.state.phase!=='error')this.publish({phase:'error',message:'Reply playback did not start. The text remains in chat.'});}
  }
@@ -160,6 +175,7 @@ export class VoiceChatSession {
   if(speechState().phase==='stop-unconfirmed'){this.playing=undefined;this.cancel(true);return;}
   if(!this.playing){if(this.state.open&&this.state.phase==='waiting'&&speechSnapshot())this.cancel(true);return;}
   const status=speechState();
+  if(status.id&&status.id!==this.playing){this.cancel(true);return;}
   if(status.id===this.playing){if(status.phase==='stop-unconfirmed')this.publish({phase:'error',message:status.message});return;}
   this.playing=undefined;
   if(this.state.phase==='speaking')this.publish({phase:'idle',message:'Reply finished · tap headphones to speak'});

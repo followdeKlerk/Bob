@@ -89,6 +89,11 @@ class BobPlatform(private val context: ReactApplicationContext) : ReactContextBa
         try { promise.resolve(ApprovedDiagnostics.report(context)) }
         catch (_: Exception) { promise.reject("diagnostics", "Diagnostic capture unavailable") }
     }
+    private var startupSlot: Int? = null
+    @ReactMethod fun recordStartupTrace(payload: String, promise: Promise) {
+        try { startupSlot = AppDiagnostics.startup(context, payload, startupSlot) } catch (_: Exception) {}
+        promise.resolve(null)
+    }
     @ReactMethod fun appDiagnostics(promise: Promise) {
         Thread {
             try { promise.resolve(AppDiagnostics.report(context)) }

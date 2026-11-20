@@ -31,7 +31,7 @@ test('custom file browser stages selection only when Add is pressed',async()=>{
 test('closing the picker deletes files staged through the system browser',async()=>{
  let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AttachmentPicker initialTab="files" limit={1000} onClose={()=>{}} onAdd={()=>{}}/>);});
- const browse=tree.root.findAll(node=>typeof node.props.onPress==='function'&&node.props.children?.[1]?.props?.children==='Browse files…')[0];
+ const browse=find(tree,'Browse Android files');
  await act(async()=>browse.props.onPress());
  await act(async()=>tree.unmount());
  expect(NativeModules.BobFiles.removeAttachment).toHaveBeenCalledWith('staged');
@@ -89,7 +89,7 @@ test('hardware Back pops each nested file path before close while preserving sel
  const close=jest.fn();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AttachmentPicker initialTab="files" limit={1000} onClose={close} onAdd={()=>{}}/>);});
  await act(async()=>find(tree,'report.pdf').props.onPress());
- const browse=tree.root.findAll(node=>typeof node.props.onPress==='function'&&node.props.children?.[1]?.props?.children==='Browse files…')[0];
+ const browse=find(tree,'Browse Android files');
  await act(async()=>browse.props.onPress());
  await act(async()=>find(tree,'Documents').props.onPress());
  await act(async()=>find(tree,'Child').props.onPress());
@@ -154,7 +154,7 @@ test('attachment modal keeps Close left and Add right in a separate bottom foote
   expect(list.parent!.props.testID).toBe('section-scroll-host');
   expect(list.findAllByProps({testID:'section-footer'})).toHaveLength(0);
   expect(footer.findByProps({testID:'section-footer-leading'}).findAllByType(RoundAction).map(node=>node.props.label)).toEqual(['Close add files']);
-  expect(StyleSheet.flatten(heading.findAllByType(View)[0].props.style)).toMatchObject({paddingHorizontal:16,paddingTop:28,paddingBottom:8});
+  expect(StyleSheet.flatten(heading.findAllByType(View)[0].props.style)).toMatchObject({paddingHorizontal:16,paddingTop:16,paddingBottom:8});
   expect(StyleSheet.flatten(find(tree,'report.pdf').props.style)).toMatchObject({minHeight:64});
   expect(StyleSheet.flatten(find(tree,'Gallery tab').props.style)).toMatchObject({borderRadius:999,minHeight:48});
   expect(footer.findByProps({testID:'section-footer-actions'}).findAll(node=>node.props.accessibilityLabel==='Add 0 attachments').length).toBeGreaterThan(0);
@@ -205,5 +205,67 @@ test('selection summary and Add/Close share one measured overlay; browser viewpo
   act(()=>overlay.props.onLayout({nativeEvent:{layout:{height:64}}}));
   expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingBottom).toBe(92);
   expect(StyleSheet.flatten(tree.root.findByProps({testID:'section-footer'}).props.style)).toMatchObject({backgroundColor:'transparent',borderTopWidth:0});
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test.each([false,true])('Add files safe-area owner and fade policy are identical hosted=%s; Back retains staged selection',async hosted=>{
+ const {OverlayHost}=require('../components/overlay-host');
+ const {SectionViewport,SectionBody}=require('../components/section-ui');
+ const close=jest.fn();let tree!:Renderer.ReactTestRenderer;
+ const picker=<AttachmentPicker initialTab="files" limit={1000} onClose={close} onAdd={()=>{}}/>;
+ await act(async()=>{tree=Renderer.create(hosted?<OverlayHost>{picker}</OverlayHost>:picker);});
+ try{
+  expect(tree.root.findAllByType(Modal)).toHaveLength(hosted?0:1);
+  expect(tree.root.findByType(SectionViewport).props.edges).toEqual(['top','left','right','bottom']);
+  expect(tree.root.findByType(SectionBody).props.fadeTop).toBe(false);
+  await act(async()=>find(tree,'report.pdf').props.onPress());
+  expect(find(tree,'Add 1 attachments')).toBeDefined();
+  await act(async()=>find(tree,'Close add files').props.onPress());expect(close).toHaveBeenCalledTimes(1);
+  expect(NativeModules.BobFiles.stageLibraryItem).not.toHaveBeenCalled();
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('device sources and folder navigation scroll with content, while tabs and scoped search remain available',async()=>{
+ const directory={...file,uri:'content://folder/dir',name:'A long device folder name',directory:true,documentId:'dir'};
+ NativeModules.BobFiles.folderPage.mockResolvedValue({items:[directory]});
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AttachmentPicker initialTab="files" limit={1000} onClose={()=>{}} onAdd={()=>{}}/>);});
+ try{
+  const list=tree.root.findByType(require('react-native').FlatList);
+  const header=list.findByProps({testID:'attachment-scroll-header'});
+  expect(header.findAll(node=>node.props.children==='Android device').length).toBeGreaterThan(0);
+  expect(find(tree,'Browse Android files').parent).toBeDefined();
+  expect(header.findAll(node=>node.props.accessibilityLabel==='Browse Android files').length).toBeGreaterThan(0);
+  expect(list.findAllByType(TextInput)).toHaveLength(0);
+  expect(header.findAll(node=>node.props.accessibilityRole==='tab')).toHaveLength(0);
+  const browse=find(tree,'Browse Android files');
+  expect(StyleSheet.flatten(browse.props.style)).toMatchObject({minHeight:48,flexBasis:220,paddingHorizontal:12});
+  await act(async()=>browse.props.onPress());
+  expect(NativeModules.BobFiles.chooseAttachment).toHaveBeenCalledWith(1000);
+  await act(async()=>find(tree,directory.name).props.onPress());
+  expect(header.findAll(node=>node.props.accessibilityLabel==='Parent folder').length).toBeGreaterThan(0);
+  expect(find(tree,'Add 1 attachments')).toBeDefined();
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('picker tabs wrap whole intrinsic-width controls without restricting scalable labels',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AttachmentPicker initialTab="files" limit={1000} onClose={()=>{}} onAdd={()=>{}}/>);});
+ try{
+  const tabs=tree.root.findAll(node=>node.props.accessibilityRole==='tablist')[0];
+  expect(StyleSheet.flatten(tabs.props.style)).toMatchObject({flexDirection:'row',flexWrap:'wrap',gap:8});
+  for(const label of ['Gallery tab','Files tab']){
+   const tab=find(tree,label),style=StyleSheet.flatten(tab.props.style);
+   expect(style).toMatchObject({flexGrow:1,flexShrink:0,flexBasis:'auto',minHeight:48,maxWidth:'100%'});
+   expect(style.width).toBeUndefined();expect(style.height).toBeUndefined();
+   const text=tab.findAllByType(require('react-native').Text)[0];
+   expect(text.props.allowFontScaling).not.toBe(false);
+   expect(text.props.numberOfLines).toBeUndefined();expect(text.props.adjustsFontSizeToFit).not.toBe(true);
+  }
+  await act(async()=>find(tree,'report.pdf').props.onPress());
+  const list=tree.root.findByType(require('react-native').FlatList);
+  act(()=>tree.root.findByProps({testID:'section-footer-overlay'}).props.onLayout({nativeEvent:{layout:{height:200}}}));
+  expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingBottom).toBe(228);
+  expect(find(tree,'report.pdf').props.accessibilityState.checked).toBe(true);
  }finally{await act(async()=>tree.unmount());}
 });

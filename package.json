@@ -77,6 +77,7 @@
     "commander": "15.0.0",
     "playwright": "1.64.1",
     "qrcode": "1.5.4",
+    "ws": "8.21.0",
     "zod": "4.6.7",
     "@bob-local/memory": "0.1.0",
     "@earendil-works/pi-schema": "1.5.1"
