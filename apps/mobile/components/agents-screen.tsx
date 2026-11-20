@@ -8,7 +8,7 @@ import {EmptyState} from './empty-state';
 import {menuButtonChrome} from '../menu-button-style';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {Animated,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView} from 'react-native';
-import {ChevronDown,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare} from 'lucide-react-native';
+import {ChevronDown,ChevronUp,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare} from 'lucide-react-native';
 import {Text} from './app-text';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {EdgeFade} from './edge-fade';
@@ -19,7 +19,8 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 const FILTERS=[{value:'all',text:'Active'},{value:'archived',text:'Archived'},{value:'trash',text:'Trash'}] as const;
 import type {SessionAction} from './side-drawer';
 import type {AgentSession,AgentStatus,OverviewAgent,SessionFilter} from '../use-agent-overview';
-type TreeRow={kind:'session';session:AgentSession;first:boolean}|{kind:'agent';session:AgentSession;agent:OverviewAgent;last:boolean};
+const HELPER_PREVIEW=4;
+type TreeRow={kind:'session';session:AgentSession;first:boolean}|{kind:'agent';session:AgentSession;agent:OverviewAgent;last:boolean;toggle?:{expanded:boolean;extra:number}};
 const active=(status:AgentStatus)=>status==='working'||status==='stopping';
 const label=(status:AgentStatus)=>({working:'Running',stopping:'Stopping',idle:'Idle',unknown:'Status unavailable'}[status]);
 type Props={scopeKey?:string;menu?:React.ReactNode;codex?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};sessions:AgentSession[];currentSessionId?:number;selected?:{parentId:number;agent:OverviewAgent;title:string};onSelect:(parentId:number,id:number)=>void;onOpenSession:(id:number)=>void;onBack:()=>void;status:string;children:React.ReactNode|((clearance:number)=>React.ReactNode);visible?:boolean;bottomInset?:number;history?:boolean;onHistoryChange:(value:boolean)=>void;workstation?:string;loading?:boolean;error?:string;onRetry?:()=>void;hasMore?:boolean;onLoadMore?:()=>void;onNew?:()=>void;newBusy?:boolean;onSchedules?:()=>void;filter?:SessionFilter;onFilterChange?:(filter:SessionFilter)=>void;onSessionAction?:(id:string,action:SessionAction,title?:string)=>Promise<void>};
@@ -29,20 +30,23 @@ function AgentsScreenContent({scopeKey='standalone',menu,codex,workstation,sessi
  const [actionSession,setActionSession]=useState<AgentSession>(),[filterOpen,setFilterOpen]=useState(false);
  const filterTransition=useModalTransition(visible&&filterOpen&&!!onFilterChange,visible);
  useEffect(()=>{if(!visible){setActionSession(undefined);setFilterOpen(false);}if(selected||!onFilterChange)setFilterOpen(false);},[visible,selected,onFilterChange]);
- const [query,setQuery]=useState('');
+ const [query,setQuery]=useState(''),[expanded,setExpanded]=useState<ReadonlySet<number>>(()=>new Set());
+ const toggleHelpers=(id:number)=>{selectionHaptic();setExpanded(previous=>{const next=new Set(previous);if(next.has(id))next.delete(id);else next.add(id);return next;});};
  const rows=useMemo(()=>{
   const term=query.trim().toLowerCase();
   return sessions.map(session=>({...session,agents:session.agents.filter(agent=>!term||session.title.toLowerCase().includes(term)||String(session.conversationId).includes(term)||agent.name.toLowerCase().includes(term))}))
    .filter(session=>!term||session.title.toLowerCase().includes(term)||String(session.conversationId).includes(term)||session.agents.length>0)
    .sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||Number(active(b.status)||b.agents.some(agent=>active(agent.status)))-Number(active(a.status)||a.agents.some(agent=>active(agent.status))));
  },[sessions,query]);
- // Every loaded helper stays visible, but each remains its own virtualized row.
- // Derive endpoints after search filtering so even a single match gets an L branch.
+ // Filter first so a matching helper is found even if it was below the preview.
+ // The toggle stays beside the fourth row; expanded helpers are still virtualized.
  const treeRows=useMemo(()=>rows.flatMap((session,index)=>{
   const entries:TreeRow[]=[{kind:'session',session,first:index===0}];
-  session.agents.forEach((agent,index)=>entries.push({kind:'agent',session,agent,last:index===session.agents.length-1}));
+  const isExpanded=expanded.has(session.conversationId),shown=isExpanded?session.agents:session.agents.slice(0,HELPER_PREVIEW);
+  const extra=session.agents.length-HELPER_PREVIEW;
+  shown.forEach((agent,index)=>entries.push({kind:'agent',session,agent,last:index===shown.length-1,...(index===HELPER_PREVIEW-1&&extra>0?{toggle:{expanded:isExpanded,extra}}:{})}));
   return entries;
- }),[rows]);
+ }),[rows,expanded]);
  const state=(value:AgentStatus)=><View accessibilityLabel={`Session status: ${label(value)}`} style={s.state}><View accessible={false} style={[s.dot,{backgroundColor:active(value)?colors.accent:colors.muted}]}/><Text typography="ui" style={s.statusText}>{label(value)}</Text></View>;
  const action=(name:string,text:string,onPress:()=>void,disabled=false,primary=false)=><Pressable accessibilityRole="button" accessibilityLabel={name} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[s.action,primary&&s.primary,disabled&&{opacity:.45}]}>{primary&&<Plus size={19} color={colors.foreground}/>}<Text typography="ui" style={[s.actionText,primary&&{fontWeight:'600'}]}>{text}</Text></Pressable>;
  const filterOverlay=onFilterChange?<MenuTheme><SafeAreaView pointerEvents={filterOpen?'auto':'none'} accessibilityElementsHidden={!filterOpen} importantForAccessibility={filterOpen?'auto':'no-hide-descendants'} style={s.filterOverlay}><Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000055'},filterTransition.backdrop]}/><Pressable accessibilityRole="button" accessibilityLabel="Dismiss session filters" onPress={()=>setFilterOpen(false)} style={StyleSheet.absoluteFill}/>
@@ -69,11 +73,12 @@ function AgentsScreenContent({scopeKey='standalone',menu,codex,workstation,sessi
       renderItem={({item})=>{
        const session=item.session;
        if(item.kind==='agent'){
-        const agent=item.agent;return <View testID={`agent-row-${session.conversationId}-${agent.conversationId}`} style={s.childWrap}>
+        const {agent,toggle}=item,ToggleIcon=toggle?.expanded?ChevronUp:ChevronDown;return <View testID={`agent-row-${session.conversationId}-${agent.conversationId}`} style={s.childWrap}>
          <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" testID="agent-tree-connector" style={StyleSheet.absoluteFill}>
           <View testID="agent-tree-stem" style={[s.branchStem,item.last&&s.branchEnd]}/><View testID="agent-tree-arm" style={s.branchArm}/>
          </View>
          <Pressable accessibilityRole="button" accessibilityLabel={`View agent ${agent.name}`} accessibilityState={{selected:selected?.parentId===session.conversationId&&selected.agent.conversationId===agent.conversationId}} accessibilityHint={`Under ${session.title}, session ${session.conversationId}. ${label(agent.status)}. Opens a view-only transcript.`} onPress={()=>{selectionHaptic();onSelect(session.conversationId,agent.conversationId);}} style={s.child}><Text typography="ui" style={s.helperName}>{agent.name}</Text><Text typography="ui" style={s.statusText}>{label(agent.status)}</Text></Pressable>
+         {toggle&&<Pressable accessibilityRole="button" accessibilityLabel={toggle.expanded?`Show fewer helpers for ${session.title}`:`Show ${toggle.extra} more ${toggle.extra===1?'helper':'helpers'} for ${session.title}`} accessibilityState={{expanded:toggle.expanded}} onPress={()=>toggleHelpers(session.conversationId)} style={s.overflow}><ToggleIcon size={17} color={colors.muted}/></Pressable>}
         </View>;
        }
        const current=currentSessionId===session.conversationId;
@@ -116,7 +121,7 @@ const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  // follow its natural height when titles wrap or Android text scaling changes.
  session:{position:'relative'},nextSession:{marginTop:12},rootRow:{flexDirection:'row',alignItems:'stretch'},rootGuide:{width:24,flexShrink:0},rootStem:{position:'absolute',left:8,top:'50%',bottom:0,width:1,backgroundColor:colors.muted},rootMarker:{position:'absolute',left:5,top:'50%',marginTop:-3.5,width:7,height:7,borderRadius:3.5,backgroundColor:colors.muted},currentMarker:{backgroundColor:colors.accent},selectionRing:{position:'absolute',left:2,top:'50%',marginTop:-6.5,width:13,height:13,borderRadius:6.5,borderWidth:1,borderColor:colors.accent},
  rootLink:{flex:1,minWidth:0,minHeight:48,paddingVertical:6,paddingRight:8,justifyContent:'center'},titleLine:{flexDirection:'row',alignItems:'center',gap:8},sessionTitle:{flex:1,minWidth:0,fontSize:16,lineHeight:23,fontWeight:'600',color:colors.foreground},metadata:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8,rowGap:0},sessionId:{fontSize:11,lineHeight:18,color:colors.muted},state:{flexDirection:'row',alignItems:'center',flexShrink:1,minWidth:0,gap:5},dot:{width:6,height:6,borderRadius:3,flexShrink:0},statusText:{fontSize:12,lineHeight:18,color:colors.muted,flexShrink:1},overflow:{width:48,minHeight:48,alignSelf:'flex-start',alignItems:'center',justifyContent:'center'},
- childWrap:{position:'relative',paddingLeft:48},branchStem:{position:'absolute',left:8,top:0,bottom:0,width:1,backgroundColor:colors.muted},branchEnd:{bottom:'50%'},branchArm:{position:'absolute',left:8,top:'50%',width:32,height:1,backgroundColor:colors.muted},child:{minWidth:0,minHeight:48,paddingVertical:4,paddingRight:8,justifyContent:'center'},helperName:{fontSize:15,lineHeight:22,color:colors.foreground},
+ childWrap:{position:'relative',paddingLeft:48,flexDirection:'row'},branchStem:{position:'absolute',left:8,top:0,bottom:0,width:1,backgroundColor:colors.muted},branchEnd:{bottom:'50%'},branchArm:{position:'absolute',left:8,top:'50%',width:32,height:1,backgroundColor:colors.muted},child:{flex:1,minWidth:0,minHeight:48,paddingVertical:4,paddingRight:8,justifyContent:'center'},helperName:{fontSize:15,lineHeight:22,color:colors.foreground},
  action:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,borderRadius:999},primary:{...menuButtonChrome({colors,shadows}).primary},actionText:{...menuButtonChrome({colors,shadows}).label,flexShrink:1,fontSize:15,lineHeight:22,fontWeight:'600',color:colors.foreground},bottomBar:{flexShrink:0,backgroundColor:colors.background},empty:{paddingVertical:32,gap:8},emptyTitle:{fontSize:17,lineHeight:25,color:colors.foreground},notice:{gap:8},viewer:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background},connectionStatus:{color:colors.muted,fontSize:12,lineHeight:18,paddingHorizontal:16,paddingVertical:4},
 }));
 
@@ -127,5 +132,5 @@ const ThemedAgentsScreen=withMenuTheme(AgentsScreenContent);
 export function AgentsScreen(props:Props){
  const visited=useRef(false);
  if(props.visible!==false)visited.current=true;
- return visited.current?<ThemedAgentsScreen {...props}/>:null;
+ return visited.current?<ThemedAgentsScreen key={props.scopeKey} {...props}/>:null;
 }

@@ -27,7 +27,7 @@ const branch=(tree:Renderer.ReactTestRenderer,parent:number,child:number,last:bo
  expect(StyleSheet.flatten(row.findByProps({testID:'agent-tree-arm'}).props.style)).toMatchObject({left:8,top:'50%',height:1});
  return row;
 };
-test('compact conversation trees show every loaded helper initially, including completed helpers under their own parent',async()=>{
+test('small conversation trees show every loaded helper, including completed helpers under their own parent',async()=>{
  const p=props();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p}>{null}</AgentsScreen>);});
  try{
@@ -48,7 +48,7 @@ test('compact conversation trees show every loaded helper initially, including c
   const title=button(tree,'Open Bob session Build the app').findAll(n=>n.props.children==='Build the app')[0];expect(StyleSheet.flatten(title.props.style)).toMatchObject({fontSize:16,lineHeight:23,fontWeight:'600'});
  }finally{await act(async()=>tree.unmount());}
 });
-test('search keeps only matching branches, recalculates endpoints and never introduces collapse paths in history mode',async()=>{
+test('search keeps only matching branches, recalculates endpoints and shows no chevron for small groups',async()=>{
  const p=props();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p}>{null}</AgentsScreen>);});
  try{
@@ -104,6 +104,9 @@ test('large branches give each helper an independently virtualized row with stab
  const p=props(),many:AgentSession={...sessions[0],agents:Array.from({length:1000},(_,index)=>({name:'Helper '+index,conversationId:index+100,status:'idle'}))};let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} sessions={[many]}>{null}</AgentsScreen>);});
  const list=tree.root.findByProps({testID:'agent-session-tree'});
+ expect(list.props.data).toHaveLength(5);
+ expect(list.props.data[4].last).toBe(true);
+ act(()=>button(tree,'Show 996 more helpers for Build the app').props.onPress());
  expect(list.props.data).toHaveLength(1001);
  expect(list.props.data[0].kind).toBe('session');expect(list.props.data[1].kind).toBe('agent');
  expect(list.props.keyExtractor(list.props.data[1])).toBe('agent:7:100');
@@ -111,7 +114,7 @@ test('large branches give each helper an independently virtualized row with stab
  expect(new Set(list.props.data.map((row:any)=>list.props.keyExtractor(row))).size).toBe(1001);
  expect(list.props.getItemLayout).toBeUndefined();
  const rendered=tree.root.findAll(node=>typeof node.props.testID==='string'&&node.props.testID.startsWith('agent-row-'));
- expect(rendered.length).toBeGreaterThan(0);expect(rendered.length).toBeLessThan(1000);noHelperToggles(tree);
+ expect(rendered.length).toBeGreaterThan(0);expect(rendered.length).toBeLessThan(1000);
  await act(async()=>tree.unmount());
 });
 test('session controls are sibling targets in the tree, with inline filters and page actions',async()=>{
@@ -294,5 +297,38 @@ test.each(['light','dark'] as const)('flat session roots use a bullet ring for s
   expect(marker(7).backgroundColor).toBe(menuTheme.colors.muted);expect(marker(20).backgroundColor).toBe(menuTheme.colors.accent);
   expect(button(tree,'Open Bob session Research trip').props.accessibilityState.selected).toBe(true);expect(open.props.accessibilityState.selected).toBe(false);
   expect(tree.root.findByProps({testID:'agent-session-tree'}).props.extraData).toBe(20);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('only long branches get a fourth-row chevron; expands, collapses and searches independently by parent',async()=>{
+ const make=(session:AgentSession,count:number)=>({...session,agents:Array.from({length:count},(_,i)=>({name:`${session.conversationId} ${i===count-1?'Needle':'Helper'} ${i}`,conversationId:50+i,status:'idle' as const}))});
+ const data=[make(sessions[0],6),make(sessions[1],5),make({...sessions[1],conversationId:35,title:'Exactly four'},4)];
+ const p=props();let tree!:Renderer.ReactTestRenderer;
+ const render=(scopeKey:string)=><AgentsScreen {...p} scopeKey={scopeKey} sessions={data}>{null}</AgentsScreen>;
+ await act(async()=>{tree=Renderer.create(render('a'));});
+ try{
+  const rows=()=>tree.root.findByProps({testID:'agent-session-tree'}).props.data as {agent?:{conversationId:number};session:AgentSession;last?:boolean}[];
+  const children=(parent:number)=>rows().filter(row=>row.agent&&row.session.conversationId===parent).map(row=>row.agent!.conversationId);
+  expect(children(7)).toEqual([50,51,52,53]);expect(children(20)).toHaveLength(4);expect(children(35)).toHaveLength(4);
+  const fourth=branch(tree,7,53,true);
+  const expand=button(tree,'Show 2 more helpers for Build the app');
+  expect(fourth.findAll(n=>n===expand)).toHaveLength(1);
+  expect(expand.props.accessibilityState.expanded).toBe(false);
+  expect(StyleSheet.flatten(expand.props.style).minHeight).toBeGreaterThanOrEqual(48);
+  expect(fourth.findAll(n=>n.props.accessibilityLabel==='View agent 7 Helper 3')[0]!.findAll(n=>n===expand)).toHaveLength(0);
+  expect(button(tree,'Show 1 more helper for Research trip')).toBeDefined();
+  expect(tree.root.findAll(n=>String(n.props.accessibilityLabel).includes('more helpers for Exactly four'))).toHaveLength(0);
+  act(()=>expand.props.onPress());
+  expect(children(7)).toEqual([50,51,52,53,54,55]);expect(children(20)).toHaveLength(4);
+  branch(tree,7,53,false);
+  const collapse=button(tree,'Show fewer helpers for Build the app');
+  expect(collapse.props.accessibilityState.expanded).toBe(true);expect(p.onSelect).not.toHaveBeenCalled();
+  act(()=>collapse.props.onPress());expect(children(7)).toHaveLength(4);
+  const search=tree.root.findByProps({accessibilityLabel:'Search agents and sessions'});
+  act(()=>search.props.onChangeText('7 needle'));
+  expect(children(7)).toEqual([55]);branch(tree,7,55,true);
+  act(()=>button(tree,'View agent 7 Needle 5').props.onPress());expect(p.onSelect).toHaveBeenCalledWith(7,55);
+  act(()=>search.props.onChangeText(''));act(()=>button(tree,'Show 2 more helpers for Build the app').props.onPress());
+  await act(async()=>tree.update(render('b')));expect(children(7)).toHaveLength(4);
  }finally{await act(async()=>tree.unmount());}
 });
