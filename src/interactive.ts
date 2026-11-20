@@ -1,5 +1,39 @@
 import {createInteractive as createRecordedInteractive} from '@bob-local/interactive';
-import {defineExtension} from '@earendil-works/pi-durable';
+import {defineExtension,type ConversationId,type Harness,type Conversation} from '@earendil-works/pi-durable';
+import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {AgentRunOrigin} from './agent-run-ledger.js';
+import {isRetired} from './retired-chat-profile.js';
+
+/** Give the owner a link to the real child surface. Never copy the app, its
+ * allowlist, or a capability to another conversation. The existing open/call
+ * routes continue to validate the child conversation and the paired device. */
+async function savedSurfaceChats(h:Harness,chat:Conversation){
+ if(await isRetired(h,chat.id))return [];
+ const marker=await h.snapshot(AgentRunOrigin,chat.id,ctx),root=marker?.root??chat.id;
+ const result:Conversation[]=[];
+ const pending:{id:ConversationId;depth:number}[]=[{id:chat.id,depth:0}];
+ let remaining=64;
+ while(pending.length&&remaining>0){
+  const {id,depth}=pending.shift()!;
+  const children=await h.commit(async tx=>{
+   const page=await tx.scanConversations({ownerConversationId:id,order:'descending'},remaining);
+   const eligible:ConversationId[]=[];
+   for(const record of page.items){
+    const anchor=record.owner&&await tx.task(record.owner.taskId);
+    if(anchor?.kind==='bob.agent-run-anchor'&&anchor.version===1&&anchor.conversationId===id&&anchor.background&&anchor.owner===undefined)eligible.push(record.id);
+   }
+   return {eligible,count:page.items.length};
+  },ctx);
+  remaining-=children.count;
+  for(const child of children.eligible){
+   const stored=await h.snapshot(AgentRunOrigin,child,ctx);
+   if(stored?.root!==root||!stored.edge||await isRetired(h,child))continue;
+   const owned=await h.conversation(child,ctx);if(!owned)continue;
+   result.push(owned);if(depth===0&&!marker?.root)pending.push({id:child,depth:1});
+  }
+ }
+ return result;
+}
 import {readVisualData,visualDataSection,visualDataTool} from './visual-data.js';
 import {createMcpTool,mcpToolsSection} from './mcp-tools.js';
 import {nestedSurfaceWraps} from './nested-surfaces.js';
@@ -12,6 +46,11 @@ export function createInteractive(...args:Parameters<typeof createRecordedIntera
  const recorded=createRecordedInteractive(...args);
  const extension=defineExtension({...recorded.extension,tools:(recorded.extension.tools??[]).map(tool=>tool.name==='render_visual'?withVisualActions(tool):tool)});
  return {...recorded,
+  async list(h:Harness,chat:Conversation){
+   const local=await recorded.list(h,chat);
+   const children=await savedSurfaceChats(h,chat);
+   return [...local,...(await Promise.all(children.map(child=>recorded.list(h,child)))).flat()];
+  },
   extension:defineExtension({...extension,wraps:[...extension.wraps??[],...nestedSurfaceWraps(extension)],tools:[...extension.tools??[],visualDataTool,createMcpTool(...args)],sections:[...extension.sections??[],visualDataSection,mcpToolsSection,visualActionsSection]}),
   async open(...input:Parameters<typeof recorded.open>){
    const opened=await recorded.open(...input);

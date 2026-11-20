@@ -2,6 +2,7 @@ import {LiveDoc,type ConversationId,type Cursor,type Harness,type HarnessInspect
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {ChatMeta} from './documents.js';
 import {Subagents} from './subagents.js';
+import {AgentRunLedger} from './agent-run-ledger.js';
 import {SessionUI} from './session-controls.js';
 import {isRetired} from './retired-chat-profile.js';
 import {decodeCursor,encodeCursor} from './pagination.js';
@@ -51,6 +52,7 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
     if(childUI?.archived&&!active(childStatus))continue;
     agents.push({name,conversationId:child.id,status:childStatus});
    }
+   if(!readOnly&&!ui?.trashed)agents.push(...await savedAgentsForChat(h,record.id,inspection));
    if(!filter&&ui?.archived&&!active(rootStatus)&&!agents.some(agent=>active(agent.status)))continue;
    sessions.push({conversationId:record.id,title:meta?.title??'New chat',status:rootStatus,agents,...(filter?{pinned:!!ui?.pinned,archived:!!ui?.archived,trashed:!!ui?.trashed,readOnly}:ui?.pinned?{pinned:true}:{})});
   }
@@ -58,6 +60,24 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
   if(!cursor)break;
  }
  return {backendId:state.id,sessions,next:encodeCursor(state,scope,cursor)};
+}
+export async function savedAgentsForChat(h:Harness,rootId:ConversationId,inspection:Awaited<ReturnType<Harness['inspect']>>):Promise<AgentOverview['sessions'][number]['agents']>{
+ const root=(await h.snapshot(AgentRunLedger,rootId,ctx))?.root;
+ if(!root||root.conversation!==rootId||await isRetired(h,rootId))return [];
+ const candidates=Object.values(root.edges).filter(e=>e.depth===1&&e.parent===rootId&&e.child!==undefined&&e.anchor!==undefined);
+ const agents:AgentOverview['sessions'][number]['agents']=[];
+ for(const edge of candidates){
+  const id=edge.child!;
+  const native=await h.commit(async tx=>({child:await tx.conversation(id),anchor:await tx.task(edge.anchor!)}),ctx);
+  if(native.child?.owner?.conversationId!==rootId||native.child.owner.taskId!==edge.anchor||native.anchor?.kind!=='bob.agent-run-anchor'||native.anchor.conversationId!==rootId||await isRetired(h,id))continue;
+  const [meta,ui,live]=await Promise.all([h.snapshot(ChatMeta,id,ctx),h.snapshot(SessionUI,id,ctx),h.snapshot(LiveDoc,id,ctx)]);
+  if(ui?.trashed)continue;
+  const activity=conversationAgentStatus(inspection,id,live);
+  const reporter=inspection.tasks.find(t=>t.record.id===edge.reporter);
+  const status=activity==='idle'&&edge.status==='attached'&&reporter?.record.state.status!=='terminal'&&reporter?(root.stopping?'stopping':'working'):activity;
+  if(!ui?.archived||active(status))agents.push({name:meta?.title??'Saved Agent',conversationId:id,status});
+ }
+ return agents;
 }
 /** Shared by overview and live snapshot/SSE presentation: background watchers
  * never indicate work or stopping, and passive writes never indicate a run. */

@@ -69,6 +69,11 @@ test('pi-schema builders preserve historical schemas and parsing, with explicit 
   assert.ok(current.phone);assert.equal(current.phone.additionalProperties,false);
   assert.deepEqual(current.phone.required,['action']);assert.equal(current.phone.properties.action.anyOf.length,20);
   delete current.phone;
+  // Saved Agents add two stable tool schemas; the on-demand catalogue never
+  // places profile IDs or text into its schema or into dispatch enumeration.
+  assert.deepEqual(current.agent_catalogue,{type:'object',properties:{},additionalProperties:false});
+  assert.deepEqual(current.agent_dispatch,{type:'object',properties:{profileId:{type:'string',format:'uuid'},message:{type:'string',minLength:1,maxLength:20000}},required:['profileId','message'],additionalProperties:false});
+  delete current.agent_catalogue;delete current.agent_dispatch;
   assert.deepEqual(Object.keys(current).sort(),Object.keys(baseline).sort());
   let comparisons=0;
   for(const [name,before] of Object.entries<any>(baseline)){

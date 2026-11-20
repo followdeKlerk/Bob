@@ -5,7 +5,7 @@ import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai/providers/faux';
 import * as schema from '@earendil-works/pi-schema';
-import {AgentRunLedger,initializeAgentRunLedger,reserveAgentRun,revokeAgentRunLedger,attachAgentRun,cancelPendingAgentRun} from '../src/agent-run-ledger.js';
+import {AgentRunLedger,agentRunBudgetUsage,initializeAgentRunLedger,reserveAgentRun,revokeAgentRunLedger,attachAgentRun,cancelPendingAgentRun} from '../src/agent-run-ledger.js';
 import {DelegationBudget} from '../src/delegation-budget.js';
 
 test('real running tool proves scope; parallel reservations include pending and stale epoch denies',{timeout:10000},async()=>{
@@ -28,7 +28,9 @@ test('real running tool proves scope; parallel reservations include pending and 
   await chat.commit(async tx=>{const b=await tx.doc(DelegationBudget,chat.id);b.epoch=1;b.owner={requestId:'device:dev:req',clientRequestId:'req',deviceId:'dev',allow:true,adaptive:true,revision:1,fingerprint:'fixture'};},ctx);
   const submitted=await chat.submit({type:'input',content:'go',requestId:'device:dev:req',entry:{kind:'bob.user',data:{requestId:'req',allowSubagents:true}}},ctx);await submitted.wait(ctx);
   assert.equal(success,1);assert.equal(rejected,1);assert.equal(Object.keys((await h.snapshot(AgentRunLedger,chat.id,ctx))!.root!.edges).length,1);
+  assert.deepEqual(await chat.commit(tx=>agentRunBudgetUsage(tx,chat.id,1),ctx),{dispatches:1,active:1});
   await chat.commit(async tx=>{(await tx.doc(DelegationBudget,chat.id)).epoch=2;},ctx);
+  assert.deepEqual(await chat.commit(tx=>agentRunBudgetUsage(tx,chat.id,2),ctx),{dispatches:0,active:1});
   await assert.rejects(chat.commit(tx=>reserveAgentRun(tx,chat.id,task,{id:'late',parent:chat.id,parentTask:task,profile:'x'},Date.now()),ctx));
   await chat.commit(tx=>revokeAgentRunLedger(tx,chat.id,task),ctx);assert.equal((await h.snapshot(AgentRunLedger,chat.id,ctx))?.root?.revoked,true);
  }finally{await h.close(ctx);}

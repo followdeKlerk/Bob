@@ -4,14 +4,16 @@ import {bobOpenAIProvider} from './openai-provider.js';
 import {providerCredentials} from './provider-auth.js';
 import type {State} from './state.js';
 import {catalogStore,withRemoteCatalog,type CatalogOptions} from './remote-model-catalog.js';
+import type {CatalogueHandoffFence} from './agent-catalogue-fence.js';
 
-export function createBackendModels(state:State,options:CatalogOptions={}){
+export function createBackendModels(state:State,options:CatalogOptions={},fence?:CatalogueHandoffFence){
   const models=createModels({modelsStore:catalogStore(state),credentials:providerCredentials(state),authContext:{
     env:async name=>name==='OPENAI_API_KEY'?state.get<string>('openaiKey'):name==='ANTHROPIC_API_KEY'?state.get<string>('anthropicKey'):undefined,
     fileExists:async()=>false,
   }});
   for(const provider of [bobOpenAIProvider(),anthropicProvider()]){
-    models.setProvider(withRemoteCatalog(provider,state.get('remoteModelCatalog.v1.'+provider.id),options));
+    const configured=withRemoteCatalog(provider,state.get('remoteModelCatalog.v1.'+provider.id),options);
+    models.setProvider(fence?fence.wrap(configured):configured);
   }
   let closed=false,running:Promise<unknown>|undefined,timer:ReturnType<typeof setInterval>|undefined;
   const controller=new AbortController();

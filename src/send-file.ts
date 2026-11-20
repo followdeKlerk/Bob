@@ -5,14 +5,16 @@ import {basename,extname,isAbsolute,join} from 'node:path';
 import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {z} from 'zod';
-import type {Conversation} from '@earendil-works/pi-durable';
+import type {Conversation,Tx} from '@earendil-works/pi-durable';
 import type {Context} from '@earendil-works/chord/context';
 import type {State} from './state.js';
 import {Attachment} from './contracts.js';
 const Input=z.object({path:z.string().min(1).max(8192).refine(isAbsolute,'Use an absolute backend file path'),name:z.string().min(1).max(255).regex(/^[^/\\\x00-\x1f]+$/).optional()}).strict();
 const mimeFor=(name:string)=>({'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.txt':'text/plain','.md':'text/markdown','.html':'text/html','.csv':'text/csv','.json':'application/json','.zip':'application/zip','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.apk':'application/vnd.android.package-archive','.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.wav':'audio/wav','.ogg':'audio/ogg','.opus':'audio/ogg','.flac':'audio/flac','.mp4':'video/mp4','.m4v':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.mkv':'video/x-matroska'}[extname(name).toLowerCase()]??'application/octet-stream');
 /** Snapshot bytes before publishing. Stable task identity makes recovery reuse the same attachment. */
-export async function sendFile(state:State,chat:Conversation,taskId:string,input:unknown,context:Context){
+export async function sendFile(state:State,chat:Conversation,taskId:string,input:unknown,context:Context,guard?:(tx:Tx)=>Promise<void>){
+ context.abortSignal?.throwIfAborted();
+ if(guard)await chat.commit(guard,context);
  const args=Input.parse(input),name=Input.shape.name.unwrap().parse(args.name??basename(args.path));
  const seed=createHash('sha256').update(`send-file:${chat.id}:${taskId}`).digest('hex');
  const id=`${seed.slice(0,8)}-${seed.slice(8,12)}-4${seed.slice(13,16)}-8${seed.slice(17,20)}-${seed.slice(20,32)}`;
@@ -43,7 +45,13 @@ export async function sendFile(state:State,chat:Conversation,taskId:string,input
   }finally{await source.close();await rm(temp,{force:true});}
  }
  const requestId=`send-file:${id}`;
- const existing=await chat.commit(tx=>tx.submissionByRequest(chat.id,requestId),context);
- if(!existing)await chat.submit({type:'write',requestId,entry:{kind:'bob.file',data:meta}},context);
+ if(guard){
+  // The child proof and publication share one native mutation line. File bytes
+  // are private until this submission; a revoked child cannot publish them.
+  await chat.commit(async tx=>{context.abortSignal?.throwIfAborted();await guard(tx);const existing=await tx.submissionByRequest(chat.id,requestId);if(!existing)await chat.submit(tx,{type:'write',requestId,entry:{kind:'bob.file',data:meta}});},context);
+ }else{
+  const existing=await chat.commit(tx=>tx.submissionByRequest(chat.id,requestId),context);
+  if(!existing)await chat.submit({type:'write',requestId,entry:{kind:'bob.file',data:meta}},context);
+ }
  return {attached:true,artifact:meta,message:'File copied to this conversation and attachment publication submitted. The user can open or save it in Bob. This does not confirm a phone download.'};
 }

@@ -12,9 +12,10 @@ import {recoverDelegationCommands} from './delegation-command.js';
 import {createPhoneTools} from './phone-tools.js';
 import {createDiagnosticExtension} from './app-diagnostics.js';
 import {defineExtension} from '@earendil-works/pi-durable';
-import {sendFile} from './send-file.js';
+import {agentSendFile,agentOwnerSurfaceWrappers} from './agent-owner-surfaces.js';
 import {backendMemory} from './memory.js';
-import {phoneLocation} from './phone-location.js';
+import {agentPhoneLocation} from './phone-location.js';
+import {createAgentDispatch} from './agent-dispatch.js';
 import {notesOperation} from './notes-agent.js';
 import {searchHistory} from './history-search.js';
 import { join } from "node:path";
@@ -28,6 +29,7 @@ import {
   Harness,
   createRegistry,
   type ConversationId,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -46,8 +48,26 @@ import {createPeerTools} from '@bob-local/peers';
 import {listPeers,requestPeer} from './peer-config.js';
 import {loadCustomModules} from './custom-modules.js';
 import {createBackendModels} from './backend-models.js';
+import {createCatalogueHandoffFence} from './agent-catalogue-fence.js';
+import {createAgentCatalogueExtension} from './agent-catalogue.js';
+import {ownerRootCatalogueAuthority} from './agent-catalogue-authority.js';
+import {ownerInputProof} from './owner-input-proof.js';
 export { ctx };
 export {createBackendModels} from './backend-models.js';
+
+/** Compose host capabilities into the validated resources module without changing
+ * its persisted identity. Callers must supply only independently authorized
+ * extensions; composition does not grant their tools any authority. */
+export function composeResources(base:import('@earendil-works/pi-durable').Extension, additions:readonly import('@earendil-works/pi-durable').Extension[]){
+  const all=[base,...additions];
+  return defineExtension({...base,
+    tools:all.flatMap(extension=>extension.tools??[]),
+    sections:all.flatMap(extension=>extension.sections??[]),
+    tasks:all.flatMap(extension=>extension.tasks??[]),
+    hooks:all.flatMap(extension=>extension.hooks??[]),
+    wraps:all.flatMap(extension=>extension.wraps??[]),
+  });
+}
 export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean}={}) {
   const releaseOwner=acquireOwner(state.dir);
   let disposeCustom=()=>{};
@@ -82,8 +102,13 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       prepareFreshPi15Floor(state.dir);floor=readControlFloor(state.dir,true);
     }
     assertRuntimeFloor(floor,durableVersion);
-    const catalog=testModels?undefined:createBackendModels(state);
+    const catalogueHandoffFence=createCatalogueHandoffFence(state);
+    const catalog=testModels?undefined:createBackendModels(state,{},catalogueHandoffFence);
     const baseModels = testModels ?? catalog!;
+    if(testModels){
+      const mutable=testModels as Models&{setProvider?:(provider:import('@earendil-works/pi-ai/models').Provider)=>void};
+      if(mutable.setProvider)for(const provider of testModels.getProviders())mutable.setProvider(catalogueHandoffFence.wrap(provider));
+    }
     if(catalog)closeCatalog=()=>catalog.closeCatalog();
     const registry = createRegistry();
     const memory=backendMemory(state);
@@ -92,9 +117,10 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const coding=await createCodingWithCodemode();closeCodemode=coding.close;
     let libraryId: ConversationId;
     const soul=createSoulReader(join(state.dir,'soul.md'));
-    const delegation=createDelegation(state,baseModels,registry,()=>libraryId,()=>modules,soul);
+    const delegation=createDelegation(state,baseModels,registry,()=>libraryId,()=>modules,soul,catalogueHandoffFence.wrap);
     const retired=createRetiredChatFence(state,registry);
     const models=excludeRetiredModels(delegation.models);
+    const agentDispatch=createAgentDispatch({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
     const resources = createResources(()=>libraryId,async(source,input,context)=>{
       if(input.mode==='search')return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,input);
       if(input.mode==='page'&&input.conversationId===undefined)throw Error('Specify conversationId for page mode.');
@@ -108,12 +134,11 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       const library=await harness.conversation(libraryId,context);if(!library)throw Error('Notes library is unavailable');
       return notesOperation(state,library,source,taskId,input,context);
     },async(input,taskId,source,context)=>{
-      const library=await harness.conversation(libraryId,context),chat=await harness.conversation(source,context);
-      if(!library||!chat)throw Error('Location conversation is unavailable');
-      return phoneLocation(state,library,chat,taskId,input,context);
+      const library=await harness.conversation(libraryId,context);
+      if(!library)throw Error('Location library is unavailable');
+      return agentPhoneLocation(state,harness,library,source,Number(taskId) as TaskId,input,context,agentDispatch.authorizeOrigin);
     },async(input,taskId,source,context)=>{
-      const chat=await harness.conversation(source,context);if(!chat)throw Error('File conversation is unavailable');
-      return sendFile(state,chat,taskId,input,context);
+      return agentSendFile(state,harness,source,Number(taskId) as TaskId,input,context,agentDispatch.authorizeOrigin);
     },soul);
     const peers=withDelegationPeerPolicy(createPeerTools({list:()=>[{id:state.id,name:hostname(),local:true,allConversations:true,enabled:true},...listPeers(state).outbound],request:(id,action,request,signal)=>id===state.id
       ?conversationOperation(state,{harness,models,library:{id:libraryId}},{originBackendId:state.id,name:hostname(),allConversations:true,read:[],message:[]},action,{...request,destinationBackendId:state.id})
@@ -122,11 +147,20 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const scheduling=createSchedules(()=>harness);
     const learning=createLearning(()=>harness,()=>libraryId);
     const email=createEmailRead(()=>harness);
-    const phone=createPhoneTools(state,async(id,context)=>{const library=await harness.conversation(libraryId,context),chat=await harness.conversation(id,context);return library&&chat?{h:harness,library,chat}:undefined;});
-    const diagnostics=createDiagnosticExtension(state,async(id,context)=>(await harness.conversation(id as ConversationId,context))??undefined);
+    const phone=createPhoneTools(state,async(id,context)=>{const library=await harness.conversation(libraryId,context),chat=await harness.conversation(id,context);return library&&chat?{h:harness,library,chat}:undefined;},agentDispatch.authorizeOrigin);
+    const diagnostics=createDiagnosticExtension(state,async(id,context)=>(await harness.conversation(id as ConversationId,context))??undefined,agentDispatch.authorizeOrigin);
     // Host-composed custom extension: existing resources selections gain the tool,
     // without changing persisted module identities or any existing task definition.
-    const diagnosticResources=defineExtension({...resources,tools:[...resources.tools??[],...diagnostics.tools??[],...phone.tools??[],...scheduling.extension.tools??[],...email.tools??[],...learning.extension.tools??[]],sections:[...resources.sections??[],...diagnostics.sections??[],...phone.sections??[],...scheduling.extension.sections??[],...email.sections??[],...learning.extension.sections??[]],tasks:[...resources.tasks??[],...scheduling.extension.tasks??[],...learning.extension.tasks??[]],hooks:[...resources.hooks??[],...learning.extension.hooks??[]]});
+    const diagnosticResources=composeResources(resources,[
+      {name:diagnostics.name,tools:diagnostics.tools,sections:diagnostics.sections},
+      {name:phone.name,tools:phone.tools,sections:phone.sections},
+      {name:scheduling.extension.name,tools:scheduling.extension.tools,sections:scheduling.extension.sections,tasks:scheduling.extension.tasks},
+      {name:email.name,tools:email.tools,sections:email.sections},
+      learning.extension,
+      agentDispatch.extension,
+      agentOwnerSurfaceWrappers(resources,state,agentDispatch.authorizeOrigin),
+      createAgentCatalogueExtension(()=>harness,()=>libraryId,ownerRootCatalogueAuthority(ownerInputProof(state)),catalogueHandoffFence,ownerInputProof(state),agentDispatch.catalogueWitnesses),
+    ]);
     const modules:Record<string,import('@earendil-works/pi-durable').Extension>={coding:coding.extension,resources:diagnosticResources,subagents:delegation.extension,web:web.extension,interactive:interactive.extension,peers,memory:memory.extension,...custom.instances};
     // An explicit owner-managed config provisions this newly bundled module once.
     if(memory.config.enabled&&!state.get<boolean>('hindsightProvisioned')){
@@ -191,6 +225,8 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     catalog?.startCatalog();
     return {
       harness,
+      agentDispatch,
+      catalogueHandoffFence,
       replyPresentation,
       push,
       scheduling,

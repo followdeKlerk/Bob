@@ -1,12 +1,35 @@
-import {defineDoc,LiveDoc,type ConversationId,type TaskId,type Tx} from '@earendil-works/pi-durable';
-import {DelegationBudget} from './delegation-budget.js';
+import {defineDoc,InboxDoc,LiveDoc,NestedCallDoc,type ConversationId,type SubmissionId,type TaskId,type Tx} from '@earendil-works/pi-durable';
+import {DelegationBudget,activeDelegationChildren} from './delegation-budget.js';
 
-/** Unregistered foundation. Only a trusted dispatcher may call these functions: arguments are
+/** Only a trusted dispatcher may call these functions: arguments are
  * identities, never evidence of permission. One ledger per root conversation deliberately
- * refuses reinitialization; epoch rotation/compaction needs a separately reviewed protocol. */
+ * retains at most one epoch and rotates only once all prior edges are inactive. */
 type Edge={parent:ConversationId;parentTask:TaskId;profile:string;depth:number;ancestry:string[];status:'pending'|'attached'|'cancelled'|'settled';child?:ConversationId;anchor?:TaskId;reporter?:TaskId};
-type Root={conversation:ConversationId;task:TaskId;epoch:number;request:string;expires:number;maxActive:number;maxDispatches:number;profile?:string;revoked:boolean;edges:Record<string,Edge>};
+type Root={conversation:ConversationId;task:TaskId;epoch:number;request:string;expires:number;maxActive:number;maxDispatches:number;profile?:string;revoked:boolean;stopping?:boolean;edges:Record<string,Edge>};
 export const AgentRunLedger=defineDoc<{root?:Root}>({kind:'bob.agent-run-ledger',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({})});
+async function edgeIsActive(tx:Tx,e:Edge){
+ if(e.status==='pending')return true;
+ if(e.status!=='attached')return false;
+ if(e.child===undefined||e.reporter===undefined)return true;
+ const reporter=await tx.task(e.reporter);
+ if(!reporter||reporter.state.status!=='terminal')return true;
+ // Failed or revoked reporters do not free capacity while their child can still
+ // run. The inert native ownership anchor is not itself model work.
+ if((await tx.doc(LiveDoc,e.child)).run||(await tx.doc(InboxDoc,e.child)).items.length)return true;
+ for(const status of ['pending','running','waiting','sleeping','completing'] as const){
+  const tasks=await tx.scanTasks({conversationId:e.child,status,background:false},1);
+  if(tasks.items.length)return true;
+ }
+ return false;
+}
+async function countActiveEdges(tx:Tx,edges:Edge[]){let count=0;for(const edge of edges)if(await edgeIsActive(tx,edge))count++;return count;}
+/** Dispatches reset on owner rotation; previously launched work still consumes capacity. */
+export async function agentRunBudgetUsage(tx:Tx,conversation:ConversationId,epoch:number){
+ const root=(await tx.doc(AgentRunLedger,conversation)).root;
+ if(!root)return {dispatches:0,active:0};
+ const edges=Object.values(root.edges);
+ return {dispatches:root.epoch===epoch?edges.length:0,active:await countActiveEdges(tx,edges)};
+}
 const fail=():never=>{throw Error('Agent ledger authority or lineage denied');};
 const validId=(s:string)=>typeof s==='string'&&s.length>0&&s.length<=256;
 // Document maps are ordinary JSON objects: prototype property names are never dispatch keys.
@@ -22,11 +45,31 @@ async function authority(tx:Tx,r:Root,now:number){
  if(entry?.kind!=='bob.user'||entry.conversationId!==r.conversation||data?.allowSubagents!==true||data.requestId!==owner.clientRequestId)return fail();
 
 }
-/** Verify the currently executing model tool, its generation and live offered slot. This
- * must be called while the tool invocation is executing, not from reporter phases. */
-async function currentDispatcher(tx:Tx,conversation:ConversationId,taskId:TaskId,expectedInput?:number){
+async function reportReceipt(tx:Tx,root:Root,edgeId:string,edge:Edge){
+ if(edge.status!=='settled'||edge.reporter===undefined||edge.child===undefined)return undefined;
+ const reporter=await tx.task(edge.reporter),input=reporter?.input as {root?:unknown;rootTask?:unknown;edge?:unknown;child?:unknown}|undefined;
+ if(!reporter||reporter.kind!=='bob.agent-run-reporter'||reporter.version!==1||reporter.conversationId!==edge.parent||reporter.owner!==undefined||!reporter.background||reporter.abortRequested||reporter.state.status!=='terminal'||reporter.state.outcome.status!=='completed'||input?.root!==root.conversation||input.rootTask!==root.task||input.edge!==edgeId||input.child!==edge.child)return fail();
+ const receipt=await tx.submissionByRequest(edge.parent,`agent-run-report:${edge.reporter}`);
+ if(receipt?.type!=='input')return fail();
+ if(receipt.status==='queued'||receipt.status==='unanswered')return receipt;
+ const entry=await tx.entry(receipt.entry),data=entry?.data as {root?:unknown;edge?:unknown;reporter?:unknown;child?:unknown}|undefined;
+ if(entry?.kind!=='bob.agent-run-report'||entry.conversationId!==edge.parent||entry.byTaskId!==edge.reporter||data?.root!==root.conversation||data.edge!==edgeId||data.reporter!==edge.reporter||data.child!==edge.child)return fail();
+ return receipt;
+}
+async function approvedInputs(tx:Tx,root:Root,conversation:ConversationId,inputs:readonly SubmissionId[],initial:SubmissionId){
+ if(!inputs.length||new Set(inputs).size!==inputs.length)return fail();
+ const allowed=new Set([initial]);
+ for(const [key,edge] of Object.entries(root.edges))if(edge.parent===conversation&&edge.status==='settled'){
+  const receipt=await reportReceipt(tx,root,key,edge);
+  if(receipt?.status==='placed')allowed.add(receipt.id);
+ }
+ if(inputs.some(id=>!allowed.has(id)))return fail();
+}
+/** Verify the currently executing model tool, its generation and live offered slot. */
+async function currentDispatcher(tx:Tx,conversation:ConversationId,taskId:TaskId,expectedInput:SubmissionId,scope:Root){
  const live=await tx.doc(LiveDoc,conversation),run=live.run;
- if(!run||run.afterRun||!run.inputs.length||(expectedInput!==undefined&&(run.inputs.length!==1||run.inputs[0]!==expectedInput)))return fail();
+ if(!run||run.afterRun)return fail();
+ await approvedInputs(tx,scope,conversation,run.inputs,expectedInput);
  const task=await tx.task(taskId),generation=await tx.task(run.taskId);
  if(!task||task.kind!=='pi.tool'||task.version!==3||task.conversationId!==conversation||task.owner!==run.taskId||task.abortRequested||task.abortReason||task.state.status!=='running')return fail();
  if(!generation||generation.kind!=='pi.generation'||generation.conversationId!==conversation||generation.owner!==undefined||generation.background||generation.abortRequested||generation.abortReason||generation.state.status!=='waiting')return fail();
@@ -41,8 +84,13 @@ export async function initializeAgentRunLedger(tx:Tx,input:{conversation:Convers
  const root:Root={...input,revoked:false,edges:{}};
  await authority(tx,root,now);
  const receipt=await tx.submissionByRequest(input.conversation,input.request);if(!receipt)return fail();
- await currentDispatcher(tx,input.conversation,input.task,receipt.id);
- if(doc.root){const old=doc.root;if(old.conversation!==input.conversation||old.task!==input.task||old.epoch!==input.epoch||old.request!==input.request||old.expires!==input.expires||old.maxActive!==input.maxActive||old.maxDispatches!==input.maxDispatches||old.profile!==input.profile)return fail();return;}
+ await currentDispatcher(tx,input.conversation,input.task,receipt.id,root);
+ if(doc.root){const old=doc.root;
+  if(old.epoch===input.epoch){if(old.conversation!==input.conversation||old.task!==input.task||old.request!==input.request||old.expires!==input.expires||old.maxActive!==input.maxActive||old.maxDispatches!==input.maxDispatches||old.profile!==input.profile)return fail();return;}
+  // Never discard live reservations: old generations lose authority on owner rotation,
+  // and must be explicitly stopped/reconciled before a fresh bounded epoch can start.
+  if(old.stopping||input.epoch<=old.epoch||old.conversation!==input.conversation||await countActiveEdges(tx,Object.values(old.edges)))return fail();
+ }
  doc.root=root;
 }
 async function rootOf(tx:Tx,conversation:ConversationId,task:TaskId,now:number){
@@ -53,7 +101,7 @@ async function rootOf(tx:Tx,conversation:ConversationId,task:TaskId,now:number){
 async function proveEdge(tx:Tx,e:Edge){
  if(e.status!=='attached'||e.child===undefined||e.anchor===undefined)return fail();
  const child=await tx.conversation(e.child),anchor=await tx.task(e.anchor);
- if(child?.owner?.conversationId!==e.parent||child.owner.taskId!==e.anchor||!anchor||anchor.kind!=='bob.agent-run-anchor'||anchor.version!==1||anchor.owner!==undefined||!anchor.background||anchor.conversationId!==e.parent||anchor.abortRequested||anchor.state.status==='terminal')return fail();
+ if(child?.owner?.conversationId!==e.parent||child.owner.taskId!==e.anchor||!anchor||anchor.kind!=='bob.agent-run-anchor'||anchor.version!==1||anchor.owner!==undefined||!anchor.background||anchor.conversationId!==e.parent||anchor.abortRequested||(anchor.state.status==='terminal'&&anchor.state.outcome.status!=='completed'))return fail();
 }
 /** Reservations consume both budgets immediately, including before child creation. A reservation
  * ID is a trusted, stable dispatch operation ID; conflicting replay is rejected permanently. */
@@ -61,13 +109,14 @@ export async function reserveAgentRun(tx:Tx,rootConversation:ConversationId,root
  const root=await rootOf(tx,rootConversation,rootTask,now);
  if(!validKey(input.id)||!validId(input.profile))return fail();
  let depth=1,ancestry=root.profile?[root.profile]:[];
- if(input.parent===rootConversation){const receipt=await tx.submissionByRequest(rootConversation,root.request);if(!receipt)return fail();await currentDispatcher(tx,input.parent,input.parentTask,receipt.id);}
- else {const parents=Object.values(root.edges).filter(e=>e.child===input.parent&&e.status==='attached');if(parents.length!==1)return fail();const parent=parents[0];await proveEdge(tx,parent);depth=parent.depth+1;ancestry=[...parent.ancestry,parent.profile];if(parent.reporter===undefined)return fail();const receipt=await tx.submissionByRequest(input.parent,`agent-run-child:${parent.reporter}`);if(!receipt)return fail();await currentDispatcher(tx,input.parent,input.parentTask,receipt.id);}
+ if(input.parent===rootConversation){const receipt=await tx.submissionByRequest(rootConversation,root.request);if(!receipt)return fail();await currentDispatcher(tx,input.parent,input.parentTask,receipt.id,root);}
+ else {const parents=Object.values(root.edges).filter(e=>e.child===input.parent&&e.status==='attached');if(parents.length!==1)return fail();const parent=parents[0];await proveEdge(tx,parent);depth=parent.depth+1;ancestry=[...parent.ancestry,parent.profile];if(parent.reporter===undefined)return fail();const receipt=await tx.submissionByRequest(input.parent,`agent-run-child:${parent.reporter}`);if(!receipt)return fail();await currentDispatcher(tx,input.parent,input.parentTask,receipt.id,root);}
  if(depth>2||ancestry.includes(input.profile))return fail();
  const old=get(root,input.id);
  if(old){if(old.parent!==input.parent||old.parentTask!==input.parentTask||old.profile!==input.profile||old.depth!==depth)return fail();return old.status;}
- const edges=Object.values(root.edges);
- if(edges.length>=root.maxDispatches||edges.filter(e=>e.status==='pending'||e.status==='attached').length>=root.maxActive)throw Error('Agent ledger budget exhausted');
+ const edges=Object.values(root.edges),budget=await tx.doc(DelegationBudget,rootConversation);
+ const legacy=await activeDelegationChildren(tx,rootConversation,root.maxActive+1);
+ if(edges.length+Object.keys(budget.dispatches).length+(budget.explicitDispatches?.length??0)>=root.maxDispatches||await countActiveEdges(tx,edges)+legacy.size>=root.maxActive)throw Error('Agent ledger budget exhausted');
  root.edges[input.id]={parent:input.parent,parentTask:input.parentTask,profile:input.profile,depth,ancestry,status:'pending'};return 'pending' as const;
 }
 /** Attach only after native creation committed, in a later transaction: native Tx table reads
@@ -106,22 +155,37 @@ export async function authorizeAgentRunDelivery(tx:Tx,conversation:ConversationI
 /** An ancestor remains active until all its immediate descendants have settled. */
 export async function agentRunHasActiveDescendants(tx:Tx,conversation:ConversationId,rootTask:TaskId,id:string,reporter:TaskId,now:number){
  const route=await authorizeAgentRunDelivery(tx,conversation,rootTask,id,reporter,now),root=await rootOf(tx,conversation,rootTask,now);
- return Object.values(root.edges).some(edge=>edge.parent===route.child&&(edge.status==='pending'||edge.status==='attached'));
+ for(const [key,edge] of Object.entries(root.edges)){
+  if(edge.parent!==route.child)continue;
+  if(await edgeIsActive(tx,edge))return true;
+  const receipt=await reportReceipt(tx,root,key,edge);
+  if(receipt?.status==='queued'||receipt?.status==='placed')return true;
+ }
+ return false;
 }
 /** Verify the exact native child receipt and assistant answer before staging settlement.
  * The reporter MUST admit the parent report in this same commit; an exception rolls back both. */
 export async function prepareAgentRunResult(tx:Tx,conversation:ConversationId,rootTask:TaskId,id:string,reporter:TaskId,now:number){
  const route=await authorizeAgentRunDelivery(tx,conversation,rootTask,id,reporter,now);
- const check=await rootOf(tx,conversation,rootTask,now);if(Object.values(check.edges).some(e=>e.parent===route.child&&(e.status==='pending'||e.status==='attached')))return fail();
+ const check=await rootOf(tx,conversation,rootTask,now);
+ if(await countActiveEdges(tx,Object.values(check.edges).filter(e=>e.parent===route.child)))return fail();
  const submission=await tx.submissionByRequest(route.child,`agent-run-child:${reporter}`);
  if(!submission||submission.type!=='input'||submission.status!=='done')return fail();
- const sent=await tx.entry(submission.entry),answer=await tx.entry(submission.answer);
+ let answerId=submission.answer;
+ for(const [key,edge] of Object.entries(check.edges)){
+  if(edge.parent!==route.child)continue;
+  const receipt=await reportReceipt(tx,check,key,edge);
+  if(receipt?.status==='queued'||receipt?.status==='placed')return fail();
+  if(receipt?.status==='done'&&receipt.answer>answerId)answerId=receipt.answer;
+ }
+ const sent=await tx.entry(submission.entry),answer=await tx.entry(answerId);
  if(!sent||sent.conversationId!==route.child||sent.byTaskId!==reporter||!answer||answer.conversationId!==route.child||answer.kind!=='pi.assistant')return fail();
  const message=answer.model?.[0];if(!message||message.role!=='assistant'||!Array.isArray(message.content))return fail();
- const text=message.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('');
- const root=await rootOf(tx,conversation,rootTask,now),edge=get(root,id);if(!edge||edge.status!=='attached'||edge.reporter!==reporter)return fail();
+ const root=await rootOf(tx,conversation,rootTask,now),edge=get(root,id);if(!edge||edge.status!=='attached'||edge.reporter!==reporter||edge.anchor===undefined)return fail();
+ const incomplete=Object.values(root.edges).some(e=>e.parent===route.child&&e.status==='attached');
+ const text=message.content.flatMap(block=>block.type==='text'?[block.text]:[]).join('')+(incomplete?'\n\n[A nested Agent did not return a result.]':'');
  // Staged document mutation is committed only if the subsequent parent admission succeeds.
- edge.status='settled';return {...route,text,answer:submission.answer};
+ edge.status='settled';return {...route,text,answer:answerId};
 }
 /** After createTask, only document access is legal. Native reporter identity is independently
  * re-proved before it can submit. Call only from the host's same creation transaction. */
@@ -133,8 +197,8 @@ export async function recordAgentRunReporter(tx:Tx,conversation:ConversationId,r
  * any table writes, then recordAgentRunCreated after creating anchor, child and reporter. */
 export async function authorizeAgentRunCreation(tx:Tx,conversation:ConversationId,rootTask:TaskId,id:string,now:number){
  const root=await rootOf(tx,conversation,rootTask,now),edge=get(root,id);if(!edge||edge.status!=='pending')return fail();
- if(edge.parent===conversation){const receipt=await tx.submissionByRequest(conversation,root.request);if(!receipt)return fail();await currentDispatcher(tx,edge.parent,edge.parentTask,receipt.id);}
- else {const parent=Object.values(root.edges).find(e=>e.child===edge.parent&&e.status==='attached');if(!parent||parent.reporter===undefined)return fail();await proveEdge(tx,parent);const receipt=await tx.submissionByRequest(edge.parent,`agent-run-child:${parent.reporter}`);if(!receipt)return fail();await currentDispatcher(tx,edge.parent,edge.parentTask,receipt.id);}
+ if(edge.parent===conversation){const receipt=await tx.submissionByRequest(conversation,root.request);if(!receipt)return fail();await currentDispatcher(tx,edge.parent,edge.parentTask,receipt.id,root);}
+ else {const parent=Object.values(root.edges).find(e=>e.child===edge.parent&&e.status==='attached');if(!parent||parent.reporter===undefined)return fail();await proveEdge(tx,parent);const receipt=await tx.submissionByRequest(edge.parent,`agent-run-child:${parent.reporter}`);if(!receipt)return fail();await currentDispatcher(tx,edge.parent,edge.parentTask,receipt.id,root);}
  return {parent:edge.parent};
 }
 /** Documents only, after native creation; the reporter independently checks all three native
@@ -143,4 +207,81 @@ export async function recordAgentRunCreated(tx:Tx,conversation:ConversationId,ro
  const doc=await tx.doc(AgentRunLedger,conversation),root=doc.root,edge=root&&get(root,id);
  if(!root||root.task!==rootTask||root.revoked||!edge||edge.status!=='pending'||Object.values(root.edges).some(e=>e.child===child))return fail();
  edge.child=child;edge.anchor=anchor;edge.reporter=reporter;edge.status='attached';
+}
+
+/** Marker is only a lookup hint. Every use must prove the native ledger edge. */
+export const AgentRunOrigin=defineDoc<{root?:ConversationId;edge?:string}>({kind:'bob.agent-run-origin',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({})});
+
+/** Verify a live model tool or a chain of native executeTool calls in a saved child. */
+async function proveAgentRunInput(tx:Tx,source:ConversationId,now:number){
+ const marker=await tx.doc(AgentRunOrigin,source);
+ if(marker.root===undefined&&marker.edge===undefined)return null;
+ if(marker.root===undefined||marker.edge===undefined)return fail();
+ const ledger=(await tx.doc(AgentRunLedger,marker.root)).root;if(!ledger)return fail();
+ const root=await rootOf(tx,marker.root,ledger.task,now),edge=get(root,marker.edge);
+ if(!edge||edge.child!==source||edge.reporter===undefined)return fail();
+ await proveEdge(tx,edge);
+ if(edge.depth===2){const parents=Object.values(root.edges).filter(e=>e.child===edge.parent&&e.status==='attached');if(parents.length!==1)return fail();await proveEdge(tx,parents[0]);}
+ const reporter=await tx.task(edge.reporter),input=reporter?.input as {root?:unknown;rootTask?:unknown;edge?:unknown;child?:unknown}|undefined;
+ if(!reporter||reporter.kind!=='bob.agent-run-reporter'||reporter.version!==1||reporter.conversationId!==edge.parent||reporter.owner!==undefined||!reporter.background||reporter.abortRequested||reporter.state.status==='terminal'||input?.root!==marker.root||input.rootTask!==root.task||input.edge!==marker.edge||input.child!==source)return fail();
+ const receipt=await tx.submissionByRequest(source,`agent-run-child:${edge.reporter}`);
+ if(!receipt||receipt.type!=='input'||(receipt.status!=='placed'&&receipt.status!=='done'))return fail();
+ const entry=await tx.entry(receipt.entry);if(!entry||entry.conversationId!==source||entry.byTaskId!==edge.reporter)return fail();
+ const live=await tx.doc(LiveDoc,source),run=live.run;
+ if(!run||run.afterRun)return fail();
+ await approvedInputs(tx,root,source,run.inputs,receipt.id);
+ const generation=await tx.task(run.taskId);
+ if(!generation||generation.kind!=='pi.generation'||generation.conversationId!==source||generation.owner!==undefined||generation.background||generation.abortRequested||generation.abortReason)return fail();
+ return {root:marker.root,live,run,generation};
+}
+
+export async function proveAgentRunGeneration(tx:Tx,source:ConversationId,task:TaskId,now:number){
+ const scope=await proveAgentRunInput(tx,source,now);
+ if(!scope)return null;
+ if(scope.run.taskId!==task||scope.generation.state.status!=='running')return fail();
+ return {root:scope.root};
+}
+
+export async function proveAgentRunTool(tx:Tx,source:ConversationId,tool:TaskId,now:number){
+ const scope=await proveAgentRunInput(tx,source,now);
+ if(!scope)return null;
+ const {root,live,run,generation}=scope;
+ if(generation.state.status!=='waiting')return fail();
+ const checkpoint=generation.state.checkpoint as {phase?:unknown;assistant?:unknown;tools?:unknown};
+ if(checkpoint.phase!=='tools'||!Array.isArray(checkpoint.tools))return fail();
+ let id=tool;
+ for(let depth=0;depth<32;depth++){
+  const task=await tx.task(id);if(!task||task.kind!=='pi.tool'||task.version!==3||task.conversationId!==source||task.abortRequested||task.abortReason||task.state.status!=='running')return fail();
+  const call=task.input as {kind?:string;assistant?:unknown;callId?:string;parent?:TaskId;parentCallId?:string;key?:string;call?:{id?:string;name?:string}};
+  if(call.kind==='model'){
+   if(task.owner!==run.taskId||checkpoint.assistant!==call.assistant||!checkpoint.tools.includes(id)||!live.tools?.some(s=>s.taskId===id&&s.callId===call.callId&&!s.unoffered))return fail();
+   return {root};
+  }
+  if(call.kind!=='nested'||call.parent===undefined||task.owner!==call.parent||typeof call.key!=='string'||typeof call.parentCallId!=='string'||call.call?.id!==`${call.parentCallId}/${call.key}`)return fail();
+  const slot=live.nestedTools?.find(s=>s.taskId===id&&s.parentTaskId===call.parent&&s.callId===call.call!.id&&s.parentCallId===call.parentCallId&&s.name===call.call!.name);
+  if(!slot||(await tx.doc(NestedCallDoc,call.parent,call.key,null)).taskId!==id)return fail();
+  id=call.parent;
+ }
+ return fail();
+}
+
+/** Prevent epoch rotation between revocation and native recursive abort. */
+export async function beginAgentRunAbort(tx:Tx,conversation:ConversationId){
+ const root=(await tx.doc(AgentRunLedger,conversation)).root;if(!root)return undefined;
+ root.revoked=true;root.stopping=true;return root.task;
+}
+/** Called only after native background-recursive abort has completed. */
+export async function reconcileAbortedAgentRun(tx:Tx,conversation:ConversationId,task:TaskId){
+ const root=(await tx.doc(AgentRunLedger,conversation)).root;
+ if(!root||root.task!==task||!root.revoked||!root.stopping)return fail();
+ for(const edge of Object.values(root.edges)){
+  if(edge.status!=='pending'&&edge.status!=='attached')continue;
+  if(edge.status==='attached'){
+   if(edge.anchor===undefined||edge.reporter===undefined)return fail();
+   const anchor=await tx.task(edge.anchor),reporter=await tx.task(edge.reporter);
+   if(!anchor||anchor.state.status!=='terminal'||!reporter||reporter.state.status!=='terminal')return fail();
+  }
+  edge.status='cancelled';
+ }
+ delete root.stopping;
 }

@@ -9,7 +9,7 @@ import type {State} from './state.js';
 const prefix='bob-ad-';
 /** Aliases have their own credential-free Models container. No ambient environment/files,
  * host credential-store lookup for an alias, or fallback to another provider is possible. */
-export function createDelegationModels(base:Models,state:State){
+export function createDelegationModels(base:Models,state:State,wrapEndpoint:(provider:Provider)=>Provider=provider=>provider){
  const aliases=createModels({authContext:{env:async()=>undefined,fileExists:async()=>false}});
  const models=new Proxy(base,{get(target,key){
   const value=Reflect.get(target,key);if(typeof value!=='function')return value;
@@ -94,9 +94,12 @@ export function createDelegationModels(base:Models,state:State){
    }})();
    return output;
   }
-  aliases.setProvider(createProvider({id,name:'Delegation route',baseUrl:template.baseUrl,auth,models:[{...template,provider:id}],api:{
+  const alias=createProvider({id,name:'Delegation route',baseUrl:template.baseUrl,auth,models:[{...template,provider:id}],api:{
    stream:(m,c,o)=>invoke(m,c,o,false),streamSimple:(m,c,o)=>invoke(m,c,o,true),
-  }}));
+  }});
+  // Catalog-backed aliases delegate to the already wrapped base adapter.
+  // An explicitly selected endpoint has no base adapter, so fence it here.
+  aliases.setProvider(endpoint?wrapEndpoint(alias):alias);
   return {provider:id,modelId:route.model};
  }
  return {models,install};

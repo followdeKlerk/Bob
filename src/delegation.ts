@@ -4,7 +4,7 @@ import {DelegationBudget,authorizeDelegation,checkDelegationDispatch,recordDeleg
 import {DelegationChildTools,DelegationToolProvisioning,provisionLegacyDelegationTools,applyDelegationTools,enforceDelegationTools,snapshotDelegationTools,COORDINATOR_POLICY,readDelegationBehavior,behaviorRevision} from './delegation-behavior.js';
 import {type ModelThinkingLevel} from '@earendil-works/pi-ai';
 import * as schema from '@earendil-works/pi-schema';
-import {getSupportedThinkingLevels,type Models} from '@earendil-works/pi-ai/models';
+import {getSupportedThinkingLevels,type Models,type Provider} from '@earendil-works/pi-ai/models';
 import {defineDoc,defineExtension,configure,AgentDoc,GenerationTask,hook,wrapTool,wrapSection,section,LiveDoc,InboxDoc,type Agent,type Conversation,type ConversationId,type ConversationRecord,type Cursor,type Extension,type Harness,type Registry,type ToolExecutionApi,type ToolRegistration,type Tx} from '@earendil-works/pi-durable';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {Library} from './documents.js';
@@ -62,8 +62,8 @@ export async function requireDelegationSettled(tx:Tx,id:ConversationId){
   const tasks=await tx.scanTasks({conversationId:id,status},1);if(tasks.items.length)throw Error('Stop and settle this chat and its background work before /delegation --now');
  }
 }
-export function createDelegation(state:State,baseModels:Models,registry:Registry,getLibrary:()=>ConversationId,getModules:()=>Record<string,Extension>,soul:()=>string=readSoul){
- const providerRoutes=createDelegationModels(baseModels,state),models=providerRoutes.models;
+export function createDelegation(state:State,baseModels:Models,registry:Registry,getLibrary:()=>ConversationId,getModules:()=>Record<string,Extension>,soul:()=>string=readSoul,wrapEndpoint?:(provider:Provider)=>Provider){
+ const providerRoutes=createDelegationModels(baseModels,state,wrapEndpoint),models=providerRoutes.models;
  const childExtension=defineExtension({name:childExtensionName,
   wraps:[wrapSection('bob-resources',original=>({...original,render:async(input,context)=>{
    const child=await input.read.snapshot(DelegationChild,input.conversationId,context);

@@ -252,7 +252,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     [usesDefaultInstructions,setUsesDefaultInstructions]=useState(true),
     [workingDirectory, setWorkingDirectory] = useState(''),
     [todoText, setTodoText] = useState(''),
-    [surfaces, setSurfaces] = useState<{backendId:string; value:ReturnType<typeof InteractiveSummary.parse>}[]>([]),
+    [surfaces, setSurfaces] = useState<{backendId:string; rootScope:string; value:ReturnType<typeof InteractiveSummary.parse>}[]>([]),
     [surfaceError, setSurfaceError] = useState(''),
     [models, setModels] = useState<any[]>([]),
     [pending, setPending] = useState<string>();
@@ -805,18 +805,18 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     let cancelled = false;
     void request(`chats/${chat}/ui`, 'GET', undefined, b).then(result => {
       if (cancelled || identity.current !== current) return;
-      setSurfaces(InteractiveSummary.array().parse(result).map(value => ({ backendId:b.backendId, value })));
+      setSurfaces(InteractiveSummary.array().parse(result).map(value => ({ backendId:b.backendId, rootScope:current, value })));
       setSurfaceError('');
     }).catch(() => { if (!cancelled && identity.current === current) setSurfaceError('Interactive surfaces unavailable while disconnected'); });
     return () => { cancelled = true; };
   }, [scope, view?.entries.length,ordinaryChat]);
-  async function openSurface(item: {backendId:string; value:ReturnType<typeof InteractiveSummary.parse>}) {
+  async function openSurface(item: {backendId:string; rootScope:string; value:ReturnType<typeof InteractiveSummary.parse>}) {
     const b = backend;
-    if(!canWriteConversation())return;
+    if(!canWriteConversation()||identity.current!==item.rootScope)return;
     if (!b || b.backendId !== item.backendId) throw Error('Interactive surface belongs to another backend');
     const credential = await Keychain.getGenericPassword({service:`bob.${b.backendId}`});
     if (!credential) throw Error('Pair again');
-    if(!canWriteConversation())return;
+    if(!canWriteConversation()||identity.current!==item.rootScope)return;
     await NativeModules.BobInteractive.open(b.endpoint, b.backendId, credential.password, item.value.conversationId, item.value.id);
   }
   async function stop(tree: boolean) {
@@ -918,10 +918,12 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     return {instructions:observed.instructions??null,cwd:observed.cwd??''};
   }
   const agentRegistry=view?.docs['app.subagents']?.agents;
-  const agents = useMemo(()=>Object.entries(ordinaryChat?agentRegistry??{}:{}) as [
-    string,
-    { conversationId: number; status?:string },
-  ][],[ordinaryChat,agentRegistry]);
+  const savedAgentRuns=view?.docs['bob.saved-agents'] as { name:string;conversationId:number;status?:string }[]|undefined;
+  const agents = useMemo(()=>{
+    if(!ordinaryChat)return [];
+    const legacy=Object.entries(agentRegistry??{}) as [string,{conversationId:number;status?:string}][];
+    return [...legacy,...(Array.isArray(savedAgentRuns)?savedAgentRuns:[]).map(({name,...run}):[string,typeof run]=>[name,run])];
+  },[ordinaryChat,agentRegistry,savedAgentRuns]);
   const activeAgents=agents.filter(([,agent])=>isActiveSubagent(agent.status));
   useEffect(()=>{if(active)onUpdatesVisible?.({scope:target?sessionKey(target):'',visible:screen==='Chat'&&!navigationOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen});},[active,command,scope,screen,navigationOpen,actions,drawer,drawingEditor,btwOpen]);
   // The workstation Notes plane is selected from this context. Publish in the
@@ -974,12 +976,12 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   const positionedSurfaces=useMemo(()=>{
     const grouped=new Map<number,typeof surfaces>();
     for(const item of surfaces){
-      if(item.backendId!==backend?.backendId||item.value.conversationId!==chat)continue;
+      if(item.backendId!==backend?.backendId||item.rootScope!==scope||item.value.conversationId!==chat)continue;
       const entryId=parentLinked.surfaceAnchors.get(item.value.id.toLowerCase());
       if(entryId!==undefined)grouped.set(entryId,[...(grouped.get(entryId)??[]),item]);
     }
     return grouped;
-  },[surfaces,parentLinked.surfaceAnchors,backend?.backendId,chat]);
+  },[surfaces,parentLinked.surfaceAnchors,backend?.backendId,chat,scope]);
   const parentImageRows=useRef<{scope:string;rows:readonly ImageAttachmentRow[]}|undefined>(undefined),childImageRows=useRef<{scope:string;rows:readonly ImageAttachmentRow[]}|undefined>(undefined);
   const parentImageScope=JSON.stringify([scope,backend?.endpoint]),childImageScope=JSON.stringify([backend?.backendId,backend?.endpoint,displayedChild]);
   const parentOutputEntries=useMemo(()=>imageAttachmentRows(replyOutputRows([...parentLinked.entries].reverse(),parentLinked.replyFiles,[...positionedSurfaces].flatMap(([at,items])=>items.map(item=>({id:item.value.id,at,source:parentLinked.originalSurfaceAnchors.get(item.value.id.toLowerCase())??at}))),scope),parentLinked.rawEntries,parentLinked.replyFiles,parentLinked.historyWindows,parentImageRows.current?.scope===parentImageScope?parentImageRows.current.rows:undefined).reverse(),[parentLinked,positionedSurfaces,scope,parentImageScope]);
@@ -989,7 +991,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   const inlineSurfaceById=useMemo(()=>new Map([...positionedSurfaces.values()].flat().map(item=>[item.value.id,item])),[positionedSurfaces]);
   // Legacy/unloaded anchors stay reachable without becoming a permanent row
   // beneath every new reply in the inverted chat list.
-  const unlinkedSurfaces=surfaces.filter(item=>item.backendId===backend?.backendId&&item.value.conversationId===chat&&!parentLinked.surfaceAnchors.has(item.value.id.toLowerCase()));
+  const unlinkedSurfaces=surfaces.filter(item=>item.backendId===backend?.backendId&&item.rootScope===scope&&(item.value.conversationId!==chat||!parentLinked.surfaceAnchors.has(item.value.id.toLowerCase())));
   const parentDisplay=useTranscriptLayout(parentOutputEntries,parentLinked.rawEntries,view?.docs['pi.live']);
   const childDisplay=useTranscriptLayout(childOutputEntries,childLinked.rawEntries,childView?.docs['pi.live']);
   useLayoutEffect(()=>{
@@ -1127,8 +1129,8 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
                 </Disclosure>
                 {ordinaryChat&&agents.length>0&&<SettingsRow title="Agent history" icon={Users} onPress={()=>{setActions(false);setAgentHistory(true);navigate('Agents');}}/>}
                 {unlinkedSurfaces.length>0&&<Disclosure label="Other interactive surfaces">
-                  <Text typography="ui" style={menuStyles.caption}>Older surfaces without a link in the loaded history.</Text>
-                  {unlinkedSurfaces.map(item=><Button key={item.value.id} label={`Open ${item.value.title}`} onPress={()=>{setActions(false);run(()=>openSurface(item));}}/>)}
+                  <Text typography="ui" style={menuStyles.caption}>Surfaces from Agents or older replies.</Text>
+                  {unlinkedSurfaces.map(item=><Button key={`${item.value.conversationId}:${item.value.id}`} label={`Open ${item.value.title}`} onPress={()=>{setActions(false);run(()=>openSurface(item));}}/>)}
                 </Disclosure>}
               </SettingsGroup>
               <SettingsGroup title="App maintenance">

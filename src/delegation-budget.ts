@@ -5,10 +5,11 @@ import {ChatMeta} from './documents.js';
 import {Subagents,SubagentFailures,subagentFailureReport} from './subagents.js';
 import {behaviorRevision,readDelegationBehavior} from './delegation-behavior.js';
 import {fingerprint} from './delegation-config.js';
+import {agentRunBudgetUsage} from './agent-run-ledger.js';
 
 type Owner={requestId:string;clientRequestId:string;deviceId:string;allow:boolean;adaptive:boolean;revision:number;fingerprint:string};
 type Dispatch={reporter:TaskId;child:ConversationId;name:string;cancelled?:boolean};
-export const DelegationBudget=defineDoc<{epoch:number;owner?:Owner;revoked?:string;seen:string[];dispatches:Record<string,Dispatch>;contextDispatches?:Record<string,Dispatch>;grants:string[]}>({kind:'bob.delegation-budget',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({epoch:0,seen:[],dispatches:{},grants:[]})});
+export const DelegationBudget=defineDoc<{epoch:number;owner?:Owner;revoked?:string;seen:string[];dispatches:Record<string,Dispatch>;explicitDispatches?:string[];contextDispatches?:Record<string,Dispatch>;grants:string[]}>({kind:'bob.delegation-budget',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({epoch:0,seen:[],dispatches:{},grants:[]})});
 type Budget=Awaited<ReturnType<typeof budgetDoc>>;
 const budgetDoc=(tx:Tx,id:ConversationId)=>tx.doc(DelegationBudget,id);
 const activeStatuses=['pending','running','waiting','sleeping','completing'] as const;
@@ -33,7 +34,7 @@ export async function registerDelegationOwner(state:State,chat:Conversation,inpu
   budget.contextDispatches=historical;
   await clearGrants(tx,chat.id,budget);
   const config=readDelegationBehavior(state);budget.epoch++;budget.owner={...input,adaptive:config.enabled,revision:behaviorRevision(state),fingerprint:fingerprint(config)};
-  budget.seen=[...budget.seen,input.requestId].slice(-100);budget.dispatches={};delete budget.revoked;
+  budget.seen=[...budget.seen,input.requestId].slice(-100);budget.dispatches={};delete budget.explicitDispatches;delete budget.revoked;
   if(input.allow){const meta=await tx.doc(ChatMeta,chat.id);meta.subagentRequests=[...(meta.subagentRequests??[]).filter(key=>key!==input.requestId),input.requestId].slice(-100);}
  },ctx);
 }
@@ -117,7 +118,7 @@ export async function authorizeDelegation(state:State,tx:Tx,id:ConversationId){
  budget.grants=grants;meta.subagentRequests=[...new Set([...(meta.subagentRequests??[]),...grants])].slice(-100);
  return {adaptive:true,epoch:budget.epoch};
 }
-async function activeChildren(tx:Tx,id:ConversationId,maximum:number){
+export async function activeDelegationChildren(tx:Tx,id:ConversationId,maximum:number){
  const agents=(await tx.doc(Subagents,id)).agents,active=new Set<ConversationId>();
  for(const agent of Object.values(agents)){
   if((await tx.doc(LiveDoc,agent.conversationId)).run||(await tx.doc(InboxDoc,agent.conversationId)).items.length)active.add(agent.conversationId);
@@ -130,26 +131,31 @@ async function activeChildren(tx:Tx,id:ConversationId,maximum:number){
 }
 export async function checkDelegationDispatch(state:State,tx:Tx,id:ConversationId,task:TaskId,args:{action:string;name?:string;message?:string},expectedEpoch:number){
  const authority=await authorizeDelegation(state,tx,id);if(authority.epoch!==expectedEpoch)throw Error(denied);
- if(!authority.adaptive)return;
- const budget=await budgetDoc(tx,id),agents=await tx.doc(Subagents,id),existing=args.name?own(agents.agents,args.name):undefined;
+ const budget=await budgetDoc(tx,id);
+ // Explicit paired-owner inputs also share capacity when adaptive continuation
+ // is disabled. Pre-adapter legacy receipts keep their existing behavior.
+ if(!authority.adaptive&&!budget.owner)return;
+ const agents=await tx.doc(Subagents,id),existing=args.name?own(agents.agents,args.name):undefined;
  const dispatches=!!args.name&&args.message!==undefined&&(args.action==='spawn'?!existing:!!existing);
  if(!dispatches)return;
- if(own(budget.dispatches,String(task)))throw Error('This native tool dispatch is already recorded; reconcile with status instead of repeating it');
+ if(own(budget.dispatches,String(task))||budget.explicitDispatches?.includes(String(task)))throw Error('This native tool dispatch is already recorded; reconcile with status instead of repeating it');
  const config=readDelegationBehavior(state);
- if(Object.keys(budget.dispatches).length>=config.maxDispatches)throw Error(`Delegation task budget exhausted (${config.maxDispatches} spawn/send dispatches). Finish or ask the owner; no helper was dispatched.`);
- const active=await activeChildren(tx,id,config.maxActive+1),adds=existing&&!active.has(existing.conversationId)?1:args.action==='spawn'?1:0;
- if(active.size+adds>config.maxActive)throw Error(`Delegation active-helper limit reached (${config.maxActive}). Wait for a genuine report or stop existing work; no helper was dispatched.`);
+ const saved=await agentRunBudgetUsage(tx,id,budget.epoch);
+ if(Object.keys(budget.dispatches).length+(budget.explicitDispatches?.length??0)+saved.dispatches>=config.maxDispatches)throw Error(`Delegation task budget exhausted (${config.maxDispatches} spawn/send dispatches). Finish or ask the owner; no helper was dispatched.`);
+ const active=await activeDelegationChildren(tx,id,config.maxActive+1),adds=existing&&!active.has(existing.conversationId)?1:args.action==='spawn'?1:0;
+ if(active.size+saved.active+adds>config.maxActive)throw Error(`Delegation active-helper limit reached (${config.maxActive}). Wait for a genuine report or stop existing work; no helper was dispatched.`);
 }
 /** Called after original native callback, using only documents (table writes have begun). */
 export async function recordDelegationDispatch(state:State,tx:Tx,id:ConversationId,task:TaskId,name:string,previous:TaskId|undefined,expectedEpoch:number){
  const budget=await budgetDoc(tx,id),agents=await tx.doc(Subagents,id),reporter=agents.reporters[task],child=own(agents.agents,name)?.conversationId;
  if(!reporter||reporter===previous||!child)return;
  if(budget.epoch!==expectedEpoch||budget.revoked||budget.owner?.allow===false)throw Error(denied);
- if(!budget.owner?.adaptive)return;
+ if(!budget.owner)return;
  const config=readDelegationBehavior(state);
- if(!config.enabled||budget.owner.revision!==behaviorRevision(state)||budget.owner.fingerprint!==fingerprint(config))throw Error(denied);
- if(Object.keys(budget.dispatches).length>=config.maxDispatches)throw Error('Delegation dispatch budget exhausted');
- budget.dispatches[String(task)]={reporter,child,name};
+ if(config.enabled!==budget.owner.adaptive||budget.owner.revision!==behaviorRevision(state)||budget.owner.fingerprint!==fingerprint(config))throw Error(denied);
+ if(Object.keys(budget.dispatches).length+(budget.explicitDispatches?.length??0)>=config.maxDispatches)throw Error('Delegation dispatch budget exhausted');
+ if(budget.owner.adaptive)budget.dispatches[String(task)]={reporter,child,name};
+ else (budget.explicitDispatches??=[]).push(String(task));
 }
 /** Reopening keeps valid scope/dispatch evidence, but never blindly trusts old temporary grants. */
 export async function restoreDelegationBudget(tx:Tx,id:ConversationId){await clearGrants(tx,id,await budgetDoc(tx,id));}
