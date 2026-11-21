@@ -1,9 +1,11 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {AppState} from 'react-native';
+import type {AgentWispValue} from './components/agent-wisp';
 export type SessionFilter='all'|'archived'|'trash';
 export type AgentStatus='working'|'stopping'|'idle'|'unknown';
 export type OverviewAgent={name:string;conversationId:number;status:AgentStatus};
-export type AgentSession={conversationId:number;title:string;status:AgentStatus;agents:OverviewAgent[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean};
+export type SessionPresentation={agentName:string;wisp:AgentWispValue;updatedAt?:number;preview?:string};
+export type AgentSession={presentation?:SessionPresentation;conversationId:number;title:string;status:AgentStatus;agents:OverviewAgent[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean};
 export type AgentOverviewPage={backendId:string;sessions:AgentSession[];next?:string};
 const EMPTY_SESSIONS:AgentSession[]=[];
 Object.freeze(EMPTY_SESSIONS);
@@ -12,7 +14,11 @@ function checkedPage(value:AgentOverviewPage,backendId:string){
  const id=(value:unknown)=>Number.isSafeInteger(value)&&Number(value)>0;
  const status=(value:unknown)=>['working','stopping','idle','unknown'].includes(String(value));
  if(value?.backendId!==backendId||!Array.isArray(value.sessions)||value.sessions.some(s=>!id(s.conversationId)||typeof s.title!=='string'||!status(s.status)||['pinned','archived','trashed','readOnly'].some(key=>(s as any)[key]!==undefined&&typeof (s as any)[key]!=='boolean')||!Array.isArray(s.agents)||s.agents.some(a=>!id(a.conversationId)||typeof a.name!=='string'||!status(a.status)))||(value.next!==undefined&&typeof value.next!=='string'))throw Error('Invalid agent overview');
- return value;
+ return {...value,sessions:value.sessions.map(s=>{
+  const p=s.presentation as SessionPresentation|undefined;
+  if(!p||typeof p.agentName!=='string'||!p.agentName.trim()||!p.wisp||!['classic','spark','orbit'].includes(p.wisp.variant)||!['neutral','sage','sand','blue','rose'].includes(p.wisp.palette))return {...s,presentation:undefined};
+  return {...s,presentation:{agentName:p.agentName,wisp:p.wisp,...(typeof p.updatedAt==='number'&&Number.isFinite(p.updatedAt)&&p.updatedAt>0&&p.updatedAt<=8640000000000000?{updatedAt:p.updatedAt}:{}),...(typeof p.preview==='string'&&p.preview.trim()?{preview:p.preview}: {})}};
+ })};
 }
 /** One bounded, metadata-only overview poll; only the explicitly opened helper
  * gets a transcript stream. Old results cannot cross workstation/visibility changes. */
@@ -35,7 +41,7 @@ export function useAgentOverview(backend:Backend|undefined,visible:boolean,reque
    try{
     let next:string|undefined;const sessions=new Map<number,AgentSession>(),cursors=new Set<string>();
     for(let page=0;page<pages.current;page++){
-     const result=checkedPage(await read.current('agent-overview'+((filter||next)?'?'+[filter?'filter='+filter:'',next?'cursor='+encodeURIComponent(next):''].filter(Boolean).join('&'):''),current.signal),backend!.backendId);
+     const result=checkedPage(await read.current('agent-overview?'+['presentation=1',filter?'filter='+filter:'',next?'cursor='+encodeURIComponent(next):''].filter(Boolean).join('&'),current.signal),backend!.backendId);
      if(stopped||current.signal.aborted||controller!==current)return;
      for(const session of result.sessions)sessions.set(session.conversationId,session);
      next=result.next;if(!next)break;

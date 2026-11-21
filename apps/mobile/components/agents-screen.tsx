@@ -7,7 +7,7 @@ import {PageSearch} from './page-search';
 import {EmptyState} from './empty-state';
 import {menuButtonChrome} from '../menu-button-style';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {Animated,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView} from 'react-native';
+import {Animated,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView,useWindowDimensions} from 'react-native';
 import {ChevronDown,ChevronUp,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare} from 'lucide-react-native';
 import {Text} from './app-text';
 import {themed,useTheme,useThemedValue} from '../theme';
@@ -15,18 +15,22 @@ import {EdgeFade} from './edge-fade';
 import {SectionActions,RoundAction,SECTION_HEADING_TOP} from './section-ui';
 import {CodexLimitsButton} from './codex-limits';
 import {SessionActions} from './session-actions';
+import {AgentWisp} from './agent-wisp';
 import {SafeAreaView} from 'react-native-safe-area-context';
 const FILTERS=[{value:'all',text:'Active'},{value:'archived',text:'Archived'},{value:'trash',text:'Trash'}] as const;
 import type {SessionAction} from './side-drawer';
 import type {AgentSession,AgentStatus,OverviewAgent,SessionFilter} from '../use-agent-overview';
 const HELPER_PREVIEW=4;
 type TreeRow={kind:'session';session:AgentSession;first:boolean}|{kind:'agent';session:AgentSession;agent:OverviewAgent;last:boolean;toggle?:{expanded:boolean;extra:number}};
+const calendarDay=(date:Date)=>Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000;
+const relativeDate=(timestamp:number)=>{const date=new Date(timestamp),now=new Date(),days=calendarDay(now)-calendarDay(date);if(days===0)return 'Today';if(days===1)return 'Yesterday';if(days>1&&days<7)return `${days} days ago`;return date.toLocaleDateString(undefined,{day:'numeric',month:'short',...(date.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});};
 const active=(status:AgentStatus)=>status==='working'||status==='stopping';
 const label=(status:AgentStatus)=>({working:'Running',stopping:'Stopping',idle:'Idle',unknown:'Status unavailable'}[status]);
 type Props={scopeKey?:string;menu?:React.ReactNode;codex?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};sessions:AgentSession[];currentSessionId?:number;selected?:{parentId:number;agent:OverviewAgent;title:string};onSelect:(parentId:number,id:number)=>void;onOpenSession:(id:number)=>void;onBack:()=>void;status:string;children:React.ReactNode|((clearance:number)=>React.ReactNode);visible?:boolean;bottomInset?:number;history?:boolean;onHistoryChange:(value:boolean)=>void;workstation?:string;loading?:boolean;error?:string;onRetry?:()=>void;hasMore?:boolean;onLoadMore?:()=>void;onNew?:()=>void;newBusy?:boolean;onSchedules?:()=>void;onProfiles?:()=>void;filter?:SessionFilter;onFilterChange?:(filter:SessionFilter)=>void;onSessionAction?:(id:string,action:SessionAction,title?:string)=>Promise<void>};
 /** Conversation-first presentation only. Membership/status remain server-authoritative. */
 function AgentsScreenContent({scopeKey='standalone',menu,codex,workstation,sessions,currentSessionId,selected,onSelect,onOpenSession,onBack,status,children,visible=true,bottomInset=0,loading=false,error,onRetry,hasMore,onLoadMore,onNew,newBusy=false,onSchedules,onProfiles,filter='all',onFilterChange,onSessionAction}:Props){
  const s=useThemedValue(sTheme),{colors}=useTheme(),chatTheme=useChatTheme();
+ const {width,fontScale}=useWindowDimensions(),stackDate=width<350||fontScale>=1.4;
  const [actionSession,setActionSession]=useState<AgentSession>(),[filterOpen,setFilterOpen]=useState(false);
  const filterTransition=useModalTransition(visible&&filterOpen&&!!onFilterChange,visible);
  useEffect(()=>{if(!visible){setActionSession(undefined);setFilterOpen(false);}if(selected||!onFilterChange)setFilterOpen(false);},[visible,selected,onFilterChange]);
@@ -81,7 +85,8 @@ function AgentsScreenContent({scopeKey='standalone',menu,codex,workstation,sessi
          {toggle&&<Pressable accessibilityRole="button" accessibilityLabel={toggle.expanded?`Show fewer helpers for ${session.title}`:`Show ${toggle.extra} more ${toggle.extra===1?'helper':'helpers'} for ${session.title}`} accessibilityState={{expanded:toggle.expanded}} onPress={()=>toggleHelpers(session.conversationId)} style={s.overflow}><ToggleIcon size={17} color={colors.muted}/></Pressable>}
         </View>;
        }
-       const current=currentSessionId===session.conversationId;
+       const current=currentSessionId===session.conversationId,owner=session.presentation?.agentName??'Bob';
+       const date=session.presentation?.updatedAt?<Text testID={`session-date-${session.conversationId}`} typography="ui" style={s.date}>{relativeDate(session.presentation.updatedAt)}</Text>:null;
        return <View testID={`agent-session-${session.conversationId}`} style={[s.session,!item.first&&s.nextSession]}>
         <View style={s.rootRow}>
          <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={s.rootGuide}>
@@ -89,9 +94,9 @@ function AgentsScreenContent({scopeKey='standalone',menu,codex,workstation,sessi
           <View testID={`session-tree-marker-${session.conversationId}`} style={[s.rootMarker,current&&s.currentMarker]}/>
           {current&&<View testID={`session-tree-selection-${session.conversationId}`} style={s.selectionRing}/>}
          </View>
-         <Pressable accessibilityRole="button" accessibilityLabel={`Open Bob session ${session.title}`} accessibilityState={{selected:current}} onPress={()=>{selectionHaptic();onOpenSession(session.conversationId);}} onLongPress={onSessionAction?()=>{Keyboard.dismiss();setActionSession(session);}:undefined} accessibilityHint={`Opens this conversation. ${label(session.status)}.${onSessionAction?' Long press for session controls.':''}`} style={s.rootLink}>
-          <View style={s.titleLine}><Text typography="ui" style={s.sessionTitle}>{session.title}</Text>{session.pinned&&<Pin accessibilityLabel="Pinned session" size={14} color={colors.accent}/>}</View>
-          <View testID={`session-metadata-${session.conversationId}`} style={s.metadata}><Text typography="ui" style={s.context}>Bob</Text><Text typography="mono" style={s.sessionId}>#{session.conversationId}</Text>{state(session.status)}{session.readOnly&&<Text typography="ui" style={s.context}>Read only</Text>}</View>
+         <Pressable accessibilityRole="button" accessibilityLabel={`Open ${owner} session ${session.title}`} accessibilityState={{selected:current}} onPress={()=>{selectionHaptic();onOpenSession(session.conversationId);}} onLongPress={onSessionAction?()=>{Keyboard.dismiss();setActionSession(session);}:undefined} accessibilityHint={`Opens this conversation. ${label(session.status)}.${onSessionAction?' Long press for session controls.':''}`} style={s.rootLink}>
+          <View style={s.rootContent}><View style={s.avatar}><AgentWisp value={session.presentation?.wisp}/></View><View style={s.rootDetails}><View style={s.titleLine}><Text typography="ui" style={s.sessionTitle}>{session.title}</Text>{session.pinned&&<Pin accessibilityLabel="Pinned session" size={14} color={colors.accent}/>}</View>{session.presentation?.preview&&<Text testID={`session-preview-${session.conversationId}`} typography="ui" style={s.preview} numberOfLines={2}>{session.presentation.preview}</Text>}
+          <View testID={`session-metadata-${session.conversationId}`} style={s.metadata}><Text typography="ui" style={s.context}>{owner}</Text><Text typography="mono" style={s.sessionId}>#{session.conversationId}</Text>{state(session.status)}{session.readOnly&&<Text typography="ui" style={s.context}>Read only</Text>}{stackDate&&date}</View></View>{!stackDate&&date}</View>
          </Pressable>
          {onSessionAction&&<Pressable accessibilityRole="button" accessibilityLabel={`Session controls for ${session.title}`} onPress={()=>{Keyboard.dismiss();setActionSession(session);}} style={s.overflow}><Ellipsis size={22} color={colors.muted}/></Pressable>}
         </View>
@@ -120,7 +125,7 @@ const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  // The line pieces fill each independently virtualized row; percentage joins
  // follow its natural height when titles wrap or Android text scaling changes.
  session:{position:'relative'},nextSession:{marginTop:12},rootRow:{flexDirection:'row',alignItems:'stretch'},rootGuide:{width:24,flexShrink:0},rootStem:{position:'absolute',left:8,top:'50%',bottom:0,width:1,backgroundColor:colors.muted},rootMarker:{position:'absolute',left:5,top:'50%',marginTop:-3.5,width:7,height:7,borderRadius:3.5,backgroundColor:colors.muted},currentMarker:{backgroundColor:colors.accent},selectionRing:{position:'absolute',left:2,top:'50%',marginTop:-6.5,width:13,height:13,borderRadius:6.5,borderWidth:1,borderColor:colors.accent},
- rootLink:{flex:1,minWidth:0,minHeight:48,paddingVertical:6,paddingRight:8,justifyContent:'center'},titleLine:{flexDirection:'row',alignItems:'center',gap:8},sessionTitle:{flex:1,minWidth:0,fontSize:16,lineHeight:23,fontWeight:'600',color:colors.foreground},metadata:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8,rowGap:0},sessionId:{fontSize:11,lineHeight:18,color:colors.muted},state:{flexDirection:'row',alignItems:'center',flexShrink:1,minWidth:0,gap:5},dot:{width:6,height:6,borderRadius:3,flexShrink:0},statusText:{fontSize:12,lineHeight:18,color:colors.muted,flexShrink:1},overflow:{width:48,minHeight:48,alignSelf:'flex-start',alignItems:'center',justifyContent:'center'},
+ rootContent:{flexDirection:'row',alignItems:'flex-start',gap:8},avatar:{width:48,minHeight:48,justifyContent:'center',alignItems:'center'},rootDetails:{flex:1,minWidth:0},date:{color:colors.muted,fontSize:12,lineHeight:23,flexShrink:0},preview:{color:colors.muted,fontSize:13,lineHeight:19},rootLink:{flex:1,minWidth:0,minHeight:48,paddingVertical:6,paddingRight:8,justifyContent:'center'},titleLine:{flexDirection:'row',alignItems:'center',gap:8},sessionTitle:{flex:1,minWidth:0,fontSize:16,lineHeight:23,fontWeight:'600',color:colors.foreground},metadata:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8,rowGap:0},sessionId:{fontSize:11,lineHeight:18,color:colors.muted},state:{flexDirection:'row',alignItems:'center',flexShrink:1,minWidth:0,gap:5},dot:{width:6,height:6,borderRadius:3,flexShrink:0},statusText:{fontSize:12,lineHeight:18,color:colors.muted,flexShrink:1},overflow:{width:48,minHeight:48,alignSelf:'flex-start',alignItems:'center',justifyContent:'center'},
  childWrap:{position:'relative',paddingLeft:48,flexDirection:'row'},branchStem:{position:'absolute',left:8,top:0,bottom:0,width:1,backgroundColor:colors.muted},branchEnd:{bottom:'50%'},branchArm:{position:'absolute',left:8,top:'50%',width:32,height:1,backgroundColor:colors.muted},child:{flex:1,minWidth:0,minHeight:48,paddingVertical:4,paddingRight:8,justifyContent:'center'},helperName:{fontSize:15,lineHeight:22,color:colors.foreground},
  action:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,borderRadius:999},primary:{...menuButtonChrome({colors,shadows}).primary},actionText:{...menuButtonChrome({colors,shadows}).label,flexShrink:1,fontSize:15,lineHeight:22,fontWeight:'600',color:colors.foreground},bottomBar:{flexShrink:0,backgroundColor:colors.background},empty:{paddingVertical:32,gap:8},emptyTitle:{fontSize:17,lineHeight:25,color:colors.foreground},notice:{gap:8},viewer:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background},connectionStatus:{color:colors.muted,fontSize:12,lineHeight:18,paddingHorizontal:16,paddingVertical:4},
 }));

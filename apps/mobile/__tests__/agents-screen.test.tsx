@@ -6,6 +6,7 @@ import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {View,StyleSheet,Modal} from 'react-native';
 import {AgentsScreen} from '../components/agents-screen';
+import {AgentWisp} from '../components/agent-wisp';
 import {ThemeContext,tokens} from '../theme-context';
 import {EdgeFade} from '../components/edge-fade';
 import {SectionActions} from '../components/section-ui';
@@ -331,4 +332,12 @@ test('only long branches get a fourth-row chevron; expands, collapses and search
   act(()=>search.props.onChangeText(''));act(()=>button(tree,'Show 2 more helpers for Build the app').props.onPress());
   await act(async()=>tree.update(render('b')));expect(children(7)).toHaveLength(4);
  }finally{await act(async()=>tree.unmount());}
+});
+
+test('session rows render server presentation and leave legacy dates and previews absent',async()=>{
+ const data:AgentSession[]=[{...sessions[0],presentation:{agentName:'Reviewer',wisp:{variant:'spark',palette:'rose'},updatedAt:Date.now()-86400000,preview:'Found a problem'}},sessions[1]];let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} sessions={data}>{null}</AgentsScreen>);});
+ const rich=tree.root.findByProps({testID:'agent-session-7'}),legacy=tree.root.findByProps({testID:'agent-session-20'});
+ expect(rich.findByType(AgentWisp).props.value).toEqual(data[0].presentation!.wisp);expect(rich.findByProps({testID:'session-preview-7'}).props.children).toBe('Found a problem');expect(rich.findByProps({testID:'session-date-7'}).props.children).toBe('Yesterday');expect(button(tree,'Open Reviewer session Build the app')).toBeDefined();
+ expect(legacy.findByType(AgentWisp).props.value).toBeUndefined();expect(legacy.findAllByProps({testID:'session-date-20'})).toHaveLength(0);expect(legacy.findAllByProps({testID:'session-preview-20'})).toHaveLength(0);expect(button(tree,'Open Bob session Research trip')).toBeDefined();await act(async()=>tree.unmount());
 });

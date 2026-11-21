@@ -33,11 +33,11 @@ test('metadata polling only runs while visible and foreground; hidden results ca
  await act(async()=>tree.unmount());
 });
 test('cursor continuation and periodic refresh keep multiple session groups without per-row streams',async()=>{
- const request=jest.fn(async(path:string)=>path.includes('?cursor=')?page('a',20):page('a',7,'older token'));
+ const request=jest.fn(async(path:string)=>path.includes('cursor=')?page('a',20):page('a',7,'older token'));
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<Probe request={request}/>);});
  expect(latest.sessions.map(s=>s.conversationId)).toEqual([7]);expect(latest.next).toBe('older token');
  await act(async()=>latest.loadMore());expect(latest.sessions.map(s=>s.conversationId)).toEqual([7,20]);
- expect(request.mock.calls.map(call=>call[0])).toContain('agent-overview?cursor=older%20token');
+ expect(request.mock.calls.map(call=>call[0])).toContain('agent-overview?presentation=1&cursor=older%20token');
  await act(async()=>jest.advanceTimersByTime(5000));expect(latest.sessions.map(s=>s.conversationId)).toEqual([7,20]);
  expect(request.mock.calls.every(call=>call[0].startsWith('agent-overview'))).toBe(true);
  await act(async()=>tree.unmount());
@@ -67,9 +67,9 @@ test('background aborts an in-flight request and foreground renews without late 
 
 test('filter switching cancels old responses, resets pagination and scopes archived/trash evidence',async()=>{
  const pending=deferred<AgentOverviewPage>(),request=jest.fn().mockResolvedValueOnce(page('a',7,'older')).mockReturnValueOnce(pending.promise).mockResolvedValue({...page('a',20),sessions:[{...page('a',20).sessions[0],trashed:true}]});let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<Probe request={request} filter="all"/>);});expect(request.mock.calls[0][0]).toBe('agent-overview?filter=all');
+ await act(async()=>{tree=Renderer.create(<Probe request={request} filter="all"/>);});expect(request.mock.calls[0][0]).toBe('agent-overview?presentation=1&filter=all');
  await act(async()=>tree.update(<Probe request={request} filter="archived"/>));expect(latest.sessions).toEqual([]);const signal=request.mock.calls[1][1];
- await act(async()=>tree.update(<Probe request={request} filter="trash"/>));expect(signal.aborted).toBe(true);expect(request.mock.calls[2][0]).toBe('agent-overview?filter=trash');expect(latest.sessions[0].trashed).toBe(true);
+ await act(async()=>tree.update(<Probe request={request} filter="trash"/>));expect(signal.aborted).toBe(true);expect(request.mock.calls[2][0]).toBe('agent-overview?presentation=1&filter=trash');expect(latest.sessions[0].trashed).toBe(true);
  await act(async()=>pending.resolve(page('a',7)));expect(latest.sessions[0].conversationId).toBe(20);
  await act(async()=>tree.unmount());
 });
@@ -82,4 +82,13 @@ test('reopening Sessions paints retained rows before the network returns, indepe
  await act(async()=>tree.update(<Probe request={request}/>));expect(latest.sessions).toBe(rows);expect(latest.loading).toBe(true);
  await act(async()=>delayed.resolve(page('a',30)));expect(latest.sessions[0].conversationId).toBe(30);
  await act(async()=>tree.unmount());
+});
+
+test('presentation is optional on old servers and malformed optional data does not lose sessions',async()=>{
+ const rich=page();rich.sessions[0].presentation={agentName:'Reviewer',wisp:{variant:'orbit',palette:'rose'},updatedAt:123,preview:'Last message'};
+ const invalid=page('a',20);(invalid.sessions[0] as any).presentation={agentName:'Broken',wisp:{variant:'future',palette:'rose'}};
+ const request=jest.fn().mockResolvedValueOnce(rich).mockResolvedValueOnce(invalid).mockResolvedValue(page());let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<Probe request={request}/>);});expect(request.mock.calls[0][0]).toBe('agent-overview?presentation=1');expect(latest.sessions[0].presentation).toEqual(rich.sessions[0].presentation);
+ await act(async()=>latest.retry());expect(latest.sessions[0].conversationId).toBe(20);expect(latest.sessions[0].presentation).toBeUndefined();
+ await act(async()=>latest.retry());expect(latest.sessions[0].presentation).toBeUndefined();expect(latest.error).toBeUndefined();await act(async()=>tree.unmount());
 });
