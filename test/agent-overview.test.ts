@@ -9,6 +9,7 @@ import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {serve} from '../src/server.js';
 import {ChatMeta} from '../src/documents.js';
+import {AgentStartSnapshot} from '../src/agent-profile-start.js';
 import {Subagents} from '../src/subagents.js';
 import {SessionUI} from '../src/session-controls.js';
 import {RetiredChat} from '../src/retired-chat-profile.js';
@@ -265,5 +266,37 @@ test('explicit Sessions pagination is signed and rejects cursors from every othe
    assert.equal((await fetch(f.base+'/chats?cursor='+encodeURIComponent(first.next),{headers:f.headers})).status,400);
   }
   assert.deepEqual(durableContents(f.dir),before,'filtered pagination is read-only');
+ }finally{await f.close();}
+});
+
+
+test('presentation is opt-in, provenance-limited, immutable-profile based, and cursor scoped',{timeout:30000},async()=>{
+ const f=await fixture();try{
+  const bob=await f.create('Renamed Bob'),saved=await f.create('Renamed saved'),empty=await f.create('Empty'),restricted=await f.create('Retired'),trash=await f.create('Trash'),unsafe=await f.create('Unproven input');
+  await bob.commit(async tx=>{await tx.appendEntry(bob.id,{kind:'bob.user',data:{text:'  Hello   owner  ',secret:'PRIVATE adjacent'},model:[{role:'user',content:'  Hello   owner  ',timestamp:12345}]});await tx.appendEntry(bob.id,{kind:'pi.assistant',data:{text:'SECRET assistant answer'},model:[{role:'assistant',content:[{type:'text',text:'SECRET assistant answer'}],timestamp:12346} as any]});},ctx);
+  await saved.commit(async tx=>{(await tx.doc(AgentStartSnapshot,saved.id)).profile={id:'saved',revision:1,archived:false,updatedAt:1,name:'Original agent',purpose:'purpose',instructions:'SECRET instructions',wisp:{variant:'orbit',palette:'rose'}};},ctx);
+  await restricted.commit(async tx=>{(await tx.doc(RetiredChat,restricted.id)).profile='restricted-local';await tx.appendEntry(restricted.id,{kind:'bob.user',data:{text:'SECRET retired'}});},ctx);
+  await trash.commit(async tx=>{(await tx.doc(SessionUI,trash.id)).trashed=true;await tx.appendEntry(trash.id,{kind:'bob.user',data:{text:'SECRET trash'}});},ctx);
+  await unsafe.commit(async tx=>{await tx.appendEntry(unsafe.id,{kind:'pi.user',model:[{role:'user',content:'SECRET peer delivery',timestamp:999}]});},ctx);
+  const before=durableContents(f.dir);
+  const legacy=await f.overview(undefined,'all');assert.ok(legacy.sessions.every(s=>!('presentation' in s)));
+  assert.equal((await fetch(f.base+'/agent-overview?filter=all&presentation=1')).status,401);
+  const response=await f.request('?filter=all&presentation=1');assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');const page=await response.json() as AgentOverview;
+  const find=(id:ConversationId)=>page.sessions.find(s=>s.conversationId===id)!.presentation;
+  assert.deepEqual(find(bob.id),{agentName:'Bob',wisp:{variant:'classic',palette:'sage'},preview:'Hello owner',updatedAt:12346});
+  assert.deepEqual(find(saved.id),{agentName:'Original agent',wisp:{variant:'orbit',palette:'rose'}});
+  assert.deepEqual(find(empty.id),{agentName:'Bob',wisp:{variant:'classic',palette:'sage'}});
+  assert.deepEqual(find(restricted.id),{agentName:'Bob',wisp:{variant:'classic',palette:'sage'}});
+  assert.deepEqual(find(unsafe.id),{agentName:'Bob',wisp:{variant:'classic',palette:'sage'}});
+  assert.doesNotMatch(JSON.stringify(page),/SECRET|PRIVATE/);
+  const trashed=await (await f.request('?filter=trash&presentation=1')).json() as AgentOverview;
+  assert.deepEqual(trashed.sessions.find(s=>s.conversationId===trash.id)?.presentation,{agentName:'Bob',wisp:{variant:'classic',palette:'sage'}});
+  assert.deepEqual(durableContents(f.dir),before);
+  for(let i=0;i<30;i++)await f.create('paging');
+  const projected=await (await f.request('?filter=all&presentation=1')).json() as AgentOverview;assert.ok(projected.next);
+  assert.equal((await f.request('?filter=all&cursor='+encodeURIComponent(projected.next!))).status,400);
+  const ordinary=await f.overview(undefined,'all');assert.ok(ordinary.next);
+  assert.equal((await f.request('?filter=all&presentation=1&cursor='+encodeURIComponent(ordinary.next!))).status,400);
+  assert.equal((await f.request('?filter=all&presentation=1&cursor='+encodeURIComponent(projected.next!))).status,200);
  }finally{await f.close();}
 });

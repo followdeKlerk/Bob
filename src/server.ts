@@ -260,7 +260,15 @@ export async function serve(
           }
         }
       }
-      if(path==='/v1/agent-overview'&&req.method==='GET')return send(res,200,await agentOverview(state,h,runtime.library.id,url.searchParams.get('cursor'),z.enum(['all','archived','trash']).optional().parse(url.searchParams.get('filter')??undefined)));
+      if(path==='/v1/agent-overview'&&req.method==='GET'){
+        const presentation=url.searchParams.get('presentation')==='1';
+        const result=await agentOverview(state,h,runtime.library.id,url.searchParams.get('cursor'),z.enum(['all','archived','trash']).optional().parse(url.searchParams.get('filter')??undefined),presentation);
+        if(presentation){
+          if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
+          res.setHeader('Cache-Control','no-store');
+        }
+        return send(res,200,result);
+      }
       if(path==='/v1/schedules'&&req.method==='GET')return send(res,200,await schedulesView(h));
       if(path==='/v1/schedules/alerts'&&req.method==='GET')return send(res,200,await scheduleAlerts(h,z.coerce.number().int().nonnegative().safe().parse(url.searchParams.get('since')??0)));
       if(path==='/v1/schedules'&&req.method==='POST'){
