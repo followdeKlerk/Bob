@@ -2,11 +2,27 @@ import {menuThemes} from '../menu-theme';
 import {PageSearch} from '../components/page-search';
 jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(async()=>null),setItem:jest.fn(async()=>{}),removeItem:jest.fn(async()=>{})}));
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
+jest.mock('react-native-reanimated',()=>({
+ __esModule:true,default:{createAnimatedComponent:(component:any)=>component},
+ useSharedValue:(value:any)=>require('react').useRef({value}).current,
+ useDerivedValue:(fn:any)=>({get value(){return fn();}}),
+ useAnimatedProps:(fn:any)=>({get current(){return fn();}}),
+ useFrameCallback:jest.fn((callback:any)=>{
+  const ref=require('react').useRef(null);
+  if(!ref.current)ref.current={active:false,setActive:jest.fn((active:boolean)=>{ref.current.active=active;})};
+  ref.current.callback=callback;return ref.current;
+ }),
+}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {View,StyleSheet,Modal} from 'react-native';
+import {View,StyleSheet,Modal,AccessibilityInfo,AppState} from 'react-native';
+import {useFrameCallback} from 'react-native-reanimated';
+import {Stop} from 'react-native-svg';
+import {AppMotionProvider} from '../app-motion';
+import {AGENT_WISP_PALETTES} from '../components/agent-wisp';
+import {WISP_PRESETS,wispPath} from '../components/wisp-geometry';
 import {AgentsScreen} from '../components/agents-screen';
-import {AgentWisp} from '../components/agent-wisp';
+import {PebbleBob} from '../components/pebble-bob';
 import {ThemeContext,tokens} from '../theme-context';
 import {EdgeFade} from '../components/edge-fade';
 import {SectionActions} from '../components/section-ui';
@@ -180,7 +196,11 @@ test.each(['light','dark'] as const)('inbox rows retain selection, meaningful st
   expect(text(tree)).not.toMatch(/#7|#20|Idle/);expect(text(tree)).toContain('Running');expect(text(tree)).toContain('1 helper active');
   expect(open.findByProps({testID:'session-preview-7'}).props.numberOfLines).toBe(1);
   expect(open.findAll(n=>n.props.children==='Build the app')[0].props.numberOfLines).toBe(2);
-  expect(StyleSheet.flatten(tree.root.findByProps({testID:'session-avatar-7'}).props.style)).toMatchObject({width:36,height:36,overflow:'hidden',borderColor:menuThemes[scheme].colors.accent});
+  const avatar=StyleSheet.flatten(tree.root.findByProps({testID:'session-avatar-7'}).props.style);
+  expect(avatar).toMatchObject({width:36,height:36});
+  for(const key of ['backgroundColor','borderRadius','overflow','borderWidth','borderColor'])expect(avatar[key]).toBeUndefined();
+  expect(StyleSheet.flatten(open.findAll(n=>n.props.children==='Build the app')[0].props.style).color).toBe(menuThemes[scheme].colors.accent);
+  expect(open.props.accessibilityState.selected).toBe(true);
   expect(button(tree,'View agent Worker')).toBeUndefined();
  }finally{await act(async()=>tree.unmount());}
 });
@@ -189,8 +209,8 @@ test('session rows render server presentation and leave legacy dates and preview
  const data:AgentSession[]=[{...sessions[0],presentation:{agentName:'Reviewer',wisp:{variant:'spark',palette:'rose'},updatedAt:Date.now()-86400000,preview:'Found a problem'}},sessions[1]];let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} sessions={data}>{null}</AgentsScreen>);});
  const rich=tree.root.findByProps({testID:'agent-session-7'}),legacy=tree.root.findByProps({testID:'agent-session-20'});
- expect(rich.findByType(AgentWisp).props.value).toEqual(data[0].presentation!.wisp);expect(rich.findByProps({testID:'session-preview-7'}).props.children).toBe('Found a problem');expect(rich.findByProps({testID:'session-date-7'}).props.children).toBe('Yesterday');expect(button(tree,'Open Reviewer session Build the app')).toBeDefined();
- expect(text(tree)).not.toContain('No messages yet');expect(legacy.findByType(AgentWisp).props.value).toBeUndefined();expect(legacy.findAllByProps({testID:'session-date-20'})).toHaveLength(0);expect(legacy.findAllByProps({testID:'session-preview-20'})).toHaveLength(0);expect(button(tree,'Open Bob session Research trip')).toBeDefined();await act(async()=>tree.unmount());
+ expect(rich.findByType(PebbleBob).props.appearance).toEqual(data[0].presentation!.wisp);expect(rich.findByProps({testID:'session-preview-7'}).props.children).toBe('Found a problem');expect(rich.findByProps({testID:'session-date-7'}).props.children).toBe('Yesterday');expect(button(tree,'Open Reviewer session Build the app')).toBeDefined();
+ expect(text(tree)).not.toContain('No messages yet');expect(legacy.findByType(PebbleBob).props.appearance).toBeUndefined();expect(legacy.findAllByProps({testID:'session-date-20'})).toHaveLength(0);expect(legacy.findAllByProps({testID:'session-preview-20'})).toHaveLength(0);expect(button(tree,'Open Bob session Research trip')).toBeDefined();await act(async()=>tree.unmount());
 });
 
 test.each([{width:390,fontScale:1,stacked:false},{width:320,fontScale:1,stacked:true},{width:390,fontScale:1.6,stacked:true}])('date reflows without narrowing the preview at $width dp / $fontScale×',async({width,fontScale,stacked})=>{
@@ -236,3 +256,79 @@ test.each([{width:390,fontScale:1,stacked:false},{width:320,fontScale:1,stacked:
   act(()=>control.props.onPress());expect(profiles).toHaveBeenCalledTimes(1);expect(p.onSelect).not.toHaveBeenCalled();expect(p.onOpenSession).not.toHaveBeenCalled();
  }finally{await act(async()=>tree.unmount());}
  });
+
+
+test('native initial viewability starts bounded live wisps; offscreen, hidden, overlays and motion policy stop them',async()=>{
+ const original=Object.getOwnPropertyDescriptor(AppState,'currentState');
+ Object.defineProperty(AppState,'currentState',{configurable:true,value:'active'});
+ let appChange!:(state:any)=>void;
+ const events:Record<string,(value:boolean)=>void>={};
+ jest.spyOn(AppState,'addEventListener').mockImplementation((_name,callback)=>{appChange=callback;return {remove:jest.fn()};});
+ jest.spyOn(AccessibilityInfo,'addEventListener').mockImplementation((name,callback)=>{events[name]=callback;return {remove:jest.fn()};});
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(false);
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
+ jest.mocked(useFrameCallback).mockClear();
+ const data:AgentSession[]=Array.from({length:12},(_,index)=>({conversationId:index+1,title:`Session ${index}`,status:'idle',agents:[]}));
+ const render=(visible=true,selected?:any)=><AppMotionProvider active><AgentsScreen {...props()} sessions={data} visible={visible} selected={selected} onFilterChange={()=>{}} onSessionAction={async()=>{}}>{null}</AgentsScreen></AppMotionProvider>;
+ const running=()=>[...new Set(jest.mocked(useFrameCallback).mock.results.map(result=>result.value))].filter(driver=>driver.active);
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(render());});
+  const list=tree.root.findByProps({testID:'session-list'}),report=list.props.onViewableItemsChanged,config=list.props.viewabilityConfig;
+  expect(config).toMatchObject({waitForInteraction:false,minimumViewTime:0,itemVisiblePercentThreshold:1});
+  expect(running()).toHaveLength(0);
+  const initialExtra=list.props.extraData;
+  // Simulate the initial native viewport report, without a scroll or interaction.
+  await act(async()=>report({viewableItems:data.map(item=>({item,isViewable:true})),changed:[]}));
+  expect(list.props.extraData).not.toBe(initialExtra);expect(running()).toHaveLength(8);
+  await act(async()=>report({viewableItems:data.slice(8,10).map(item=>({item,isViewable:true})),changed:[]}));
+  expect(running()).toHaveLength(2);
+  expect(tree.root.findByProps({testID:'agent-session-1'}).findByType(PebbleBob).props.active).toBe(false);
+  await act(async()=>tree.update(render(false)));expect(running()).toHaveLength(0);
+  await act(async()=>tree.update(render()));expect(running()).toHaveLength(2);
+  await act(async()=>tree.update(render(true,{parentId:1,agent:{name:'Helper'},title:'Session'})));expect(running()).toHaveLength(0);
+  await act(async()=>tree.update(render()));expect(running()).toHaveLength(2);
+  await act(async()=>button(tree,'Session filter: Active').props.onPress());expect(running()).toHaveLength(0);
+  // Changing policy also settles the retained filter exit without timers.
+  await act(async()=>events.reduceMotionChanged(true));
+  await act(async()=>button(tree,'Close session filters').props.onPress());expect(running()).toHaveLength(0);
+  await act(async()=>events.reduceMotionChanged(false));expect(running()).toHaveLength(2);
+  await act(async()=>button(tree,'Session controls for Session 8').props.onPress());expect(running()).toHaveLength(0);
+  await act(async()=>button(tree,'Close session controls').props.onPress());expect(running()).toHaveLength(2);
+  await act(async()=>events.screenReaderChanged(true));expect(running()).toHaveLength(0);
+  expect(tree.root.findAllByProps({testID:'wisp-main'}).length).toBeGreaterThan(0);
+  await act(async()=>events.screenReaderChanged(false));expect(running()).toHaveLength(2);
+  await act(async()=>appChange('background'));expect(running()).toHaveLength(0);
+  await act(async()=>appChange('active'));expect(running()).toHaveLength(2);
+  expect(list.props.onViewableItemsChanged).toBe(report);expect(list.props.viewabilityConfig).toBe(config);
+ }finally{
+  if(tree)await act(async()=>tree.unmount());
+  expect(running()).toHaveLength(0);
+  jest.restoreAllMocks();if(original)Object.defineProperty(AppState,'currentState',original);
+ }
+});
+
+test('named saved-session snapshots keep distinct variants and palettes on the actual animated renderer; Bob uses chat defaults',async()=>{
+ const data:AgentSession[]=[
+  {...sessions[0],status:'idle',presentation:{agentName:'Reviewer',wisp:{variant:'spark',palette:'rose'}}},
+  {...sessions[1],status:'idle',presentation:{agentName:'Planner',wisp:{variant:'orbit',palette:'blue'}}},
+  {conversationId:30,title:'Classic',status:'idle',agents:[],presentation:{agentName:'Writer',wisp:{variant:'classic',palette:'sand'}}},
+  {conversationId:39,title:'Custom Bob',status:'idle',agents:[],presentation:{agentName:'Bob',wisp:{variant:'spark',palette:'neutral'}}},
+  {conversationId:40,title:'Bob',status:'idle',agents:[],presentation:{agentName:'Bob',wisp:{variant:'classic',palette:'sage'}}},
+ ];
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} sessions={data}>{null}</AgentsScreen>);});
+ try{
+  const report=tree.root.findByProps({testID:'session-list'}).props.onViewableItemsChanged;
+  await act(async()=>report({viewableItems:data.map(item=>({item,isViewable:true})),changed:[]}));
+  for(const [index,family] of ['think','writing','idle','think'].entries()){
+   const row=tree.root.findByProps({testID:`agent-session-${data[index].conversationId}`}),appearance=data[index].presentation!.wisp;
+   expect(row.findByType(PebbleBob).props).toMatchObject({active:true,size:36,appearance});
+   expect(row.findByProps({testID:'wisp-main'}).props.animatedProps.current.d).toBe(wispPath({...WISP_PRESETS[family as keyof typeof WISP_PRESETS],phase:0}));
+   expect(row.findAllByType(Stop).map(stop=>stop.props.stopColor)).toEqual(Array(5).fill(AGENT_WISP_PALETTES[appearance.palette]));
+  }
+  const bob=tree.root.findByProps({testID:'agent-session-40'});
+  expect(bob.findByType(PebbleBob).props.appearance).toBeUndefined();
+  expect(bob.findAllByType(Stop).map(stop=>stop.props.stopColor)).not.toContain(AGENT_WISP_PALETTES.sage);
+ }finally{await act(async()=>tree.unmount());}
+});

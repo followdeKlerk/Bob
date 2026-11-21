@@ -1,3 +1,5 @@
+// Native wisp motion is exercised by pebble-bob/agents-screen focused tests.
+jest.mock('../components/pebble-bob',()=>({PebbleBob:()=>null}));
 import React,{memo,useEffect,useState} from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {NativeModules,ScrollView,StyleSheet,View} from 'react-native';

@@ -1,3 +1,5 @@
+// Native wisp motion is exercised by pebble-bob/agents-screen focused tests.
+jest.mock('../components/pebble-bob',()=>({PebbleBob:()=>null}));
 jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'}}));
 import React,{useState} from 'react';
 import Renderer,{act} from 'react-test-renderer';

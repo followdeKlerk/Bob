@@ -2,9 +2,10 @@ import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {AccessibilityInfo,AppState,StyleSheet} from 'react-native';
 import {useFrameCallback,useSharedValue} from 'react-native-reanimated';
-import {LinearGradient} from 'react-native-svg';
+import {LinearGradient,Stop} from 'react-native-svg';
 // Exercise the installed native extractor; use its packaged declaration for typing.
 const extractGradient:typeof import('react-native-svg/lib/typescript/lib/extract/extractGradient').default=require('react-native-svg/lib/commonjs/lib/extract/extractGradient').default;
+import {ThemeContext,tokens} from '../theme-context';
 import {PebbleBob} from '../components/pebble-bob';
 import {AppMotionProvider,useAppMotion} from '../app-motion';
 import {WISP_FAMILIES,WISP_PRESETS,wispPath} from '../components/wisp-geometry';
@@ -124,4 +125,37 @@ test('scope plus activity reset uses latest JS preset without reading an asynchr
  expect(queued.at(-1)).toBe(WISP_PRESETS.tools);
  expect(reads).not.toHaveBeenCalled();
  await act(async()=>tree.unmount());
+});
+
+test.each([
+ {variant:'classic',palette:'sand',family:'idle'},
+ {variant:'spark',palette:'rose',family:'think'},
+ {variant:'orbit',palette:'blue',family:'writing'},
+] as const)('compact saved $variant / $palette retains identity while the genuine UI-thread renderer advances',async({variant,palette,family})=>{
+ const appearance={variant,palette};let tree!:Renderer.ReactTestRenderer;
+ const saved=(active=true)=><PebbleBob active={active} phase="working" scope="saved" size={36} appearance={appearance}/>;
+ await act(async()=>{tree=Renderer.create(saved());});
+ try{
+  expect(driver().active).toBe(true);
+  expect(path(tree)).toBe(wispPath({...WISP_PRESETS[family],phase:0}));
+  expect(tree.root.findByProps({testID:'wisp-ribbon'}).props).toMatchObject({width:36,height:36*42/76,viewBox:'0 0 76 42'});
+  const first=path(tree),calls=jest.mocked(useFrameCallback).mock.calls.length;
+  for(let index=0;index<60;index++)driver().callback({timeSincePreviousFrame:16});
+  expect(path(tree)).not.toBe(first);expect(jest.mocked(useFrameCallback)).toHaveBeenCalledTimes(calls);
+  await act(async()=>tree.update(saved(false)));expect(driver().active).toBe(false);
+  expect(path(tree)).toBe(first);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+
+test.each(['light','dark'] as const)('unchanged chat defaults retain the exact %s gradient, lane and transparent renderer',async(scheme)=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens[scheme]}>{render()}</ThemeContext.Provider>);});
+ try{
+  const edge=scheme==='light'?'#398F86':'#8BD9CA',core=scheme==='light'?'#94D6C7':'#D9FFF0';
+  expect(tree.root.findAllByType(Stop).map(stop=>[stop.props.offset,stop.props.stopColor,stop.props.stopOpacity])).toEqual([[0,edge,0],[.2,edge,.7],[.5,core,undefined],[.8,edge,.7],[1,edge,0]]);
+  const style=StyleSheet.flatten(tree.root.findByProps({testID:'pebble-bob'}).props.style);
+  expect(style).toMatchObject({width:78,height:64});
+  for(const key of ['backgroundColor','borderRadius','overflow','borderWidth'])expect(style[key]).toBeUndefined();
+ }finally{await act(async()=>tree.unmount());}
 });
