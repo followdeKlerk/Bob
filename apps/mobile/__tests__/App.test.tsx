@@ -722,7 +722,9 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  expect(activeRoot(tree).findByProps({testID:'agents-screen'})).toBeDefined();
  expect(activeRoot(tree).findAllByProps({testID:'child-history-list'})).toHaveLength(0);
 
- await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'View agent Audit helper'}).props.onPress());
+ // Sessions is flat; exercise the existing transcript path through its internal callback.
+ expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Audit helper'})).toHaveLength(0);
+ await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(7,8));
  expect(activeRoot(tree).findByProps({testID:'child-history-list'})).toBeDefined();
  const childList=activeRoot(tree).findByProps({testID:'child-history-list'});
  expect(childList.props.inverted).toBe(true);
@@ -732,7 +734,7 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
 
  expect(activeRoot(tree).findByProps({testID:'chat-history-list'})).toBe(list);
  expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'chat-composer'}).props.style).opacity).toBe(0);
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Audit helper'}).props.accessibilityState.selected).toBe(true);
+ expect(activeRoot(tree).findByType(AgentsScreen).props.selected?.agent.conversationId).toBe(8);
  await act(async()=>snapshots.get(`${backend.endpoint}/v1/chats/8/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:8,view:{entries:[{id:10,kind:'pi.assistant',model:[{role:'assistant',content:'Agent is working here.'}]}],docs:{},work:[]}})}));
  expect(activeRoot(tree).findByProps({testID:'child-history-list'}).props.data.some((e:any)=>e.id===10)).toBe(true);
  const firstStreamClose=closes.get(`${backend.endpoint}/v1/chats/8/events?heartbeats=1&patches=1`);
@@ -744,18 +746,18 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to agent list'}).props.onPress());
  expect(firstStreamClose).toHaveBeenCalled();
  expect(activeRoot(tree).findAllByProps({testID:'child-history-list'})).toHaveLength(0);
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Audit helper'})).toBeDefined();
+ expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Audit helper'})).toHaveLength(0);
  await publish('stopping');
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Audit helper'})).toBeDefined();
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Second helper'})).toBeDefined();
- await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'View agent Second helper'}).props.onPress());
+ expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Audit helper'})).toHaveLength(0);
+ expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Second helper'})).toHaveLength(0);
+ await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(7,9));
  expect(closes.get(`${backend.endpoint}/v1/chats/8/events?heartbeats=1&patches=1`)).toHaveBeenCalled();
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Second helper'}).props.accessibilityState.selected).toBe(true);
+ expect(activeRoot(tree).findByType(AgentsScreen).props.selected?.agent.conversationId).toBe(9);
  expect(activeRoot(tree).findByProps({testID:'child-history-list'}).props.data.some((e:any)=>e.id===10)).toBe(false);
  await act(async()=>snapshots.get(`${backend.endpoint}/v1/chats/8/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:8,view:{entries:[{id:11,kind:'pi.assistant',model:[{role:'assistant',content:'Late wrong agent'}]}],docs:{},work:[]}})}));
  expect(activeRoot(tree).findByProps({testID:'child-history-list'}).props.data.some((e:any)=>e.id===11)).toBe(false);
  await publish('idle');
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Audit helper'})).toBeDefined();
+ expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Audit helper'})).toHaveLength(0);
  await navigateTo(tree,'Chat');
  expect(closes.get(`${backend.endpoint}/v1/chats/9/events?heartbeats=1&patches=1`)).toHaveBeenCalled();
  expect(activeRoot(tree).findByProps({testID:'agents-screen'}).props.pointerEvents).toBe('none');
@@ -763,14 +765,14 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  expect(draft.props.value).toBe('Draft stays here');
  await navigateTo(tree,'Agents');
  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Agent history'})).toHaveLength(0);
- expect(activeRoot(tree).findByProps({accessibilityLabel:'View agent Audit helper'})).toBeDefined();
+ expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Audit helper'})).toHaveLength(0);
  expect(activeRoot(tree).findAllByProps({testID:'child-history-list'})).toHaveLength(0);
  await navigateTo(tree,'Chat');
  expect(fetch).not.toHaveBeenCalledWith(expect.anything(),expect.objectContaining({method:'POST'}));
  }finally{await act(async()=>tree.unmount());}
 });
 
-test('agent tree opens the correct parent-scoped helper with duplicate names without changing the main draft or admitting work',async()=>{
+test('flat Sessions hides duplicate-name helpers while retained transcript handoff still validates parent scope',async()=>{
  jest.replaceProperty(Platform,'OS','android');
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
@@ -793,10 +795,12 @@ test('agent tree opens the correct parent-scoped helper with duplicate names wit
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'agents-screen'}).props.style).bottom).toBe(280);
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:0}));
 
-  expect(activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='View agent Other helper'&&typeof node.props.onPress==='function')).toHaveLength(2);
-  await act(async()=>activeRoot(tree).findByProps({testID:'agent-row-20-21'}).findByProps({accessibilityLabel:'View agent Other helper'}).props.onPress());
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Other helper'})).toHaveLength(0);
+  // Exercise the retained internal handoff directly; there is intentionally no child row.
+  await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(7,21));
+  expect(activeRoot(tree).findByType(AgentsScreen).props.selected).toBeUndefined();
+  await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(20,21));
   expect(activeRoot(tree).findByType(AgentsScreen).props.selected).toMatchObject({parentId:20,agent:{conversationId:21}});
-  expect(activeRoot(tree).findByProps({testID:'agent-row-7-8'}).findByProps({accessibilityLabel:'View agent Other helper'}).props.accessibilityState.selected).toBe(false);
   expect(snapshots.has(`${backend.endpoint}/v1/chats/8/events?heartbeats=1&patches=1`)).toBe(false);
   const callback=snapshots.get(`${backend.endpoint}/v1/chats/21/events?heartbeats=1&patches=1`)!;expect(callback).toBeDefined();
   await act(async()=>callback({data:JSON.stringify({backendId:backend.backendId,conversationId:21,view:{entries:[{id:1,kind:'pi.assistant',model:[{role:'assistant',content:'Other session helper work'}]}],docs:{},work:[]}})}));
@@ -1719,7 +1723,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
    await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
    await navigateTo(tree,'Agents');
 
-   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'View agent First helper'}).props.onPress());
+   await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(7,8));
    let expectedWrites=0;
    for(const [status,docs,work] of [
     ['Child working',{'pi.live':{run:{taskId:10}}},[]],
@@ -1755,13 +1759,13 @@ describe('optional chat-list cache and child stream regressions',()=>{
    expect(source.latest(8)).toBe(old);expect(old.close).not.toHaveBeenCalled();
    expect(diagnostic).toHaveBeenCalledTimes(2);expect(writes()).toHaveLength(expectedWrites);
    await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to agent list'}).props.onPress());
-   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'View agent Second helper'}).props.onPress());
+   await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(7,9));
    await publish(9,frame(9,{entries:[],docs:{},work:[]}));
    expect(activeRoot(tree).findByType(AgentsScreen).props.status).toBe('Child idle');
    await act(async()=>old.listeners.get('snapshot')!({data:frame(8,{entries:[],docs:{},work:[]})}));
    expect(writes()).toHaveLength(expectedWrites);
    await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to agent list'}).props.onPress());
-   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'View agent First helper'}).props.onPress());
+   await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onSelect(7,8));
    await publish(8,raw);
    expect(writes()).toHaveLength(++expectedWrites);
    // This exact payload was accepted by the previous child subscription as well.

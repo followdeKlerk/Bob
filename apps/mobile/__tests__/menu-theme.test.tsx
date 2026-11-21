@@ -99,11 +99,11 @@ test('helper transcript escapes menu colors without replacing its mounted list o
  const render=(scheme:'light'|'dark')=><ThemeContext.Provider value={tokens[scheme]}><AgentsScreen sessions={[]} onHistoryChange={()=>{}} selected={selected} onSelect={()=>{}} onOpenSession={()=>{}} onBack={()=>{}} status="Connected"><Probe id="agent-transcript"/></AgentsScreen></ThemeContext.Provider>;
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(render('dark'));});
  try{
-  const host=tree.root.findByProps({testID:'agent-transcript'}),list=tree.root.findByProps({testID:'agent-session-tree'});
+  const host=tree.root.findByProps({testID:'agent-transcript'}),list=tree.root.findByProps({testID:'session-list'});
   expect(seen['agent-transcript'].colors).toBe(tokens.dark.colors);
   await act(async()=>tree.update(render('light')));
   expect(seen['agent-transcript'].colors).toBe(tokens.light.colors);
-  expect(tree.root.findByProps({testID:'agent-transcript'})).toBe(host);expect(tree.root.findByProps({testID:'agent-session-tree'})).toBe(list);
+  expect(tree.root.findByProps({testID:'agent-transcript'})).toBe(host);expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
  }finally{await act(async()=>tree.unmount());}
 });
 

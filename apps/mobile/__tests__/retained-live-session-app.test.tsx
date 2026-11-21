@@ -220,16 +220,16 @@ test.each(['visible Back','Android Back'] as const)('same-session targeted notif
  try{
   const root=activeHost(app.tree),agents=()=>root.findByType(AgentsScreen);
   expect(agents().props.sessions[0].agents[0].conversationId).toBe(8);
-  await act(async()=>button(root,'View agent Helper').props.onPress());
+  await act(async()=>agents().props.onSelect(chat,8));
   expect(agents().props.selected.agent.conversationId).toBe(8);expect(root.findAllByType(ChatNavigation)).toHaveLength(0);
   await back();expect(agents().props.visible).toBe(true);expect(agents().props.selected).toBeUndefined();
-  await act(async()=>button(root,'View agent Helper').props.onPress());
+  await act(async()=>agents().props.onSelect(chat,8));
   expect(agents().props.selected.agent.conversationId).toBe(8);
   await openNotification(a,chat);
   expect(agents().props.visible).toBe(false);expect(root.findAllByType(ChatNavigation)).toHaveLength(0);
   if(backKind==='Android Back')await back();else await act(async()=>button(root,'Back to Sessions').props.onPress());
   expect(agents().props.visible).toBe(true);expect(agents().props.selected).toBeUndefined();
-  expect(button(root,'Menu')).toBeDefined();expect(button(root,'View agent Helper')).toBeDefined();
+  expect(button(root,'Menu')).toBeDefined();expect(root.findAllByProps({accessibilityLabel:'View agent Helper'})).toHaveLength(0);
  }finally{await app.close();}
 });
 
@@ -450,19 +450,19 @@ test('Sessions list and search remain retained across chat visits',async()=>{
  const app=await mount();
  try{
   const first=host(app.tree,a),editor=draft(first);
-  expect(first.findAllByProps({testID:'agent-session-tree'}).length).toBeGreaterThan(0);
+  expect(first.findAllByProps({testID:'session-list'}).length).toBeGreaterThan(0);
   await act(async()=>editor.props.onChangeText('Preserved performance draft'));
-  expect(first.findAllByProps({testID:'agent-session-tree'}).length).toBeGreaterThan(0);
+  expect(first.findAllByProps({testID:'session-list'}).length).toBeGreaterThan(0);
   await act(async()=>button(first,'Back to Sessions').props.onPress());
-  const agents=first.findAllByProps({testID:'agent-session-tree'})[0];expect(agents).toBeDefined();
-  const search=first.findByProps({accessibilityLabel:'Search agents and sessions'});
+  const agents=first.findAllByProps({testID:'session-list'})[0];expect(agents).toBeDefined();
+  const search=first.findByProps({accessibilityLabel:'Search sessions'});
   await act(async()=>search.props.onChangeText('synthetic'));
   await navigateTo(app.tree,'Chat');
-  expect(first.findAllByProps({testID:'agent-session-tree'})[0]).toBe(agents);
+  expect(first.findAllByProps({testID:'session-list'})[0]).toBe(agents);
   expect(draft(first)).toBe(editor);expect(editor.props.value).toBe('Preserved performance draft');
   await act(async()=>button(first,'Back to Sessions').props.onPress());
-  expect(first.findAllByProps({testID:'agent-session-tree'})[0]).toBe(agents);
-  expect(first.findByProps({accessibilityLabel:'Search agents and sessions'}).props.value).toBe('synthetic');
+  expect(first.findAllByProps({testID:'session-list'})[0]).toBe(agents);
+  expect(first.findByProps({accessibilityLabel:'Search sessions'}).props.value).toBe('synthetic');
  }finally{await app.close();}
 });
 
