@@ -24,8 +24,8 @@ const branch=(tree:Renderer.ReactTestRenderer,parent:number,child:number,last:bo
  const row=tree.root.findByProps({testID:`agent-row-${parent}-${child}`}),connector=row.findByProps({testID:'agent-tree-connector'});
  expect(connector.props).toMatchObject({pointerEvents:'none',accessibilityElementsHidden:true,importantForAccessibility:'no-hide-descendants'});
  expect(StyleSheet.flatten(connector.props.style)).toMatchObject({position:'absolute',top:0,bottom:0,left:0,right:0});
- expect(StyleSheet.flatten(row.findByProps({testID:'agent-tree-stem'}).props.style)).toMatchObject({left:8,top:0,bottom:last?'50%':0,width:1});
- expect(StyleSheet.flatten(row.findByProps({testID:'agent-tree-arm'}).props.style)).toMatchObject({left:8,top:'50%',height:1});
+ expect(StyleSheet.flatten(row.findByProps({testID:'agent-tree-stem'}).props.style)).toMatchObject({left:22,top:0,bottom:last?'50%':0,width:1});
+ expect(StyleSheet.flatten(row.findByProps({testID:'agent-tree-arm'}).props.style)).toMatchObject({left:22,top:'50%',height:1});
  return row;
 };
 test('small conversation trees show every loaded helper, including completed helpers under their own parent',async()=>{
@@ -155,7 +155,7 @@ test('zero-helper rows stay compact and unknown execution is not fabricated as w
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} sessions={[{conversationId:90,title:'A descriptive conversation title',status:'unknown',agents:[]}]} currentSessionId={90} onFilterChange={onFilterChange} onNew={jest.fn()}>{null}</AgentsScreen>);});
  const row=button(tree,'Open Bob session A descriptive conversation title');expect(row.props.accessibilityState.selected).toBe(true);
  expect(tree.root.findByProps({testID:'agent-session-tree'}).props.data).toHaveLength(1);
- expect(tree.root.findByProps({testID:'session-tree-marker-90'})).toBeDefined();
+ expect(tree.root.findByProps({testID:'session-avatar-90'})).toBeDefined();
  expect(tree.root.findAllByProps({testID:'session-tree-stem-90'})).toHaveLength(0);
  expect(tree.root.findAllByProps({testID:'agent-tree-connector'})).toHaveLength(0);
  expect(tree.root.findAll(node=>typeof node.props.accessibilityLabel==='string'&&/^(Expand|Collapse) agents/.test(node.props.accessibilityLabel))).toHaveLength(0);
@@ -257,47 +257,19 @@ test('helper rows retain parent-scoped identities and selection through fresh ov
  }finally{await act(async()=>tree.unmount());}
 });
 
-test.each(['light','dark'] as const)('flat session roots use a bullet ring for selection and keep natural wrapping in %s mode',async(scheme)=>{
- const p=props(),theme=tokens[scheme],menuTheme=menuThemes[scheme];let tree!:Renderer.ReactTestRenderer;
- const longTitle='Can we work on Bob application and CLI, with a long title that wraps naturally?';
- const longHelper='A helper with a descriptive name that also needs to wrap with larger system text';
- const rows=[{...sessions[0],title:longTitle,agents:[{...sessions[0].agents[0],name:longHelper},sessions[0].agents[1]]},sessions[1]];
- const render=(currentSessionId:number)=><ThemeContext.Provider value={theme}><AgentsScreen {...p} sessions={rows} currentSessionId={currentSessionId} onSessionAction={async()=>{}}>{null}</AgentsScreen></ThemeContext.Provider>;
- await act(async()=>{tree=Renderer.create(render(7));});
+test.each(['light','dark'] as const)('inbox rows retain selection, meaningful state and accessible identity in %s mode',async(scheme)=>{
+ const p=props();let tree!:Renderer.ReactTestRenderer;
+ const rows:AgentSession[]=[{...sessions[0],presentation:{agentName:'Bob',wisp:{variant:'classic',palette:'sage'},preview:'A long preview that should occupy its own lane',updatedAt:Date.now()}},sessions[1]];
+ await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens[scheme]}><AgentsScreen {...p} sessions={rows} currentSessionId={7} onSessionAction={async()=>{}}>{null}</AgentsScreen></ThemeContext.Provider>);});
  try{
-  const root=tree.root.findByProps({testID:'agent-session-7'}),shape=StyleSheet.flatten(root.props.style),otherShape=StyleSheet.flatten(tree.root.findByProps({testID:'agent-session-20'}).props.style);
-  for(const style of [shape,otherShape])for(const key of ['backgroundColor','borderWidth','borderRadius','boxShadow','height','maxHeight','overflow'])expect(style[key]).toBeUndefined();
-  expect(otherShape.marginTop).toBe(12);
-  const marker=(id:number)=>StyleSheet.flatten(tree.root.findByProps({testID:`session-tree-marker-${id}`}).props.style);
-  expect(marker(7)).toMatchObject({width:7,height:7,top:'50%',backgroundColor:menuTheme.colors.accent});
-  expect(marker(20).backgroundColor).toBe(menuTheme.colors.muted);
-  const ring=tree.root.findByProps({testID:'session-tree-selection-7'}),ringStyle=StyleSheet.flatten(ring.props.style);
-  expect(ringStyle).toMatchObject({width:13,height:13,borderRadius:6.5,borderWidth:1,borderColor:menuTheme.colors.accent,top:'50%'});
-  expect(tree.root.findAllByProps({testID:'session-tree-selection-20'})).toHaveLength(0);
-  const stem=StyleSheet.flatten(tree.root.findByProps({testID:'session-tree-stem-7'}).props.style);
-  expect(stem).toMatchObject({left:8,top:'50%',bottom:0,width:1});branch(tree,7,8,false);branch(tree,7,9,true);
-  const gutter=StyleSheet.flatten(tree.root.findByProps({testID:'session-tree-marker-7'}).parent!.props.style).width;
-  const indent=StyleSheet.flatten(tree.root.findByProps({testID:'agent-row-7-8'}).props.style).paddingLeft;
-  expect(indent).toBeGreaterThan(gutter);
-  const arm=StyleSheet.flatten(tree.root.findByProps({testID:'agent-row-7-8'}).findByProps({testID:'agent-tree-arm'}).props.style);
-  expect(arm.left+arm.width).toBeLessThan(indent);
-  const open=button(tree,`Open Bob session ${longTitle}`),helper=button(tree,`View agent ${longHelper}`);
-  const title=open.findAll(node=>node.props.children===longTitle)[0],name=helper.findAll(node=>node.props.children===longHelper)[0];
-  expect(StyleSheet.flatten(title.props.style)).toMatchObject({fontSize:16,lineHeight:23});expect(StyleSheet.flatten(name.props.style)).toMatchObject({fontSize:15,lineHeight:22});
-  expect(StyleSheet.flatten(helper.findAll(node=>node.props.children==='Running')[0].props.style)).toMatchObject({fontSize:12,lineHeight:18});
-  const id=open.findByProps({testID:'session-metadata-7'}).findByProps({typography:'mono'});
-  expect(React.Children.toArray(id.props.children).join('')).toBe('#7');
-  for(const label of [title,name,...helper.findAll(node=>node.props.children==='Running')]){
-   expect(label.props.numberOfLines).toBeUndefined();expect(label.props.allowFontScaling).not.toBe(false);expect(label.props.adjustsFontSizeToFit).not.toBe(true);
-  }
-  for(const node of [root,open,helper,tree.root.findByProps({testID:'agent-row-7-8'})])for(const key of ['height','maxHeight','overflow'])expect(StyleSheet.flatten(node.props.style)[key]).toBeUndefined();
-  for(const control of [open,helper,button(tree,`Session controls for ${longTitle}`)])expect(StyleSheet.flatten(control.props.style).minHeight).toBeGreaterThanOrEqual(48);
-  await act(async()=>tree.update(render(20)));
-  expect(tree.root.findByProps({testID:'agent-session-7'})).toBe(root);expect(StyleSheet.flatten(root.props.style)).toEqual(shape);expect(StyleSheet.flatten(tree.root.findByProps({testID:'agent-session-20'}).props.style)).toEqual(otherShape);
-  expect(tree.root.findAllByProps({testID:'session-tree-selection-7'})).toHaveLength(0);expect(tree.root.findByProps({testID:'session-tree-selection-20'})).toBeDefined();
-  expect(marker(7).backgroundColor).toBe(menuTheme.colors.muted);expect(marker(20).backgroundColor).toBe(menuTheme.colors.accent);
-  expect(button(tree,'Open Bob session Research trip').props.accessibilityState.selected).toBe(true);expect(open.props.accessibilityState.selected).toBe(false);
-  expect(tree.root.findByProps({testID:'agent-session-tree'}).props.extraData).toBe(20);
+  const open=button(tree,'Open Bob session Build the app'),idle=button(tree,'Open Bob session Research trip');
+  expect(open.props.accessibilityHint).toContain('Session 7.');expect(idle.props.accessibilityHint).toContain('Idle');
+  expect(text(tree)).not.toMatch(/#7|#20|Idle/);expect(text(tree)).toContain('Running');expect(text(tree)).toContain('Stopping');
+  expect(open.findByProps({testID:'session-preview-7'}).props.numberOfLines).toBe(1);
+  expect(open.findAll(n=>n.props.children==='Build the app')[0].props.numberOfLines).toBe(2);
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'session-avatar-7'}).props.style)).toMatchObject({width:44,height:44,overflow:'hidden',borderColor:menuThemes[scheme].colors.accent});
+  expect(StyleSheet.flatten(button(tree,'View agent Worker').props.style).minHeight).toBeGreaterThanOrEqual(48);
+  branch(tree,7,8,false);branch(tree,7,9,true);
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -340,4 +312,17 @@ test('session rows render server presentation and leave legacy dates and preview
  const rich=tree.root.findByProps({testID:'agent-session-7'}),legacy=tree.root.findByProps({testID:'agent-session-20'});
  expect(rich.findByType(AgentWisp).props.value).toEqual(data[0].presentation!.wisp);expect(rich.findByProps({testID:'session-preview-7'}).props.children).toBe('Found a problem');expect(rich.findByProps({testID:'session-date-7'}).props.children).toBe('Yesterday');expect(button(tree,'Open Reviewer session Build the app')).toBeDefined();
  expect(legacy.findByType(AgentWisp).props.value).toBeUndefined();expect(legacy.findAllByProps({testID:'session-date-20'})).toHaveLength(0);expect(legacy.findAllByProps({testID:'session-preview-20'})).toHaveLength(0);expect(button(tree,'Open Bob session Research trip')).toBeDefined();await act(async()=>tree.unmount());
+});
+
+test.each([{width:390,fontScale:1,stacked:false},{width:320,fontScale:1,stacked:true},{width:390,fontScale:1.6,stacked:true}])('date reflows without narrowing the preview at $width dp / $fontScale×',async({width,fontScale,stacked})=>{
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width,height:800,scale:1,fontScale});
+ const row:AgentSession={...sessions[1],presentation:{agentName:'Bob',wisp:{variant:'classic',palette:'sage'},updatedAt:Date.now(),preview:'A useful preview'},agents:[]};let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} sessions={[row]} onSessionAction={async()=>{}}>{null}</AgentsScreen>);});
+  const open=button(tree,'Open Bob session Research trip'),metadata=open.findByProps({testID:'session-metadata-20'}),date=tree.root.findByProps({testID:'session-date-20'});
+  expect(metadata.findAll(n=>n===date).length).toBe(stacked?1:0);
+  expect(open.findByProps({testID:'session-title-line-20'}).findAll(n=>n===date).length).toBe(stacked?0:1);
+  expect(open.findByProps({testID:'session-preview-20'}).props.numberOfLines).toBe(1);
+  expect(StyleSheet.flatten(button(tree,'Session controls for Research trip').props.style).minHeight).toBeGreaterThanOrEqual(48);
+ }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
 });
