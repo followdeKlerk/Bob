@@ -1,0 +1,134 @@
+{
+  "formatVersion": 1,
+  "productionActivation": false,
+  "safeGlobally": false,
+  "verdict": "DO NOT activate globally: native search widens explicit modelTools arrays/removals and discovers all enabled deferred tools. Admission rejects every explicit modelTools filter.",
+  "measurement": {
+    "kind": "Actual UTF-8 JSON request body produced by public Pi AI OpenAI-completions adapter and intercepted by in-memory fetch mock",
+    "tokenizer": "None; bytes are exact, not tokens, billing, latency or quality",
+    "comparison": "Same native harness, search installed in both arms, only skills_list deferred flag differs; no prior history in either first request",
+    "eagerWithoutSearchFirst": {
+      "requestBytes": 4423,
+      "toolsArrayJsonBytes": 3407,
+      "systemTextBytes": 791,
+      "codemodeSectionBytes": 791,
+      "toolNames": [
+        "skills_list",
+        "codemode"
+      ]
+    },
+    "eagerFirst": {
+      "requestBytes": 5070,
+      "toolsArrayJsonBytes": 4054,
+      "systemTextBytes": 791,
+      "codemodeSectionBytes": 791,
+      "toolNames": [
+        "skills_list",
+        "codemode",
+        "tool_search"
+      ]
+    },
+    "deferredFirst": {
+      "requestBytes": 3502,
+      "toolsArrayJsonBytes": 3329,
+      "systemTextBytes": 0,
+      "codemodeSectionBytes": 0,
+      "toolNames": [
+        "codemode",
+        "tool_search"
+      ]
+    },
+    "searchInstallationRequestBytes": 647,
+    "netFirstRequestBytesSavedIncludingSearch": 921,
+    "savedRequestBytes": 1568,
+    "savedToolsArrayJsonBytes": 725,
+    "savedSystemTextBytes": 791,
+    "loadAndContinuation": [
+      {
+        "requestBytes": 3596,
+        "toolsArrayJsonBytes": 3329,
+        "systemTextBytes": 0,
+        "codemodeSectionBytes": 0,
+        "toolNames": [
+          "codemode",
+          "tool_search"
+        ]
+      },
+      {
+        "requestBytes": 4985,
+        "toolsArrayJsonBytes": 4054,
+        "systemTextBytes": 0,
+        "codemodeSectionBytes": 0,
+        "toolNames": [
+          "codemode",
+          "tool_search",
+          "skills_list"
+        ]
+      },
+      {
+        "requestBytes": 5213,
+        "toolsArrayJsonBytes": 4054,
+        "systemTextBytes": 0,
+        "codemodeSectionBytes": 0,
+        "toolNames": [
+          "codemode",
+          "tool_search",
+          "skills_list"
+        ]
+      }
+    ],
+    "reopened": {
+      "requestBytes": 5303,
+      "toolsArrayJsonBytes": 4054,
+      "systemTextBytes": 0,
+      "codemodeSectionBytes": 0,
+      "toolNames": [
+        "codemode",
+        "tool_search",
+        "skills_list"
+      ]
+    }
+  },
+  "boundaries": [
+    {
+      "case": "explicit modelTools array omits skills_list; still callable through codemode",
+      "native": "WIDENED direct model surface and persisted on reopen",
+      "pilot": "REFUSED before activation"
+    },
+    {
+      "case": "modelTools.remove",
+      "native": "WIDENED: search lifts explicit remove and exposes direct schema",
+      "pilot": "REFUSED"
+    },
+    {
+      "case": "exact tools scope",
+      "native": "Out-of-scope deferred tool absent from search, callable and offered surfaces",
+      "pilot": "PASS"
+    },
+    {
+      "case": "exact extensions scope",
+      "native": "Excluded resource extension is not searched",
+      "pilot": "PASS"
+    },
+    {
+      "case": "callers tools only",
+      "native": "Nested-only tool callable but never searched/offered directly",
+      "pilot": "PASS"
+    },
+    {
+      "case": "other enabled deferred tool",
+      "native": "Search loads pilot_other, not just skills_list",
+      "pilot": "Not a single-tool allowlist; global activation blocked"
+    }
+  ],
+  "limitations": [
+    "Offline synthetic ownerless native harness, not full Bob production composition or mobile owner/delegation hooks.",
+    "Real Bob skills_list implementation reads empty disposable Library; no user state or mutation.",
+    "Native codemode excludes deferred tools from inline declarations even after direct loading; deferred tools remain callable via tools/searchTools. Tool JSON and system text are measured separately; total request delta also includes escaped JSON overhead.",
+    "The reported 36,455 tool / 29,365 system bytes are full Bob baseline, NOT this small fixture. No full-runtime reduction percentage claimed.",
+    "Isolated deferred-flag comparison has search in both arms; a third eager arm without search measures net first-request savings including search installation. This is not the full Bob runtime.",
+    "Continuation includes accumulated tool history and its own requests; savings are first-payload only, not whole-task totals.",
+    "Completed branch reopened from disposable SQLite. No crash-in-flight, compaction, fork, multiple provider adapters or concurrent catalog mutation tested.",
+    "Mock fetch temporarily overrides global fetch; run this offline pilot serially in its own process."
+  ]
+}

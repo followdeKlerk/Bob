@@ -77,7 +77,13 @@ test('model and thinking lives in the composer plus menu, not conversation setti
  const plus=readFileSync('apps/mobile/components/plus-menu.tsx','utf8');
  assert.doesNotMatch(app,/<SettingsRow[^>]*title="Model & thinking"/);
  assert.match(plus,/label:'Model & thinking'/);
- assert.match(app,/<ConversationSettings/);
+ assert.doesNotMatch(app,/<ConversationSettings/);
+ const home=readFileSync('apps/mobile/components/settings-home.tsx','utf8');
+ const routes=readFileSync('apps/mobile/settings-routes.ts','utf8');
+ for(const label of ['Conversation settings','Instructions & templates','Prompts']){assert.ok(!home.includes(label));assert.ok(!routes.includes(label));}
+ for(const label of ['Backend default instructions','Save instructions','Template name','Template message','Save message template'])assert.ok(!app.includes(label));
+ assert.match(app,/<ModelPicker/);
+ assert.match(home,/title="Skills"/);
 });
 
 test('Sessions owns the app menu; chat exposes only the Sessions back action',()=>{

@@ -11,6 +11,6 @@ test('nested menus keep their originating bottom destination instead of always s
  expect(menuDestination('Notes',['Settings'])).toBe('Notes');
 });
 
- test('Settings submenus remain Settings even when opened directly from Chat',()=>{for(const page of ['Appearance','Conversation settings','Notifications','Voice','Phone & location','Connection','Storage & cache','App & updates'])expect(menuDestination(page,['Chat'])).toBe('Settings');});
+ test('Settings submenus remain Settings even when opened directly from Chat',()=>{for(const page of ['Appearance','Notifications','Voice','Phone & location','Connection','Storage & cache','App & updates'])expect(menuDestination(page,['Chat'])).toBe('Settings');});
 
 test('terminal is a root menu destination',()=>{expect(menuDestination('Terminal',['Chat'])).toBe('Terminal');});

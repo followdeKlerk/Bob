@@ -1,10 +1,11 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {AppState} from 'react-native';
+import {safeAgentPhoto} from './agent-photo';
 import type {AgentWispValue} from './components/agent-wisp';
 export type SessionFilter='all'|'archived'|'trash';
 export type AgentStatus='working'|'stopping'|'idle'|'unknown';
 export type OverviewAgent={name:string;conversationId:number;status:AgentStatus};
-export type SessionPresentation={agentName:string;wisp:AgentWispValue;updatedAt?:number;preview?:string};
+export type SessionPresentation={agentName:string;wisp:AgentWispValue;profileId?:string;builtin?:boolean;photo?:string|null;updatedAt?:number;preview?:string};
 export type AgentSession={presentation?:SessionPresentation;conversationId:number;title:string;status:AgentStatus;agents:OverviewAgent[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean};
 export type AgentOverviewPage={backendId:string;sessions:AgentSession[];next?:string};
 const EMPTY_SESSIONS:AgentSession[]=[];
@@ -17,7 +18,7 @@ function checkedPage(value:AgentOverviewPage,backendId:string){
  return {...value,sessions:value.sessions.map(s=>{
   const p=s.presentation as SessionPresentation|undefined;
   if(!p||typeof p.agentName!=='string'||!p.agentName.trim()||!p.wisp||!['classic','spark','orbit'].includes(p.wisp.variant)||!['neutral','sage','sand','blue','rose'].includes(p.wisp.palette))return {...s,presentation:undefined};
-  return {...s,presentation:{agentName:p.agentName,wisp:p.wisp,...(typeof p.updatedAt==='number'&&Number.isFinite(p.updatedAt)&&p.updatedAt>0&&p.updatedAt<=8640000000000000?{updatedAt:p.updatedAt}:{}),...(typeof p.preview==='string'&&p.preview.trim()?{preview:p.preview}: {})}};
+  return {...s,presentation:{agentName:p.agentName,wisp:p.wisp,...(p.builtin===true?{builtin:true}:{}),...(typeof p.profileId==='string'?{profileId:p.profileId}:{}),...(safeAgentPhoto(p.photo)?{photo:p.photo}:{}),...(typeof p.updatedAt==='number'&&Number.isFinite(p.updatedAt)&&p.updatedAt>0&&p.updatedAt<=8640000000000000?{updatedAt:p.updatedAt}:{}),...(typeof p.preview==='string'&&p.preview.trim()?{preview:p.preview}: {})}};
  })};
 }
 /** One bounded, metadata-only overview poll; only the explicitly opened helper

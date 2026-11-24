@@ -1,25 +1,25 @@
-import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {ActivityIndicator,AppState,NativeModules,Pressable,StyleSheet,View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
 import {v4 as uuid} from 'uuid';
 import {Check,Download,AlertCircle} from 'lucide-react-native';
-import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {activeBuild,type BuildBackend,type BuildState,type BuildJob} from '../use-build-status';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {Text} from './app-text';
 import {UpdatePopover} from './update-popover';
 
 type Request={id:string;action:'update'|'build'|'rollback';target:'android'|'all'|'backend'};
-type Props={backend:BuildBackend;state?:BuildState;error?:string;focus?:boolean;active?:boolean;keyboardInset?:number;onDismiss:()=>void;onRefresh:()=>void;onVisibilityChange?:(visible:boolean)=>void};
+export type UpdateIndicatorState={visible:boolean;working:boolean;installed:boolean;attention:boolean;status:string;expanded:boolean;onOpen:()=>void};
+type Props={onIndicatorChange?:(value:UpdateIndicatorState|undefined)=>void;backend:BuildBackend;state?:BuildState;error?:string;focus?:boolean;active?:boolean;keyboardInset?:number;onDismiss:()=>void;onRefresh:()=>void;onVisibilityChange?:(visible:boolean)=>void};
 const retryable=(request:Request)=>request.action!=='rollback'&&request.target!=='backend';
 const foreground=()=>AppState.currentState!=='background'&&AppState.currentState!=='inactive';
 
 // One app-wide owner, outside retained transcripts. A transport identity change
 // retires all async ownership; persisted uncertain requests retain their IDs.
 export function BuildCard(props:Props){return <UpdateController key={JSON.stringify([props.backend.backendId,props.backend.endpoint])} {...props}/>;}
-function UpdateController({backend,state,error,focus=false,active=true,keyboardInset=0,onDismiss,onRefresh,onVisibilityChange}:Props){
- const {colors}=useTheme(),s=useThemedValue(styles),insets=useSafeAreaInsets();
+function UpdateController({backend,state,error,focus=false,active=true,keyboardInset=0,onDismiss,onRefresh,onVisibilityChange,onIndicatorChange}:Props){
+ const s=useThemedValue(styles);
  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[failure,setFailure]=useState('');
  const [request,setRequest]=useState<Request>(),[installVersion,setInstallVersion]=useState<number>(),[dismissed,setDismissed]=useState(''),[loaded,setLoaded]=useState(false);
  const [exactJob,setExactJob]=useState<BuildJob>();
@@ -187,8 +187,13 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const phase=(value:string)=>value.toLowerCase().replace(/\b(?:app|update)\b/g,'').replace(/[^a-z0-9]/g,'');
  const stage=job?.stage.trim(),stageDetail=stage&&phase(stage)!==phase(status)?stage:undefined;
  const attention=!!unavailable||versionUnavailable||!!failed||downloadState==='failed'||downloadState==='unknown'||!!request;
+ const openDetails=useCallback(()=>setOpen(true),[]);
+ const indicator=useMemo<UpdateIndicatorState>(()=>({visible,working,installed:!!installedNotice,attention,status,expanded:popoverVisible,onOpen:openDetails}),[visible,working,installedNotice,attention,status,popoverVisible,openDetails]);
+ // The app-wide controller retains all update ownership. Only its presentation
+ // snapshot travels to the menu; mounting that menu never starts an update.
+ useLayoutEffect(()=>{onIndicatorChange?.(indicator);},[indicator,onIndicatorChange]);
+ useLayoutEffect(()=>()=>onIndicatorChange?.(undefined),[onIndicatorChange]);
  return <>
-  {visible&&<View pointerEvents="box-none" testID="update-indicator-anchor" style={[s.anchor,{top:insets.top+4,right:insets.right+8}]}><Pressable accessibilityRole="button" accessibilityLabel="App update status" accessibilityHint="Open update details" accessibilityValue={{text:status}} accessibilityState={{expanded:open&&active}} onPress={()=>setOpen(true)} style={s.hitTarget}><View accessible={false} importantForAccessibility="no-hide-descendants" style={s.circle}>{working?<ActivityIndicator size="small" color={colors.accent}/>:installedNotice?<Check size={14} color={colors.accent}/>:attention?<AlertCircle size={14} color={colors.foreground}/>:<Download size={14} color={colors.foreground}/>}</View></Pressable></View>}
   <UpdatePopover visible={popoverVisible} status={status} onClose={close} keyboardInset={keyboardInset} acknowledge={!working&&terminal&&identity?{label:installedNotice?'Acknowledge update':'Dismiss update',onPress:dismiss}:undefined}>
    {!!unavailable&&<Text style={s.text}>{state?.enabled===false?'Set up supervised updates on the backend with bob updates install --help.':state?.supervisorOnline===false&&!error?'Check the backend update service. Build and install are paused.':'Last known status may be stale. Check again before building or installing.'}</Text>}
    {!unavailable&&versionUnavailable&&<Text style={s.text}>Fully close and reopen Bob to read the installed app version. Installation is paused.</Text>}
@@ -208,8 +213,14 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
   </UpdatePopover>
  </>;
 }
+/** Inline menu target, deliberately not a floating chat overlay. */
+export function BuildUpdateIndicator({state}:{state?:UpdateIndicatorState}){
+ const {colors}=useTheme(),s=useThemedValue(styles);
+ if(!state?.visible)return null;
+ return <Pressable accessibilityRole="button" accessibilityLabel="App update status" accessibilityHint="Open update details" accessibilityValue={{text:state.status}} accessibilityState={{expanded:state.expanded}} onPress={state.onOpen} style={s.hitTarget}><View accessible={false} importantForAccessibility="no-hide-descendants" style={s.circle}>{state.working?<ActivityIndicator size="small" color={colors.accent}/>:state.installed?<Check size={14} color={colors.accent}/>:state.attention?<AlertCircle size={14} color={colors.foreground}/>:<Download size={14} color={colors.foreground}/>}</View></Pressable>;
+}
 const styles=themed(({colors})=>StyleSheet.create({
- anchor:{position:'absolute',zIndex:35},hitTarget:{width:48,height:48,alignItems:'center',justifyContent:'center'},
+ hitTarget:{width:48,height:48,alignItems:'center',justifyContent:'center'},
  circle:{width:26,height:26,borderRadius:13,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,alignItems:'center',justifyContent:'center'},
  text:{fontSize:14,lineHeight:22,color:colors.body},action:{minHeight:48,paddingHorizontal:12,paddingVertical:12,borderRadius:14,borderWidth:1,borderColor:colors.border,alignItems:'center',justifyContent:'center'},
  primary:{backgroundColor:colors.accent,borderColor:colors.accent},primaryText:{color:colors.onAccent,fontWeight:'600'},disabled:{opacity:0.5},

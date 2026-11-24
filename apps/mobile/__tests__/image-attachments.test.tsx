@@ -3,20 +3,24 @@ import Renderer,{act} from 'react-test-renderer';
 import * as Keychain from 'react-native-keychain';
 import {ImageAttachments} from '../components/image-attachments';
 import {ImageAttachmentStack} from '../components/image-attachment-stack';
+import {ImageAttachmentStrip} from '../components/image-attachment-strip';
 import {AttachmentDetails} from '../components/attachment-details';
 import type {ImageArtifact} from '../image-attachment-rows';
 jest.mock('react-native-keychain',()=>({getGenericPassword:jest.fn(async()=>({password:'paired-token'}))}));
 jest.mock('../components/image-attachment-stack',()=>({ImageAttachmentStack:()=>null}));
+jest.mock('../components/image-attachment-strip',()=>({ImageAttachmentStrip:()=>null}));
 jest.mock('../components/attachment-details',()=>({AttachmentDetails:()=>null}));
 const backend={backendId:'paired-one',endpoint:'https://one.test'};
 const photo=(id:string,conversationId=7):ImageArtifact=>({id,conversationId,name:`${id}.png`,mime:'image/png',size:123,sha256:'a'.repeat(64)});
 const props={backend,artifacts:[photo('one'),photo('two')],fromBob:false,onOpen:jest.fn(),onSave:jest.fn()};
-const stack=(tree:Renderer.ReactTestRenderer)=>tree.root.findByType(ImageAttachmentStack);
+const stack=(tree:Renderer.ReactTestRenderer)=>tree.root.findAllByType(ImageAttachmentStack)[0]??tree.root.findByType(ImageAttachmentStrip);
 const details=(tree:Renderer.ReactTestRenderer)=>tree.root.findAllByType(AttachmentDetails);
 beforeEach(()=>{jest.clearAllMocks();(Keychain.getGenericPassword as jest.Mock).mockResolvedValue({password:'paired-token'});});
 
 test('authenticated image sources and selected actions use exact metadata, not the first item',async()=>{
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<ImageAttachments {...props}/>);});
+ expect(tree.root.findAllByType(ImageAttachmentStack)).toHaveLength(0);
+ expect(tree.root.findAllByType(ImageAttachmentStrip)).toHaveLength(1);
  expect(Keychain.getGenericPassword).toHaveBeenCalledWith({service:'bob.paired-one'});
  expect(stack(tree).props.images[1].source).toEqual({uri:'https://one.test/v1/chats/7/artifacts/two',headers:{Authorization:'Bearer paired-token','x-bob-backend':'paired-one'}});
  expect(stack(tree).props.onSave).toBeUndefined();act(()=>stack(tree).props.onOpen(stack(tree).props.images[1]));expect(props.onOpen).toHaveBeenCalledWith(props.artifacts[1]);

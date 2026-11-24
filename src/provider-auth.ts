@@ -16,7 +16,7 @@ async function locked<T>(state:State,id:string,fn:()=>Promise<T>,signal?:AbortSi
 }
 export function providerCredentials(state:State):Store{
  return {
-  async read(id){return state.get<Credential>(name(id));},
+  async read(id){if(id.startsWith('bob-local-'))return undefined;return state.get<Credential>(name(id));},
   async list(){return providers.flatMap(providerId=>{const c=state.get<Credential>(name(providerId));return c?[{providerId,type:c.type}]:[];});},
   async modify(id,fn,options){return locked(state,id,async()=>{const current=state.get<Credential>(name(id)),next=await fn(current);if(next){state.db.exec('BEGIN IMMEDIATE');try{state.set(name(id),next);state.delete(`${id}Key`);state.db.exec('COMMIT');}catch(error){state.db.exec('ROLLBACK');throw error;}}return next??current;},options?.signal);},
   async delete(id,options){await locked(state,id,async()=>{state.db.exec('BEGIN IMMEDIATE');try{state.delete(name(id));state.delete(`${id}Key`);state.db.exec('COMMIT');}catch(error){state.db.exec('ROLLBACK');throw error;}},options?.signal);},

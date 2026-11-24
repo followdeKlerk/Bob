@@ -28,8 +28,9 @@ test.each(['light','dark'] as const)('%s circles and pills share the reference s
 test.each([false,true])('Settings index contains navigation only, with read-only boundaries retained (%s)',async readOnly=>{
  const open=jest.fn();let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<SettingsHome readOnly={readOnly} onOpen={open}/>);});
  try{
-  const routes=[...SETTINGS_PAGES.filter(name=>!readOnly||!['Phone & location','Advanced','Skills','Prompts'].includes(name)),'Schedules'];
-  for(const route of routes){const label=route==='Schedules'?'Reminders & recurring checks':route==='Prompts'?'Instructions & templates':route;act(()=>control(tree,label).props.onPress());expect(open).toHaveBeenLastCalledWith(route);}
+  for(const label of ['Conversation settings','Instructions & templates'])expect(control(tree,label)).toBeUndefined();
+  const routes=[...SETTINGS_PAGES.filter(name=>!readOnly||!['Phone & location','Advanced','Skills'].includes(name)),'Schedules'];
+  for(const route of routes){const label=route==='Schedules'?'Reminders & recurring checks':route;act(()=>control(tree,label).props.onPress());expect(open).toHaveBeenLastCalledWith(route);}
   expect(tree.root.findAll(node=>node.props?.accessibilityRole==='switch')).toHaveLength(0);
   expect(tree.root.findAll(node=>node.props?.accessibilityLabel==='Provider API key')).toHaveLength(0);
   expect(tree.root.findAll(node=>node.props?.accessibilityLabel==='Phone & location'&&typeof node.props?.onPress==='function').length>0).toBe(!readOnly);
@@ -46,10 +47,10 @@ test.each(['light','dark'] as const)('%s Settings index uses concise route label
   expect(appearance.props.accessibilityValue).toEqual({text:scheme==='dark'?'Dark':'Light'});
   const labels=tree.root.findAllByType(NativeText).map(node=>node.props.children);
   expect(labels).not.toContain('Reply alerts and Android permissions');expect(labels).not.toContain('Downloaded copies, offline limits and cleanup');
-  for(const [label,route] of [['Skills','Skills'],['Instructions & templates','Prompts']]){act(()=>control(tree,label).props.onPress());expect(open).toHaveBeenLastCalledWith(route);}
+  for(const [label,route] of [['Skills','Skills']]){act(()=>control(tree,label).props.onPress());expect(open).toHaveBeenLastCalledWith(route);}
   await act(async()=>tree.update(render(true)));
   expect(control(tree,'Appearance')).toBe(appearance);
-  for(const label of ['Skills','Instructions & templates','Phone & location','Advanced'])expect(control(tree,label)).toBeUndefined();
+  for(const label of ['Skills','Phone & location','Advanced'])expect(control(tree,label)).toBeUndefined();
  }finally{await act(async()=>tree.unmount());}
 });
 

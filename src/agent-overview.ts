@@ -2,7 +2,7 @@ import {LiveDoc,type ConversationId,type Cursor,type Harness,type HarnessInspect
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {ChatMeta} from './documents.js';
 import {AgentStartSnapshot} from './agent-profile-start.js';
-import type {AgentProfileValue} from './agent-profiles.js';
+import {AgentProfiles,type AgentProfileValue} from './agent-profiles.js';
 import {Subagents} from './subagents.js';
 import {AgentRunLedger} from './agent-run-ledger.js';
 import {SessionUI} from './session-controls.js';
@@ -12,7 +12,7 @@ import type {State} from './state.js';
 
 export type AgentStatus='working'|'stopping'|'idle'|'unknown';
 export type AgentOverviewFilter='all'|'archived'|'trash';
-export type AgentOverview={backendId:string;sessions:{conversationId:ConversationId;title:string;status:AgentStatus;agents:{name:string;conversationId:ConversationId;status:AgentStatus}[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean;presentation?:{agentName:string;wisp:AgentProfileValue['wisp'];updatedAt?:number;preview?:string}}[];next?:string};
+export type AgentOverview={backendId:string;sessions:{conversationId:ConversationId;title:string;status:AgentStatus;agents:{name:string;conversationId:ConversationId;status:AgentStatus}[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean;presentation?:{agentName:string;wisp:AgentProfileValue['wisp'];profileId?:string;builtin?:boolean;photo?:string|null;updatedAt?:number;preview?:string}}[];next?:string};
 const purpose='agent-overview:v1';
 const SESSION_PREVIEW_WINDOW=8;
 export const AGENT_OVERVIEW_PAGE_SIZE=30;
@@ -59,7 +59,7 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
    }
    if(!readOnly&&!ui?.trashed)agents.push(...await savedAgentsForChat(h,record.id,inspection));
    if(!filter&&ui?.archived&&!active(rootStatus)&&!agents.some(agent=>active(agent.status)))continue;
-   const display=presentation?await sessionPresentation(h,record.id,readOnly||!!ui?.trashed):undefined;
+   const display=presentation?await sessionPresentation(h,record.id,readOnly||!!ui?.trashed,libraryId):undefined;
    sessions.push({conversationId:record.id,title:meta?.title??'New chat',status:rootStatus,agents,...(display?{presentation:display}:{}),...(filter?{pinned:!!ui?.pinned,archived:!!ui?.archived,trashed:!!ui?.trashed,readOnly}:ui?.pinned?{pinned:true}:{})});
   }
   cursor=page.next;
@@ -71,11 +71,12 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
  * system/peer delivery, and assistant entries can answer those deliveries; neither
  * is safe to summarize here. Read a small recent window so a completed reply
  * doesn't hide the owner's preview. Never fall through to older pages. */
-async function sessionPresentation(h:Harness,id:ConversationId,restricted:boolean):Promise<NonNullable<AgentOverview['sessions'][number]['presentation']>>{
+export async function sessionPresentation(h:Harness,id:ConversationId,restricted:boolean,libraryId?:ConversationId):Promise<NonNullable<AgentOverview['sessions'][number]['presentation']>>{
  const profile=(await h.snapshot(AgentStartSnapshot,id,ctx))?.profile;
  const result:NonNullable<AgentOverview['sessions'][number]['presentation']>=profile
-  ?{agentName:profile.name,wisp:{variant:profile.wisp.variant,palette:profile.wisp.palette}}
-  :{agentName:'Bob',wisp:{variant:'classic',palette:'sage'}};
+  ?{agentName:profile.name,wisp:{variant:profile.wisp.variant,palette:profile.wisp.palette},profileId:profile.id,...(profile.photo?{photo:profile.photo}:{})}
+  :{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'}};
+ if(!profile&&libraryId){const photo=(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto?.photo;if(photo)result.photo=photo;}
  if(restricted)return result;
  const chat=await h.conversation(id,ctx);
  for(const entry of (await chat?.entries({order:'descending'},SESSION_PREVIEW_WINDOW,undefined,ctx))?.items??[]){

@@ -1,3 +1,4 @@
+import {HttpError} from './errors.js';
 import {isRetired,requireActiveConversation} from './retired-chat-profile.js';
 import {handleDelegationBehaviorCommand,recoverDelegationBehaviorCommands} from './delegation-behavior-command.js';
 import {describeDelegationBehavior,readDelegationBehavior} from './delegation-behavior.js';
@@ -77,12 +78,13 @@ async function putPicker(tx:Tx,id:ConversationId,phase:'mode'|'when',modes:Deleg
  (await tx.doc(Questions,id)).pending={id:questionId,text:question};
  const choices=await tx.doc(QuestionChoices,id);choices.questionId=questionId;choices.options=phase==='mode'?[...modes.map(m=>modeLabels[m]),'Cancel']:['Next session (recommended)','Now (refresh tools)','Cancel'];choices.multiple=false;
 }
-export async function handleDelegationCommand(state:State,harness:Harness,delegation:Delegation,chat:Conversation,text:string,requestId:string,clientRequestId:string,questionId?:string):Promise<SubmissionRecord|undefined>{
+export async function handleDelegationCommand(state:State,harness:Harness,delegation:Delegation,chat:Conversation,text:string,requestId:string,clientRequestId:string,questionId?:string,attachmentCount=0):Promise<SubmissionRecord|undefined>{
  await requireActiveConversation(harness,chat.id);
- const behavior=await handleDelegationBehaviorCommand(state,harness,chat,text,requestId,clientRequestId,appendReceipt);if(behavior)return behavior;
  const command=/^\/delegation(?:\s|$)/i.test(text.trim());
  const picker=questionId?(await harness.snapshot(DelegationCommands,chat.id,ctx))?.picker:undefined;
  const answer=!!picker&&picker.id===questionId&&(await harness.snapshot(Questions,chat.id,ctx))?.pending?.id===questionId;
+ if(attachmentCount&&(command||answer))throw new HttpError(400,'Delegation commands and answers are text-only. Remove attachments before sending. No command was applied.');
+ const behavior=await handleDelegationBehaviorCommand(state,harness,chat,text,requestId,clientRequestId,appendReceipt);if(behavior)return behavior;
  if(!command&&!answer)return undefined;
  let parsed:ReturnType<typeof parseDelegationCommand>,problem:string|undefined;
  if(command)try{parsed=parseDelegationCommand(text);}catch(error){problem=(error as Error).message;}

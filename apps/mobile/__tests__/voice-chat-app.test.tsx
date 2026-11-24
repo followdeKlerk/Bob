@@ -560,7 +560,7 @@ test.each([false,true])('capability checking is silent while admission stays dis
   expect(root(tree!).findAllByProps({accessibilityLabel:'Checking chat. Open composer recovery'})).toHaveLength(0);
  };
  silent();expect(button(tree!,'Send message').props.disabled).toBe(true);expect(input.props.editable).toBe(false);
- await tap('Back to Sessions');await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Settings');await flush();});await act(async()=>{root(tree!).findByType(SettingsHome).props.onOpen('Conversation settings');await flush();});silent();
+ await tap('Back to Sessions');await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Settings');await flush();});await act(async()=>{root(tree!).findByType(SettingsHome).props.onOpen('Voice');await flush();});silent();
  await returnToChat();await act(async()=>{resolve({});await flush();});
  expect(draft(tree!)).toBe(input);expect(list(tree!)).toBe(history);expect(input.props.editable).toBe(true);
  await act(async()=>{input.props.onChangeText('Retained draft');await flush();});

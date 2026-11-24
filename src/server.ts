@@ -1,3 +1,4 @@
+import {claimMessageAttachments} from './message-attachments.js';
 import {admitOwnerInput} from './owner-input-proof.js';
 import {redactCatalogueEntries} from './agent-catalogue.js';
 import {createCodexLimits,type CodexLimits} from './codex-limits.js';
@@ -6,8 +7,8 @@ import {createSessionActivity} from './session-activity.js';
 import {installedDurableVersion} from './recovery.js';
 import {createBtwManager} from './btw.js';
 import {createTerminalManager,type TerminalManager} from './terminal.js';
-import {agentOverview,conversationAgentStatus,savedAgentsForChat} from './agent-overview.js';
-import {listAgentProfiles,createAgentProfile,updateAgentProfile,archiveAgentProfile} from './agent-profiles.js';
+import {agentOverview,conversationAgentStatus,sessionPresentation,savedAgentsForChat} from './agent-overview.js';
+import {listAgentProfiles,readBobPhoto,updateBobPhoto,createAgentProfile,updateAgentProfile,archiveAgentProfile} from './agent-profiles.js';
 import {startAgentProfile} from './agent-profile-start.js';
 import {Schedules,schedulesView,scheduleAlerts,scheduleHealth} from './schedules.js';
 import {RetiredChat,retiredMetadata,isRetired,isRetiredProvider,requireActiveConversation,retiredMessage} from './retired-chat-profile.js';
@@ -143,7 +144,7 @@ export async function serve(
       const live=await h.snapshot(LiveDoc,agent.conversationId,ctx);
       return [name,{...agent,status:conversationAgentStatus(inspection,agent.conversationId,live)}];
     })));
-    return { ...view, activity:conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx)), entries:redactCatalogueEntries(mobileTranscriptEntries(await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,view.entries,subagents))))), work, docs: { ...view.docs, 'bob.chat': {...meta,...await h.snapshot(SessionUI,id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{})}, 'bob.profile': retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{}), 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': await phoneToolsView(h,(await h.conversation(id,ctx))!,deviceId,ctx,runtime.agentDispatch.authorizeOrigin), 'bob.diagnostics': await diagnosticView(h,(await h.conversation(id,ctx))!,deviceId,runtime.agentDispatch.authorizeOrigin), 'bob.schedules': Object.fromEntries(Object.values((await h.snapshot(Schedules,ctx))?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.saved-agents': await savedAgentsForChat(h,id,inspection), 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
+    return { ...view, activity:conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx)), entries:redactCatalogueEntries(mobileTranscriptEntries(await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,view.entries,subagents))))), work, docs: { ...view.docs, 'bob.chat': {...meta,...await h.snapshot(SessionUI,id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{})}, 'bob.profile': retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{}), 'bob.agent-identity': await sessionPresentation(h,id,true,runtime.library.id), 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': await phoneToolsView(h,(await h.conversation(id,ctx))!,deviceId,ctx,runtime.agentDispatch.authorizeOrigin), 'bob.diagnostics': await diagnosticView(h,(await h.conversation(id,ctx))!,deviceId,runtime.agentDispatch.authorizeOrigin), 'bob.schedules': Object.fromEntries(Object.values((await h.snapshot(Schedules,ctx))?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.saved-agents': await savedAgentsForChat(h,id,inspection), 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
   }
   // Both operation transports resolve the same device-scoped exact native receipt.
   async function operationAnswer(id:ConversationId,op:string,deviceId:string){
@@ -240,8 +241,12 @@ export async function serve(
         const deviceId=String(initial.id);
         const fence=()=>{if(String(state.authenticate(token)?.id??'')!==deviceId)throw new HttpError(401,'Device authorization required');};
         if(path==='/v1/agent-profiles'){
-          if(req.method==='GET'){const profiles=await listAgentProfiles(runtime.library);fence();return send(res,200,{profiles});}
+          if(req.method==='GET'){const profiles=await listAgentProfiles(runtime.library),bobPhoto=url.searchParams.get('photos')==='1'?await readBobPhoto(runtime.library):undefined;fence();return send(res,200,{profiles,...(bobPhoto?{bobPhoto}:{})});}
           if(req.method==='POST'){const input=await body(req);fence();return send(res,201,{profile:await createAgentProfile(runtime.library,input,runtime.models,fence)});}
+        }
+        if(path==='/v1/agent-profiles/bob-photo'&&req.method==='PATCH'){
+          const p=z.object({expectedRevision:z.number(),photo:z.unknown()}).strict().parse(await body(req));fence();
+          return send(res,200,{bobPhoto:await updateBobPhoto(runtime.library,p.expectedRevision,p.photo,fence)});
         }
         const match=/^\/v1\/agent-profiles\/([^/]+)(?:\/(archive|start))?$/.exec(path);
         if(match){
@@ -343,7 +348,7 @@ export async function serve(
         }
       }
       if (path === "/v1/transfer-limits") {
-        if (req.method === "GET") return send(res, 200, { uploadLimit: state.get<number>("uploadLimit") ?? 25 * 1024 * 1024 });
+        if (req.method === "GET") return send(res, 200, { uploadLimit: state.get<number>("uploadLimit") ?? 25 * 1024 * 1024,...(url.searchParams.get('messageAttachments')==='1'?{messageAttachments:1}:{}) });
         if (req.method === "PUT") {
           const limits = TransferLimits.parse(await body(req)); state.set("uploadLimit", limits.uploadLimit);
           return send(res, 200, limits);
@@ -698,7 +703,7 @@ export async function serve(
           }
           if(/^\/btw(?:\s|$)/i.test(p.text.trim()))throw new HttpError(400,'Update the Bob app and open /btw in its separate side-chat workspace. No main-chat input was admitted.');
           // Authenticated owner commands are admitted without model authentication or inference.
-          const delegationCommand=await handleDelegationCommand(state,h,runtime.delegation,chat,p.text,requestId,p.requestId,p.questionId);
+          const delegationCommand=await handleDelegationCommand(state,h,runtime.delegation,chat,p.text,requestId,p.requestId,p.questionId,p.attachmentIds?.length??0);
           if(delegationCommand)return send(res,200,delegationCommand);
 
           const previousQuestion = (await h.snapshot(Questions, id, ctx))?.pending;
@@ -714,9 +719,15 @@ export async function serve(
           if(!device||requestId!==`device:${device.id}:${p.requestId}`)throw new HttpError(401,'Device authorization required');
           await registerDelegationOwner(state,chat,{requestId,clientRequestId:p.requestId,deviceId:String(device.id),allow:p.allowSubagents});
           await bindLocationDevice(chat,String(device.id));
-          const admission = await chat.commit(tx=>admitOwnerInput(tx,chat,state,token,String(device.id),p.requestId,
+          const admission = await chat.commit(async tx=>{
+            // Deduplicate again inside the claim transaction. A concurrent retry
+            // must not reserve different uploads for an already-admitted input.
+            const prior=await tx.submissionByRequest(id,requestId);
+            if(prior)return {id:prior.id,existing:true};
+            const attachments=p.attachmentIds?.length?await claimMessageAttachments(tx,state,id,requestId,p.attachmentIds):undefined;
+            return admitOwnerInput(tx,chat,state,token,String(device.id),p.requestId,
             { type: "input", content: [p.text, clientContext(device.name), p.display ? displayContext(p.display) : ''].filter(Boolean).join('\n\n'), whenBusy: p.mode, requestId,
-              entry:{kind:'bob.user',data:{text:p.text,allowSubagents:p.allowSubagents,requestId:p.requestId}} }),ctx);
+              entry:{kind:'bob.user',data:{text:p.text,allowSubagents:p.allowSubagents,requestId:p.requestId,...(attachments?{attachments}:{})}} });},ctx);
           const submission=await h.submission(admission.id,ctx);
           if(!submission)throw Error('Admitted submission missing');
           await nameSession();

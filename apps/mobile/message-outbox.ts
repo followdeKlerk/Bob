@@ -5,9 +5,15 @@ export type OutgoingMessage={
   // Only genuinely new foreground items with no network requests may bind lazily.
   // Persist the device ID, never the Keychain credential.
   foregroundDeviceId?:string; foregroundUnsent?:boolean;
+  // Written durably BEFORE POST. Missing on a bound historical request means
+  // unknown, not never-sent. Only positive evidence permits attachment edits.
+  messagePost?:'never'|'possible'|'rejected';
   id:string; scope:string; foregroundOnly?:boolean; notificationReply?:boolean; backend:{backendId:string;endpoint:string;name:string}; chat:number;
-  localId:number; afterEntryId?:number; createdAt?:number; message:ReturnType<typeof Message.parse>; files:DraftAttachment[]; admitted?:boolean; entry?:number; rejected?:boolean; uncertain?:boolean; attempts?:number; retryAt?:number; retryAfterAt?:number; lastError?:string;
+  localId:number; afterEntryId?:number; createdAt?:number; message:ReturnType<typeof Message.parse>; files:DraftAttachment[]; admitted?:boolean; entry?:number; rejected?:boolean; attachmentRecovery?:boolean; uncertain?:boolean; attempts?:number; retryAt?:number; retryAfterAt?:number; lastError?:string;
 };
+export function editableUnsentAttachments(item:OutgoingMessage):boolean{
+ return !item.admitted&&!item.uncertain&&(item.messagePost==='never'||item.messagePost==='rejected'||(item.messagePost===undefined&&!item.foregroundDeviceId&&item.foregroundUnsent===true));
+}
 /** Local presentation is synchronous; storage and transport are deliberately separate. */
 export class MessageOutbox {
   items:OutgoingMessage[]=[];

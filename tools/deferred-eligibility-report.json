@@ -1,0 +1,226 @@
+{
+  "formatVersion": 1,
+  "productionActivation": false,
+  "verdict": "REJECT global integration: public native control.addTools is not conditional on current scope; filtering candidates and tool-result hooks cannot atomically preserve concurrent revocation.",
+  "evidence": [
+    {
+      "case": "discovery and exact execution",
+      "outcome": "PASS: hidden but nested-callable with separate grant; native discovery loads only eligible_read; actual direct execution succeeds"
+    },
+    {
+      "case": "other enabled deferred tool",
+      "outcome": "PASS: still callable in native scope, excluded from filtered discovery and execution denied without exact grant"
+    },
+    {
+      "case": "restart",
+      "outcome": "PASS: completed SQLite reopen preserves original eligibility and direct load"
+    },
+    {
+      "case": "explicit modelTools array",
+      "outcome": "PASS: omitted target never discovered; stored selection unchanged"
+    },
+    {
+      "case": "explicit modelTools.remove",
+      "outcome": "PASS: removed target never discovered; stored selection unchanged"
+    },
+    {
+      "case": "tools/extensions/callers scope",
+      "outcome": "PASS: native enabled scope intersected with eligibility; nested-only never offered"
+    },
+    {
+      "case": "permission absent/granted/revoked",
+      "outcome": "PASS: loading is not permission; exact grant enables one execution, revocation denies subsequent call"
+    },
+    {
+      "case": "idle scope change",
+      "outcome": "PASS: completed removal excludes loaded target and later discovery"
+    },
+    {
+      "case": "idle modelTools policy change",
+      "outcome": "REJECT: capturing original eligibility preserves initial filters but does not enforce subsequent modelTools.remove; native load lifts the new removal"
+    },
+    {
+      "case": "fork child",
+      "outcome": "PASS: inherited direct schema does not inherit policy grants; execution fails closed"
+    },
+    {
+      "case": "in-flight scope revocation race",
+      "outcome": "REJECT: pending control.addTools removes BOTH tools.remove and modelTools.remove after revocation; next serialized request offers revoked target. Separate revoked execution grant still blocks its attempted execution",
+      "before": {
+        "tools": {
+          "remove": [
+            "eligible_read"
+          ]
+        },
+        "modelTools": {
+          "remove": [
+            "eligible_read"
+          ]
+        }
+      },
+      "after": {
+        "tools": {
+          "remove": []
+        },
+        "modelTools": {
+          "add": [
+            "eligible_read"
+          ]
+        }
+      },
+      "wire": [
+        {
+          "requestBytes": 3507,
+          "toolsArrayJsonBytes": 3329,
+          "toolNames": [
+            "codemode",
+            "tool_search"
+          ]
+        },
+        {
+          "requestBytes": 4147,
+          "toolsArrayJsonBytes": 3572,
+          "toolNames": [
+            "codemode",
+            "tool_search",
+            "eligible_read"
+          ]
+        },
+        {
+          "requestBytes": 4424,
+          "toolsArrayJsonBytes": 3572,
+          "toolNames": [
+            "codemode",
+            "tool_search",
+            "eligible_read"
+          ]
+        }
+      ]
+    }
+  ],
+  "serializedRequests": {
+    "initial": "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}}]}",
+    "discoveryAndExecution": [
+      "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":\"END\"},{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-2\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{\\\"code\\\":\\\"text(await tools.eligible_read({}));\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\\nPUBLIC_SYNTHETIC_VALUE\",\"tool_call_id\":\"call-2\"},{\"role\":\"assistant\",\"content\":\"END\"},{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}}]}",
+      "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":\"END\"},{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-2\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{\\\"code\\\":\\\"text(await tools.eligible_read({}));\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\\nPUBLIC_SYNTHETIC_VALUE\",\"tool_call_id\":\"call-2\"},{\"role\":\"assistant\",\"content\":\"END\"},{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-4\",\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"arguments\":\"{\\\"query\\\":\\\"eligible_read\\\",\\\"limit\\\":1}\"}}]},{\"role\":\"tool\",\"content\":\"Loaded 1 tool. They are available from your next call:\\n- eligible_read: Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"tool_call_id\":\"call-4\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"eligible_read\",\"description\":\"Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"parameters\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}}]}",
+      "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":\"END\"},{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-2\",\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"arguments\":\"{\\\"code\\\":\\\"text(await tools.eligible_read({}));\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\\nPUBLIC_SYNTHETIC_VALUE\",\"tool_call_id\":\"call-2\"},{\"role\":\"assistant\",\"content\":\"END\"},{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-4\",\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"arguments\":\"{\\\"query\\\":\\\"eligible_read\\\",\\\"limit\\\":1}\"}}]},{\"role\":\"tool\",\"content\":\"Loaded 1 tool. They are available from your next call:\\n- eligible_read: Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"tool_call_id\":\"call-4\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-5\",\"type\":\"function\",\"function\":{\"name\":\"eligible_read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"content\":\"PUBLIC_SYNTHETIC_VALUE\",\"tool_call_id\":\"call-5\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"eligible_read\",\"description\":\"Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"parameters\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}}]}"
+    ],
+    "revocationRace": [
+      "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}}]}",
+      "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-37\",\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"arguments\":\"{\\\"query\\\":\\\"eligible_read\\\",\\\"limit\\\":1}\"}}]},{\"role\":\"tool\",\"content\":\"Loaded 1 tool. They are available from your next call:\\n- eligible_read: Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"tool_call_id\":\"call-37\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"eligible_read\",\"description\":\"Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"parameters\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}}]}",
+      "{\"model\":\"mock\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic public fixture only\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-37\",\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"arguments\":\"{\\\"query\\\":\\\"eligible_read\\\",\\\"limit\\\":1}\"}}]},{\"role\":\"tool\",\"content\":\"Loaded 1 tool. They are available from your next call:\\n- eligible_read: Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"tool_call_id\":\"call-37\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-38\",\"type\":\"function\",\"function\":{\"name\":\"eligible_read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"content\":\"<harness>\\n[error] Tool call blocked: No exact synthetic execution grant\\n</harness>\",\"tool_call_id\":\"call-38\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":128,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.\\n- The script survives a restart: it resumes where it was, without running finished calls again.\\n- Optional first line: `// @options: {\\\"max_output_tokens\\\": 10000, \\\"timeout_ms\\\": 60000}`\\n\\nGlobals:\\n- `text(value)`, `image(dataUrlOrImageBlock)`, `console.log(...)`, and top-level `return` add output; `exit()` ends the script. With several text items, each starts with a `==> text N/M <==` line, and `console` lines follow the other output in one `<console_output>` block. `image()` also saves the image to a temp file and the result names its path.\\n- `store(key, value)` and `load(key)` keep JSON values across codemode calls.\\n- `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, `await describeNamespace(name)`: find tools the `codemode` section does not list.\\n\\n`models` (all functions return promises):\\n- `models.getModelsOfType(type, provider?)`, `models.getAvailableOfType(type, provider?)` (configured auth only), `models.getModelOfType(type, provider, id)`: the catalog; `type` is \\\"chat\\\", \\\"image\\\", or \\\"classifier\\\".\\n- `models.classify(model, { state: { ... }, images?: [{ type: \\\"image\\\", data, mimeType }], questions: { <id>: { type: \\\"choice\\\", instructions, criteria: { <label>: <meaning> } } | { type: \\\"score\\\", instructions, criteria: [<lowest level>, ..., <highest level>] } | { type: \\\"bool\\\", instructions, criteria: { true: <meaning>, false: <meaning> } } } })` resolves to `{ answers: { <id>: ... }, stopReason, errorMessage?, usage? }`.\\n- `models.generateImages(model, { input: [{ type: \\\"text\\\", text: <prompt> }, ...optional { type: \\\"image\\\", data, mimeType }] })` resolves to `{ output: [image blocks], stopReason, errorMessage?, usage? }`; show each image with `image(block)`.\\nAt most 4 classify/generateImages calls run at once; more wait.\\n\\nThe `codemode` section of the system prompt lists the tools scripts can call, by namespace, as far as space allows.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\",\"description\":\"Raw JavaScript source.\"}},\"required\":[\"code\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tool_search\",\"description\":\"# Tool discovery\\n\\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\\n\\nSome of the tools, such as tools of MCP servers, may not have been provided to you upfront, and you should use this tool (`tool_search`) to search for the required tools. For MCP tool discovery, always use `tool_search`.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query for deferred tools.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum number of tools to return. Defaults to 8.\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"eligible_read\",\"description\":\"Synthetic eligible_read reads the fixed public fixture value, with exact execution permission.\",\"parameters\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}}]}"
+    ]
+  },
+  "measurement": {
+    "kind": "Exact UTF-8 OpenAI-completions serialized request bodies via inert fetch",
+    "eagerFirst": {
+      "requestBytes": 4795,
+      "toolsArrayJsonBytes": 3819,
+      "toolNames": [
+        "eligible_read",
+        "unselected_read",
+        "codemode",
+        "tool_search"
+      ]
+    },
+    "deferredFirst": {
+      "requestBytes": 3507,
+      "toolsArrayJsonBytes": 3329,
+      "toolNames": [
+        "codemode",
+        "tool_search"
+      ]
+    },
+    "savedFirstRequestBytes": 1288,
+    "continuation": [
+      {
+        "requestBytes": 4006,
+        "toolsArrayJsonBytes": 3329,
+        "toolNames": [
+          "codemode",
+          "tool_search"
+        ]
+      },
+      {
+        "requestBytes": 4644,
+        "toolsArrayJsonBytes": 3572,
+        "toolNames": [
+          "codemode",
+          "tool_search",
+          "eligible_read"
+        ]
+      },
+      {
+        "requestBytes": 4857,
+        "toolsArrayJsonBytes": 3572,
+        "toolNames": [
+          "codemode",
+          "tool_search",
+          "eligible_read"
+        ]
+      }
+    ],
+    "reopened": {
+      "requestBytes": 5747,
+      "toolsArrayJsonBytes": 3572,
+      "toolNames": [
+        "codemode",
+        "tool_search",
+        "eligible_read"
+      ]
+    },
+    "continuationTotalRequestBytes": 13507,
+    "networkCalls": 0,
+    "paidCalls": 0,
+    "actualProviderCost": 0,
+    "tokens": "Not measured; no tokenizer or model inference"
+  },
+  "sequencing": {
+    "firstEvents": [
+      "beforeProviderRequest",
+      "transport",
+      "beforeProviderRequest",
+      "transport",
+      "beforeTool:codemode",
+      "beforeTool:eligible_read",
+      "execute:eligible_read",
+      "afterTool:eligible_read",
+      "afterTool:codemode",
+      "beforeProviderRequest",
+      "transport",
+      "beforeProviderRequest",
+      "transport",
+      "beforeTool:tool_search",
+      "search:candidates:eligible_read",
+      "afterTool:tool_search",
+      "beforeProviderRequest",
+      "transport",
+      "beforeTool:eligible_read",
+      "execute:eligible_read",
+      "afterTool:eligible_read",
+      "beforeProviderRequest",
+      "transport",
+      "beforeProviderRequest",
+      "transport",
+      "beforeTool:tool_search",
+      "search:candidates:",
+      "afterTool:tool_search",
+      "beforeProviderRequest",
+      "transport",
+      "beforeTool:codemode",
+      "beforeTool:unselected_read",
+      "afterTool:unselected_read",
+      "afterTool:codemode",
+      "beforeProviderRequest"
+    ],
+    "native": "prepare request -> beforeProviderRequest -> inert transport -> beforeTool -> native filtered search -> afterTool -> settle result -> generation addTools commit -> next provider request"
+  },
+  "limitations": [
+    "Synthetic ownerless public Durable harness; no Bob runtime/owner/delegation authorization tested.",
+    "Only OpenAI-completions serializer; code mode uses native sandbox. No live data, dependencies, credentials or production changes.",
+    "Normal SQLite close/reopen and conversation fork tested; no process-kill recovery, task-owned child creation, compaction, provider retry, catalog replacement or multi-process race proof.",
+    "Before-tool hook and tool-local checks fail closed on absent grants, but are not an atomic permission/effect boundary for real external side effects.",
+    "Hook removal via extension changes and stale tool metadata require separate integration protection; prototype is not a reusable security boundary.",
+    "Race is deliberately reproduced, not patched: no public hook runs inside the native addTools transaction. A provider filter alone would hide a schema, not undo persisted scope widening or nested-call authority."
+  ]
+}

@@ -30,6 +30,7 @@ import {forgetInlineHeight} from '../inline-visual-policy';
 import {BottomTabs,type BottomDestination} from '../components/bottom-tabs';
 import {ChatNavigation} from '../components/chat-navigation';
 import {SkillPicker} from '../components/skill-picker';
+import {SettingsHome} from '../components/settings-home';
 import {SettingsGroup,SectionHeading,SectionActions,SectionBody} from '../components/section-ui';
 import {SideDrawer} from '../components/side-drawer';
 import {AgentsScreen} from '../components/agents-screen';
@@ -228,13 +229,13 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===`${scheme==='dark'?'Dark':'Light'} theme`&&typeof node.props.onPress==='function')[0].props.onPress());
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'rounded-app-surface'}).props.style).backgroundColor).toBe(scheme==='dark'?colors.background:lightColors.background);
   await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Back to previous menu'&&typeof node.props.onPress==='function')[0].props.onPress());
-  for(const page of ['Appearance','Conversation settings','Notifications','Voice','Phone & location','Connection','Storage & cache','App & updates']){
+  for(const page of ['Appearance','Notifications','Voice','Phone & location','Connection','Storage & cache','App & updates']){
    expect(activeRoot(tree).findAllByType(SectionHeading).some(node=>node.props.title==='Settings')).toBe(true);
    await act(async()=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===page&&typeof node.props.onPress==='function')[0].props.onPress());
    expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findByType(SectionHeading).props.title).toBe(page==='Storage & cache'?'Caching':page);
    const section=activeRoot(tree).findByProps({testID:'section-overlay'});
    expect(section.findAllByProps({testID:'section-viewport'})[0].props.edges).toEqual({top:'additive'});
-   if(['Voice','Conversation settings','Phone & location','Connection','App & updates'].includes(page)){
+   if(['Voice','Phone & location','Connection','App & updates'].includes(page)){
     expect(section.findByType(SectionBody).props.fadeTop).toBe(false);
     expect(section.findAllByType(EdgeFade).filter(node=>node.props.edge==='top')).toHaveLength(0);
    }
@@ -453,44 +454,19 @@ test.each([true,false])('menus and background/foreground preserve the native lis
    expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Conversation instructions'})).toHaveLength(0);
    expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findAllByProps({accessibilityLabel:'Model & thinking'})).toHaveLength(0);
    const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
-   const fetchMock=globalThis.fetch as jest.Mock,normalFetch=fetchMock.getMockImplementation()!;
-   let releaseConfiguration!:()=>void;
-   const delayedConfiguration=new Promise<void>(resolve=>{releaseConfiguration=resolve;});
-   fetchMock.mockImplementation(async(url:any,options:any)=>{if(String(url).endsWith('/configure')&&options?.method==='GET')await delayedConfiguration;return normalFetch(url,options);});
-   await act(async()=>press('Conversation settings'));
-   expect(activeRoot(tree).findAllByProps({testID:'conversation-settings-loading'}).length).toBeGreaterThan(0);
-   expect(activeRoot(tree).findAllByProps({testID:'section-loading-overlay'})).toHaveLength(0);
-   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Conversation instructions'})).toHaveLength(0);
-   await act(async()=>press('Back to previous menu'));
+   for(const label of ['Conversation settings','Instructions & templates','Backend default instructions','Template name','Template message','Conversation instructions','Backend working directory'])expect(activeRoot(tree).findAllByProps({accessibilityLabel:label})).toHaveLength(0);
+   // Stale callers cannot reopen retired routes or trigger their data reads.
+   const callsBeforeRetiredRoutes=(globalThis.fetch as jest.Mock).mock.calls.length;
+   const home=activeRoot(tree).findByType(SettingsHome);
+   for(const route of ['Conversation settings','Prompts'])await act(async()=>home.props.onOpen(route));
+   expect(activeRoot(tree).findByType(SettingsHome)).toBe(home);
+   expect((globalThis.fetch as jest.Mock).mock.calls).toHaveLength(callsBeforeRetiredRoutes);
    await act(async()=>press('Notifications'));
    const notifications=activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel).startsWith('Last reply notifications:')&&typeof node.props.onPress==='function')[0];
    expect(notifications.props.disabled).toBe(false);
    act(()=>press('About notifications'));
    expect(activeRoot(tree).findAll(node=>typeof node.props.children==='string'&&node.props.children.includes('Replies, questions and schedule alerts')).length).toBeGreaterThan(0);
-   const pendingCalls=fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/configure')).length;
    await navigateTo(tree,'Settings');
-   expect(fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/configure'))).toHaveLength(pendingCalls);
-   await act(async()=>releaseConfiguration());fetchMock.mockImplementation(normalFetch);
-   expect(activeRoot(tree).findAllByProps({testID:'conversation-settings-loading'})).toHaveLength(0);
-   await act(async()=>press('Conversation settings'));
-   act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.onChangeText('Concise replies'));
-   await act(async()=>press('Save conversation override'));
-   expect((globalThis.fetch as jest.Mock).mock.calls.some(([url,options])=>String(url).includes('/chats/7/configure')&&options?.method==='PUT'&&JSON.parse(options.body).instructions==='Concise replies')).toBe(true);
-   expect(conversationConfiguration.instructions).toBe('Concise replies');
-   expect(activeRoot(tree).findAll(node=>node.props.children==='Instructions saved.').length).toBeGreaterThan(0);
-   // Leaving the settings subtree must not overwrite unsaved fields on reload.
-   act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.onChangeText('Retain unsaved instructions'));
-   act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Backend working directory'}).props.onChangeText('/retained-draft'));
-   await navigateTo(tree,'Chat');
-   await navigateTo(tree,'Settings');
-   await act(async()=>press('Conversation settings'));
-   expect(activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.value).toBe('Retain unsaved instructions');
-   expect(activeRoot(tree).findByProps({accessibilityLabel:'Backend working directory'}).props.value).toBe('/retained-draft');
-   await act(async()=>press('Save conversation override'));
-   expect(conversationConfiguration.instructions).toBe('Retain unsaved instructions');
-   expect(activeRoot(tree).findByProps({accessibilityLabel:'Backend working directory'}).props.value).toBe('/retained-draft');
-   await act(async()=>press('Back to previous menu'));
-   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Conversation instructions'})).toHaveLength(0);
   }
   await navigateTo(tree,'Chat');
   expect(activeRoot(tree).findByProps({testID:'chat-viewport'}).props.pointerEvents).toBe('auto');expect(activeRoot(tree).findAllByProps({testID:'section-overlay'})).toHaveLength(0);
@@ -1085,37 +1061,6 @@ test.each([{capability:{inlineHeight:8192},height:8192},{capability:undefined,he
  }finally{await act(async()=>tree.unmount());}
 });
 
-test('delayed Use default verification never discards a newer reopened instructions edit with identical text',async()=>{
- const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
- await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
- (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
- NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};
- let configured:{instructions:string|null;cwd:string}={instructions:'Saved',cwd:'/backend'},hold=false,release:((response:Response)=>void)|undefined;
- const response=(data:unknown)=>({ok:true,status:200,json:async()=>data}) as Response;
- jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any,init:any)=>{
-  const url=String(input);
-  if(url.endsWith('/configure')){
-   if(init?.method==='PUT'){configured={...configured,...JSON.parse(init.body)};hold=true;return response(configured);}
-   if(hold){hold=false;return new Promise<Response>(resolve=>{release=resolve;});}
-   return response({...configured});
-  }
-  return response(url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:[]);
- });
- let tree!:Renderer.ReactTestRenderer;
- try{
-  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
-  const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
-  const reopen=async()=>{await navigateTo(tree,'Chat');await navigateTo(tree,'Settings');await act(async()=>press('Conversation settings'));};
-  await reopen();act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.onChangeText('A'));
-  await act(async()=>press('Use backend default instructions'));expect(release).toBeDefined();expect(configured.instructions).toBeNull();
-  await reopen();
-  act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.onChangeText('B'));
-  act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.onChangeText('A'));
-  await act(async()=>release!(response({...configured})));
-  await reopen();expect(activeRoot(tree).findByProps({accessibilityLabel:'Conversation instructions'}).props.value).toBe('A');
- }finally{if(tree)await act(async()=>tree.unmount());}
-});
-
 test('drawing attachment propagates transfer/staging failures and cleans up a file staged after a conversation switch',async()=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
@@ -1126,7 +1071,7 @@ test('drawing attachment propagates transfer/staging failures and cleans up a fi
  const response=(data:unknown)=>({ok:true,status:200,json:async()=>data}) as Response;
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{
   const url=String(input);
-  if(url.endsWith('/transfer-limits')){if(transferFailure)throw Error('Transfer unavailable');return response({uploadLimit:1024});}
+  if(url.includes('/transfer-limits')){if(transferFailure)throw Error('Transfer unavailable');return response({uploadLimit:1024});}
   return response(url.includes('/history')?{backendId:backend.backendId,conversationId:url.includes('/8/')?8:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[7,8].map(id=>({id,meta:{title:`Chat ${id}`}}))}:url.endsWith('/updates')?{enabled:false}:[]);
  });
  let tree!:Renderer.ReactTestRenderer;
@@ -1547,9 +1492,9 @@ test('real Menu → Terminal embeds directly, reserves IME once and returns to t
  }finally{if(tree)await act(async()=>tree.unmount());delete NativeModules.BobTerminal;}
 });
 
-test('sent image decks preserve their row, draft and selected image; original preview/save actions remain correctly scoped',async()=>{
+test('legacy image strips preserve their row and draft; original preview/save actions remain correctly scoped',async()=>{
  const {AccessibilityInfo}=require('react-native');jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(true);
- const {ImageAttachments}=require('../components/image-attachments'),{ImageAttachmentStack}=require('../components/image-attachment-stack'),{AttachmentDetails}=require('../components/attachment-details');
+ const {ImageAttachments}=require('../components/image-attachments'),{ImageAttachmentStrip}=require('../components/image-attachment-strip'),{ImageAttachmentStack}=require('../components/image-attachment-stack'),{AttachmentDetails}=require('../components/attachment-details');
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
@@ -1558,26 +1503,25 @@ test('sent image decks preserve their row, draft and selected image; original pr
  const one=photo(11),two=photo(12),three=photo(13),owner={id:14,kind:'bob.user',data:{text:'Look at my photos'}};
  let snapshot:((event:any)=>void)|undefined;
  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
- jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[one,two,owner]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Photos'}}]}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/transfer-limits')?{uploadLimit:1048576}:[];return{ok:true,status:200,json:async()=>data} as Response;});
+ jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[one,two,owner]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Photos'}}]}:url.endsWith('/updates')?{enabled:false}:url.includes('/transfer-limits')?{uploadLimit:1048576}:[];return{ok:true,status:200,json:async()=>data} as Response;});
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const publish=async(entries:any[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':{}}}})}));
  try{
   const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0],draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
-  const row=activeRoot(tree).findByProps({testID:'history-entry-11'}),group=row.findByType(ImageAttachments),deck=row.findByType(ImageAttachmentStack);
+  const row=activeRoot(tree).findByProps({testID:'history-entry-11'}),group=row.findByType(ImageAttachments),deck=row.findByType(ImageAttachmentStrip);
   expect(group.props.fromBob).toBe(false);expect(deck.props.images).toHaveLength(2);expect(deck.props.onSave).toBeUndefined();expect(activeRoot(tree).findAllByProps({testID:'history-entry-12'})).toHaveLength(0);
   expect(StyleSheet.flatten(row.findByType(ChatBubble).props.style).width).toBe('100%');
   act(()=>{draft.props.onChangeText('Keep my draft');list.props.onScrollBeginDrag();});
-  await act(async()=>deck.findByProps({accessibilityLabel:'Next image'}).props.onPress());
-  expect(deck.findByProps({testID:'image-stack-front'}).props.accessibilityValue.text).toBe('Image 2 of 2');
+  expect(deck.props.images.map((image:any)=>image.name)).toEqual(['photo-11.png','photo-12.png']);
   await publish([one,two,three,owner]);
-  expect(activeRoot(tree).findByProps({testID:'history-entry-11'})).toBe(row);expect(row.findByType(ImageAttachmentStack)).toBe(deck);expect(deck.findByProps({testID:'image-stack-front'}).props.accessibilityValue.text).toBe('Image 2 of 3');
-  await act(async()=>deck.findByProps({accessibilityLabel:'Attachment details: photo-12.png'}).props.onPress());
+  expect(activeRoot(tree).findByProps({testID:'history-entry-11'})).toBe(row);expect(row.findByType(ImageAttachmentStrip)).toBe(deck);expect(deck.props.images).toHaveLength(3);
+  await act(async()=>deck.props.onDetails(deck.props.images[1]));
   expect(activeRoot(tree).findByType(AttachmentDetails).props.artifact.id).toBe(two.data.id);expect(NativeModules.BobFiles.preview).not.toHaveBeenCalled();
   await act(async()=>activeRoot(tree).findByType(AttachmentDetails).props.onClose());
-  await act(async()=>deck.findByProps({accessibilityLabel:'Open photo-12.png'}).props.onPress());
+  await act(async()=>deck.props.onOpen(deck.props.images[1]));
   expect(NativeModules.BobFiles.preview).toHaveBeenCalledWith(`${backend.endpoint}/v1/chats/7/artifacts/${two.data.id}`,'test-token',backend.backendId,'image/png',1048576);
   const earlier=photo(10);await publish([earlier,one,two,three,owner]);
-  expect(activeRoot(tree).findByProps({testID:'history-entry-11'})).toBe(row);expect(row.findByType(ImageAttachmentStack)).toBe(deck);expect(deck.findByProps({testID:'image-stack-front'}).props.accessibilityValue.text).toBe('Image 3 of 4');
+  expect(activeRoot(tree).findByProps({testID:'history-entry-11'})).toBe(row);expect(row.findByType(ImageAttachmentStrip)).toBe(deck);expect(deck.props.images).toHaveLength(4);
   const a=photo(15,'bob.file'),b=photo(16,'bob.file'),answer={id:17,kind:'pi.assistant',byTaskId:99,mobileReply:{version:1,first:14,answer:17},model:[{role:'assistant',content:'Here are your edited pictures.'}]};
   await publish([earlier,one,two,three,owner,a,b,answer]);
   expect(list.props.data.map((entry:any)=>entry.id)).toEqual([15,17,14,11]);
@@ -1586,7 +1530,7 @@ test('sent image decks preserve their row, draft and selected image; original pr
   await act(async()=>output.findByProps({accessibilityLabel:'Next image'}).props.onPress());
   await act(async()=>output.findByProps({accessibilityLabel:'Save photo-16.png'}).props.onPress());
   expect(NativeModules.BobFiles.save).toHaveBeenCalledWith(`${backend.endpoint}/v1/chats/7/artifacts/${b.data.id}`,'test-token',backend.backendId,'photo-16.png','image/png',1048576);
-  expect(row.findByType(ImageAttachmentStack)).toBe(deck);expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Keep my draft');
+  expect(row.findByType(ImageAttachmentStrip)).toBe(deck);expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Keep my draft');
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -1788,7 +1732,7 @@ test.each(['receipt','receipt-with-file','restore','upload'])('foreground delive
   const url=String(input);requests.push({url,authorization:options?.headers?.Authorization});
   let data:any=[];
   if(url.includes('/operations/')){const persisted=(await readOutbox())[0] as any;expect(persisted.foregroundDeviceId).toBe('old');expect(JSON.stringify(persisted)).not.toContain('token-');if(changeAt.startsWith('receipt'))device='new';data={admission:null};}
-  else if(url.endsWith('/transfer-limits'))data={uploadLimit:1024};
+  else if(url.includes('/transfer-limits'))data={uploadLimit:1024};
   else if(url.includes('/history'))data={backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]};
   else if(url.endsWith('/chats'))data={items:[{id:7,meta:{title:'Identity'}}]};
   else if(url.endsWith('/updates'))data={enabled:false};
@@ -1847,7 +1791,7 @@ test('retrying an earlier attachment during a drain never transfers already-admi
   const url=String(input);let data:any=[];
   if(url.endsWith('/messages')){const id=JSON.parse(options.body).requestId;foregroundPosts.push(id);admissions.add(`${options.headers.Authorization.replace('Bearer ','')}:${id}`);data={status:'placed',entry:42};}
   else if(url.includes('/operations/'))data={admission:null};
-  else if(url.endsWith('/transfer-limits'))data={uploadLimit:1024};
+  else if(url.includes('/transfer-limits'))data={uploadLimit:1024};
   else if(url.includes('/history'))data={backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]};
   else if(url.endsWith('/chats'))data={items:[{id:7,meta:{title:'Ownership'}}]};
   else if(url.endsWith('/updates'))data={enabled:false};
@@ -1893,7 +1837,7 @@ test.each(['unsent','bound'])('restored %s foreground text stays foreground behi
   const url=String(input);let data:any=[];
   if(url.endsWith('/messages')){posts.push(JSON.parse(options.body).requestId);data={status:'placed',entry:posts.length+40};}
   else if(url.includes('/operations/')){if(url.endsWith('/attachment'))await gate;data={admission:null};}
-  else if(url.endsWith('/transfer-limits'))data={uploadLimit:1024};
+  else if(url.includes('/transfer-limits'))data={uploadLimit:1024};
   else if(url.includes('/history'))data={backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]};
   else if(url.endsWith('/chats'))data={items:[{id:7,meta:{title:'Foreground'}}]};
   else if(url.endsWith('/updates'))data={enabled:false};
@@ -2075,7 +2019,7 @@ test('a delayed skill archive cannot clear a newer editor draft, and returning k
  }finally{await act(async()=>tree.unmount());}
 },15000);
 
-test('library load failure leaves Skills and instruction editors unavailable until an explicit retry',async()=>{
+test('library load failure leaves Skills unavailable until an explicit retry',async()=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
@@ -2087,9 +2031,9 @@ test('library load failure leaves Skills and instruction editors unavailable unt
   await navigateTo(tree,'Settings');await act(async()=>press('Skills'));
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Retry loading'}).length).toBeGreaterThan(0);
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Save skill'})).toHaveLength(0);
-  await act(async()=>press('Back to previous menu'));await act(async()=>press('Instructions & templates'));
+  await act(async()=>press('Retry loading'));
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Retry loading'}).length).toBeGreaterThan(0);
-  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Save instructions'})).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Save skill'})).toHaveLength(0);
  }finally{await act(async()=>tree.unmount());}
 },15000);
 
@@ -2245,3 +2189,127 @@ test('restoring a same-numbered session cannot clear another workstation trash r
   await navigateTo(tree,'Terminal');expect(activeRoot(tree).findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(false);
  }finally{if(tree)await act(async()=>tree.unmount());}
 },15000);
+
+describe('authoritative owner-message image association',()=>{
+ const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
+ const photo=(id:number,conversationId=7)=>({id,kind:'bob.artifact',data:{id:`a841d08a-8b83-42cd-b8a7-${String(id).padStart(12,'0')}`,conversationId,name:`photo-${id}.png`,mime:'image/png',size:12,sha256:'a'.repeat(64)}});
+ const requestId='5aaee20e-e260-4403-80da-b97ce80664a1';
+ async function setup(initial:any[],queued?:any,support?:boolean){
+  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
+  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
+  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={preview:jest.fn(async()=>{}),save:jest.fn(async()=>{}),removeAttachment:jest.fn(async()=>{}),restoreAttachment:jest.fn(async()=>{}),uploadAttachment:jest.fn(async()=>{}),savedAttachmentFolder:jest.fn(async()=>null)};delete NativeModules.BobOutbox;
+  if(queued){const box=new MessageOutbox();await box.ready;await box.add(queued);}
+  let entries=initial,snapshot:((event:any)=>void)|undefined;
+  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
+  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any,init:any)=>{const url=String(input),data=url.includes('/operations/')?{admission:null}:url.endsWith('/messages')&&init?.method==='POST'?{status:'placed',entry:10}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:entries}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Photos'}}]}:url.endsWith('/updates')?{enabled:false}:url.includes('/transfer-limits')?{uploadLimit:1048576,...(support&&url.includes('messageAttachments=1')?{messageAttachments:1}:{})}:[];return{ok:true,status:200,json:async()=>data} as Response;});
+  let tree!:Renderer.ReactTestRenderer;
+  const mount=async()=>{await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);};await mount();
+  return {get tree(){return tree;},publish:async(next:any[])=>{entries=next;await act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':{}}}})}));},reload:async()=>{await act(async()=>tree.unmount());await mount();},close:async()=>act(async()=>tree.unmount())};
+ }
+ test('confirmed multiple images live in their originating bubble across reloads, without adjacency or source rows',async()=>{
+  const {ImageAttachments}=require('../components/image-attachments'),{ImageAttachmentStrip}=require('../components/image-attachment-strip');
+  const one=photo(1),two=photo(4),independent=photo(3),cross=photo(5,8),message={id:9,kind:'bob.user',data:{requestId,text:'These two',attachments:[two.data,one.data]}};
+  const app=await setup([one,{id:2,kind:'bob.user',data:{text:'Not the owner'}},independent,two,cross,message]);
+  try{
+   const assertAssociated=()=>{
+    const root=activeRoot(app.tree),row=root.findByProps({testID:'history-entry-9'}),group=row.findByType(ImageAttachments);
+    expect(row.findByType(ChatBubble).props.variant).toBe('owner');expect(group.props.artifacts.map((file:any)=>file.id)).toEqual([two.data.id,one.data.id]);
+    expect(row.findByType(ImageAttachmentStrip).props.images).toHaveLength(2);
+    for(const id of [1,4])expect(root.findAllByProps({testID:`history-entry-${id}`})).toHaveLength(0);
+    expect(root.findByProps({testID:'history-entry-3'})).toBeDefined();expect(root.findByProps({testID:'history-entry-5'})).toBeDefined();
+   };
+   assertAssociated();await app.reload();assertAssociated();
+   // A message's validated metadata suffices when source artifact pages are absent.
+   await app.publish([message]);await app.reload();
+   expect(activeRoot(app.tree).findByProps({testID:'history-entry-9'}).findByType(ImageAttachments).props.artifacts).toHaveLength(2);
+  }finally{await app.close();}
+ });
+ test('optimistic uploads transition within the same message cell without duplicates, losing delivery status, or borrowing unrelated uploads',async()=>{
+  const {ImageAttachments}=require('../components/image-attachments'),{OutgoingAttachments}=require('../components/outgoing-attachments');
+  const one=photo(1),two=photo(2),other=photo(3),foreign=photo(4,8),localId=-123;
+  const queued={id:requestId,scope:`${backend.backendId}:7`,backend,chat:7,localId,afterEntryId:0,rejected:true,message:{requestId,text:'Photos pending',mode:'followUp',allowSubagents:true},files:[one,two].map(entry=>({id:entry.data.id,name:entry.data.name,mime:entry.data.mime,uri:'file:///photo'}))};
+  const app=await setup([],queued);
+  try{
+   let root=activeRoot(app.tree),row=root.findByProps({testID:`history-entry-${localId}`});
+   expect(row.findByType(OutgoingAttachments).props.remoteArtifactIds).toEqual([]);expect(row.findAll(node=>node.type===View&&node.props.accessibilityRole==='progressbar')).toHaveLength(2);
+   await app.publish([one,other,foreign]);root=activeRoot(app.tree);row=root.findByProps({testID:`history-entry-${localId}`});
+   expect(row.findByType(ImageAttachments).props.artifacts.map((file:any)=>file.id)).toEqual([one.data.id]);
+   expect(row.findByType(OutgoingAttachments).props.remoteArtifactIds).toEqual([one.data.id,other.data.id]);expect(row.findAll(node=>node.type===View&&node.props.accessibilityRole==='progressbar')).toHaveLength(1);
+   expect(row.findAllByType(require('../components/attachment-strip').AttachmentStrip)).toHaveLength(1);
+   expect(root.findAllByProps({testID:'history-entry-1'})).toHaveLength(0);expect(root.findByProps({testID:'history-entry-3'})).toBeDefined();expect(root.findByProps({testID:'history-entry-4'})).toBeDefined();
+   const confirmed={id:10,kind:'bob.user',data:{requestId,text:'Photos pending',attachments:[one.data,two.data]}};
+   await app.publish([one,two,other,foreign,confirmed]);root=activeRoot(app.tree);
+   const delivered=root.findByProps({testID:'history-entry-10'});expect(delivered).toBe(row);expect(delivered.findByType(ImageAttachments).props.artifacts).toHaveLength(2);
+   expect(root.findAllByProps({testID:`history-entry-${localId}`})).toHaveLength(0);expect(delivered.findAllByType(OutgoingAttachments)).toHaveLength(0);
+   expect(root.findAllByProps({testID:'history-entry-2'})).toHaveLength(0);expect(NativeModules.BobFiles.preview).not.toHaveBeenCalled();
+   await app.reload();expect(activeRoot(app.tree).findByProps({testID:'history-entry-10'}).findByType(ImageAttachments).props.artifacts).toHaveLength(2);
+  }finally{await app.close();}
+ });
+ test.each([true,false])('real foreground delivery negotiates attachment IDs with supporting backend=%s',async(support)=>{
+  const one=photo(1),two=photo(2),queued={id:requestId,scope:`${backend.backendId}:7`,backend,chat:7,localId:-123,foregroundOnly:true,foregroundUnsent:true,message:{requestId,text:'Upload these',mode:'followUp',allowSubagents:true,...(!support?{attachmentIds:[one.data.id]}:{})},files:[one,two].map(entry=>({id:entry.data.id,name:entry.data.name,mime:entry.data.mime,uri:'file:///photo'}))};
+  const app=await setup([],queued,support);
+  try{
+   const posts=jest.mocked(fetch).mock.calls.filter(([url,init])=>String(url).endsWith('/messages')&&init?.method==='POST');expect(posts).toHaveLength(1);
+   const message=JSON.parse(posts[0][1]!.body as string);expect(message.attachmentIds).toEqual(support?[one.data.id,two.data.id]:undefined);
+   expect(NativeModules.BobFiles.uploadAttachment).toHaveBeenCalledTimes(2);
+   expect(jest.mocked(fetch).mock.calls.some(([url])=>String(url).endsWith('/transfer-limits?messageAttachments=1'))).toBe(true);
+  }finally{await app.close();}
+ });
+ test('late preview credential completion and stale callbacks cannot open images from a retired conversation',async()=>{
+  const {ImageAttachments}=require('../components/image-attachments'),one=photo(1),message={id:9,kind:'bob.user',data:{requestId,text:'My image',attachments:[one.data]}};
+  const app=await setup([message]);
+  try{
+   const first=activeRoot(app.tree),group=first.findByProps({testID:'history-entry-9'}).findByType(ImageAttachments),stale=group.props.onOpen;
+   let finish!:(value:any)=>void;
+   (Keychain.getGenericPassword as jest.Mock).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+   await act(async()=>stale(one.data));expect(finish).toBeDefined();
+   await act(async()=>first.findByType(AgentsScreen).props.onOpenSession(8));expect(activeRoot(app.tree)).not.toBe(first);
+   await act(async()=>finish({username:'test-device',password:'test-token'}));
+   await act(async()=>stale(one.data));expect(NativeModules.BobFiles.preview).not.toHaveBeenCalled();
+  }finally{await app.close();}
+ });
+
+ const press=async(app:{tree:Renderer.ReactTestRenderer},label:string)=>act(async()=>{app.tree.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();});
+ const pick=async(app:{tree:Renderer.ReactTestRenderer},files:any[])=>{
+  await press(app,'Chat actions');await act(async()=>app.tree.root.findByType(require('../components/plus-menu').PlusMenu).props.onFiles());
+  await act(async()=>app.tree.root.findByType(require('../components/attachment-picker').AttachmentPicker).props.onAdd(files));
+ };
+ test.each(['oversized','delegation'])('%s send is rejected before enqueue and retains all text/files for correction',async(kind)=>{
+  const app=await setup([],undefined,true),alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+  const files=Array.from({length:kind==='oversized'?33:1},(_,i)=>{const file=photo(i+1).data;return {...file,uri:'file:///draft'};});
+  try{
+   // Each picker selection is individually legal; the total must be checked.
+   await pick(app,files.slice(0,20));if(files.length>20)await pick(app,files.slice(20));
+   const editor=activeRoot(app.tree).findByProps({accessibilityLabel:'Message draft'}),text=kind==='oversized'?'Keep all my photos':'/delegation auto on';
+   await act(async()=>editor.props.onChangeText(text));await press(app,'Send message');
+   expect(editor.props.value).toBe(text);expect(activeRoot(app.tree).findByProps({testID:'draft-attachment-previews'}).findAllByType(require('../components/attachment-thumbnail').AttachmentThumbnail)).toHaveLength(files.length);
+   expect(alert).toHaveBeenCalledWith('Bob',expect.stringMatching(kind==='oversized'?/at most 32/:/text-only/));
+   expect(await readOutbox()).toEqual([]);expect(NativeModules.BobFiles.uploadAttachment).not.toHaveBeenCalled();expect(jest.mocked(fetch).mock.calls.filter(([url,init])=>String(url).endsWith('/messages')&&init?.method==='POST')).toHaveLength(0);
+   if(kind==='oversized')await press(app,'Remove photo-33.png');else await act(async()=>editor.props.onChangeText('Photos, not a command'));
+   await press(app,'Send message');
+   const posts=jest.mocked(fetch).mock.calls.filter(([url,init])=>String(url).endsWith('/messages')&&init?.method==='POST');expect(posts).toHaveLength(1);expect(JSON.parse(posts[0][1]!.body as string).attachmentIds).toHaveLength(kind==='oversized'?32:1);
+  }finally{await app.close();}
+ });
+ test('persisted oversized rejection can remove an attachment and retry the same identity, without uploading before recovery',async()=>{
+  const files=Array.from({length:33},(_,i)=>({...photo(i+1).data,uri:'file:///draft'})),queued={id:requestId,scope:`${backend.backendId}:7`,backend,chat:7,localId:-123,foregroundOnly:true,foregroundUnsent:true,rejected:true,message:{requestId,text:'Recover these photos',mode:'followUp',allowSubagents:true},files};
+  const app=await setup([],queued,true);
+  try{
+   await press(app,'Retry sending');expect(NativeModules.BobFiles.uploadAttachment).not.toHaveBeenCalled();
+   const saved=await readOutbox() as any[];expect(saved[0]).toMatchObject({id:requestId,rejected:true,attachmentRecovery:true});expect(saved[0].files).toHaveLength(33);
+   await app.reload();await press(app,'Remove photo-33.png from unsent message');
+   expect((await readOutbox() as any[])[0].files).toHaveLength(32);expect(NativeModules.BobFiles.removeAttachment).toHaveBeenCalledWith(files[32].id);await press(app,'Retry sending');
+   const posts=jest.mocked(fetch).mock.calls.filter(([url,init])=>String(url).endsWith('/messages')&&init?.method==='POST');expect(posts).toHaveLength(1);const message=JSON.parse(posts[0][1]!.body as string);expect(message.requestId).toBe(requestId);expect(message.attachmentIds).toHaveLength(32);expect(NativeModules.BobFiles.uploadAttachment).toHaveBeenCalledTimes(32);
+  }finally{await app.close();}
+ });
+
+ test('historical recovery flag with missing POST evidence never exposes removal, even after a negative receipt lookup',async()=>{
+  const files=Array.from({length:33},(_,i)=>({...photo(i+1).data,uri:'file:///draft'})),queued={id:requestId,scope:`${backend.backendId}:7`,backend,chat:7,localId:-123,foregroundOnly:true,foregroundDeviceId:'test-device',attempts:1,attachmentRecovery:true,rejected:true,message:{requestId,text:'An old POST may still arrive',mode:'followUp',allowSubagents:true},files};
+  const app=await setup([],queued,true);
+  try{
+   const removals=()=>activeRoot(app.tree).findAll(node=>typeof node.props.accessibilityLabel==='string'&&node.props.accessibilityLabel.endsWith('from unsent message'));
+   expect(removals()).toHaveLength(0);await press(app,'Retry sending');expect(removals()).toHaveLength(0);
+   const stored=(await readOutbox() as any[])[0];expect(stored.uncertain).toBe(true);expect(stored.files).toHaveLength(33);expect(NativeModules.BobFiles.removeAttachment).not.toHaveBeenCalled();expect(NativeModules.BobFiles.uploadAttachment).not.toHaveBeenCalled();
+  }finally{await app.close();}
+ });
+
+});

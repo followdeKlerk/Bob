@@ -1,4 +1,5 @@
-import {MessageOutbox,type OutgoingMessage} from './message-outbox';
+import {attachmentMessageProblem} from '../../src/contracts';
+import {MessageOutbox,editableUnsentAttachments,type OutgoingMessage} from './message-outbox';
 import {retryDelay,retryableError} from './network-policy';
 type Backend=OutgoingMessage['backend'];
 type Port={
@@ -58,14 +59,33 @@ export class OutboxDelivery {
       const deviceId=await this.port.deviceId(backend);
       if(!deviceId)throw Error('Waiting for device identity; pair again if the credential is missing');
       // No foreground request (including receipt lookup) precedes this write.
-      await this.box.update(item.id,{foregroundDeviceId:deviceId,foregroundUnsent:undefined});
-      item={...item,foregroundDeviceId:deviceId,foregroundUnsent:undefined};
+      await this.box.update(item.id,{foregroundDeviceId:deviceId,foregroundUnsent:undefined,messagePost:'never'});
+      item={...item,foregroundDeviceId:deviceId,foregroundUnsent:undefined,messagePost:'never'};
      }
      admission=(await this.port.request(`chats/${item.chat}/operations/${item.id}`,'GET',undefined,backend,item.foregroundDeviceId!)).admission;
     }
     if(!background&&!admission&&!item.admitted){
+     const problem=attachmentMessageProblem(item.message.text,item.files.length);
+     if(problem){
+      if(!editableUnsentAttachments(item))throw deliveryUnconfirmed('An earlier POST may still be in flight. Attachments cannot be edited without positive never-sent or definitive rejection evidence. Keep checking the original delivery.');
+      // A negative lookup alone proves nothing about delayed POSTs. Only
+      // durable positive evidence permits edits; reconciliation still wins.
+      await this.box.update(item.id,{rejected:true,uncertain:false,attachmentRecovery:true,lastError:problem,retryAt:undefined,retryAfterAt:undefined});blocked.add(item.scope);continue;
+     }
      if(item.files.length)await this.port.upload(item,backend);
-     admission=await this.port.request(`chats/${item.chat}/messages`,'POST',item.message,backend,item.foregroundDeviceId!);
+     const priorSafe=editableUnsentAttachments(item);
+     // Write-ahead fence: a crash/lost response is forever possibly admitted
+     // until a receipt or an unambiguous rejection of the ONLY attempt exists.
+     await this.box.update(item.id,{messagePost:'possible',attachmentRecovery:undefined});
+     item={...item,messagePost:'possible',attachmentRecovery:undefined};
+     try{admission=await this.port.request(`chats/${item.chat}/messages`,'POST',item.message,backend,item.foregroundDeviceId!);}
+     catch(error){
+      // A later rejected retry cannot rule out a delayed earlier POST. Never
+      // infer this from an error string, a timeout, or an old attempts counter.
+      const status=(error as {httpStatus?:number}).httpStatus;
+      if(priorSafe&&status!==undefined&&[400,403,404,409,410,412,413,415,422].includes(status)&&!(error as {deliveryUnconfirmed?:boolean}).deliveryUnconfirmed)await this.box.update(item.id,{messagePost:'rejected'});
+      throw error;
+     }
     }
     if(admission){
      if(typeof admission!=='object'||typeof admission.status!=='string'||(admission.entry!==undefined&&(!Number.isSafeInteger(admission.entry)||admission.entry<=0)))throw Error('Invalid delivery receipt');

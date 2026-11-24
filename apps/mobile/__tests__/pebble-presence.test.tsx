@@ -1,3 +1,4 @@
+jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 jest.mock('react-native-reanimated',()=>({
  __esModule:true,default:{createAnimatedComponent:(component:any)=>component},
  useSharedValue:(value:any)=>require('react').useRef({value}).current,
@@ -142,7 +143,7 @@ test('real observed activities drive ribbon families, including silent idle and 
   expect(observed.phase).toBe(phase);
   expect(tree.root.findByType(PebbleBob).props).toMatchObject({active:true,phase,scope:'real'});
   expect(WISP_FAMILIES[observed.phase]).toBe(screen);
-  expect(tree.root.findByProps({testID:"wisp-ribbon"})).toBeDefined();
+  expect(tree.root.findByProps({testID:"agent-avatar"})).toBeDefined();
   expect(jest.mocked(Animated.loop)).not.toHaveBeenCalled();
   if(phase!=='idle')factual(tree,observed.text);
  }

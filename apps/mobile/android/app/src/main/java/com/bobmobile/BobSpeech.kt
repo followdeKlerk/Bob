@@ -278,7 +278,11 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
             var result = TextToSpeech.ERROR
             if (!admission.admit(ticket) {
                 engineLease.markPossibleAudio() // BEFORE the call, including ERROR/throw paths.
-                result = engine?.speak(parts[index], TextToSpeech.QUEUE_FLUSH, null, "$active:$index") ?: TextToSpeech.ERROR
+                // Warm the output route before the first word. Keep the lead-in and
+                // speech under the same admission fence; Stop revokes both together.
+                val currentEngine = engine
+                val ready = if (index == 0) currentEngine?.playSilentUtterance(750L, TextToSpeech.QUEUE_FLUSH, "$active:lead-in") ?: TextToSpeech.ERROR else TextToSpeech.SUCCESS
+                result = if (ready == TextToSpeech.SUCCESS) currentEngine?.speak(parts[index], if (index == 0) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH, null, "$active:$index") ?: TextToSpeech.ERROR else ready
             }) return
             if (result != TextToSpeech.SUCCESS) { fail("The speech engine rejected this reply."); return }
             pending?.resolve(null); pending = null // Admission only; done/error arrives through the listener.

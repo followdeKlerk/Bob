@@ -28,6 +28,7 @@ class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJ
     private val transfers = java.util.concurrent.ConcurrentHashMap<String, Transfer>()
     private var upload: Operation? = null
     private var download: Operation? = null
+    private var agentPhotoPromise: Promise? = null
     private var markdownPromise: Promise? = null
     private var folderPromise: Promise? = null
     private var camera: Triple<File, Long, Promise>? = null
@@ -37,6 +38,16 @@ class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJ
     init {
         context.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, code: Int, result: Int, data: Intent?) {
+                if (code == 2707) {
+                    val promise = agentPhotoPromise ?: return; agentPhotoPromise = null
+                    val uri = data?.data
+                    if (result != Activity.RESULT_OK || uri == null) { promise.resolve(null); return }
+                    Thread {
+                        try { promise.resolve(readAgentPhoto(uri)) }
+                        catch (e: Exception) { promise.reject("agent_photo", e.message ?: "Cannot read agent picture") }
+                    }.start()
+                    return
+                }
                 if (code == 2705) {
                     val promise = folderPromise ?: return; folderPromise = null
                     val uri = data?.data
@@ -304,6 +315,59 @@ class BobFiles(private val context: ReactApplicationContext) : ReactContextBaseJ
                 clipData = android.content.ClipData.newRawUri("Camera photo", uri)
             }, 2706)
         } catch (e: Exception) { camera = null; file?.delete(); promise.reject("camera", e.message ?: "No camera app available") }
+    }
+    /** Read grant stays in this operation. Only a bounded, metadata-free PNG leaves native code. */
+    @ReactMethod fun chooseAgentPhoto(promise: Promise) {
+        val activity = context.currentActivity
+        if (activity == null || agentPhotoPromise != null) { promise.reject("busy", "Picture picker unavailable"); return }
+        try {
+            agentPhotoPromise = promise
+            activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE)
+            }, 2707)
+        } catch (e: Exception) { agentPhotoPromise = null; promise.reject("agent_photo", e.message) }
+    }
+    private fun readAgentPhoto(uri: Uri): String {
+        require(uri.scheme == "content") { "Choose a picture from the system picker" }
+        val input = java.io.ByteArrayOutputStream()
+        context.contentResolver.openInputStream(uri)!!.use { copy(it, input, 10L * 1024 * 1024) }
+        val bytes = input.toByteArray()
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        require(options.outWidth > 0 && options.outHeight > 0 && options.outWidth.toLong() * options.outHeight <= 32000000) { "Choose an image up to 32 megapixels and 10 MB" }
+        var sample = 1
+        while (maxOf(options.outWidth, options.outHeight) / sample > 768) sample *= 2
+        options.inJustDecodeBounds = false; options.inSampleSize = sample
+        val source = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: error("Unsupported picture")
+        val target = android.graphics.Bitmap.createBitmap(192, 192, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val edge = minOf(source.width, source.height)
+            val x = (source.width - edge) / 2; val y = (source.height - edge) / 2
+            android.graphics.Canvas(target).drawBitmap(source, android.graphics.Rect(x, y, x + edge, y + edge), android.graphics.Rect(0, 0, 192, 192), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+            // Encode only IHDR/IDAT/IEND: no EXIF, filenames, text or original bytes.
+            val png = java.io.ByteArrayOutputStream()
+            val out = java.io.DataOutputStream(png)
+            out.write(byteArrayOf(0x89.toByte(), 80, 78, 71, 13, 10, 26, 10))
+            fun chunk(type: String, payload: ByteArray) {
+                val tag = type.toByteArray(Charsets.US_ASCII)
+                out.writeInt(payload.size); out.write(tag); out.write(payload)
+                val crc = java.util.zip.CRC32(); crc.update(tag); crc.update(payload); out.writeInt(crc.value.toInt())
+            }
+            val header = java.io.ByteArrayOutputStream()
+            java.io.DataOutputStream(header).apply { writeInt(192); writeInt(192); write(byteArrayOf(8, 6, 0, 0, 0)) }
+            chunk("IHDR", header.toByteArray())
+            val compressed = java.io.ByteArrayOutputStream()
+            java.util.zip.DeflaterOutputStream(compressed).use { deflater ->
+                val row = IntArray(192)
+                for (yRow in 0 until 192) {
+                    target.getPixels(row, 0, 192, 0, yRow, 192, 1); deflater.write(0)
+                    for (pixel in row) { deflater.write(pixel ushr 16 and 255); deflater.write(pixel ushr 8 and 255); deflater.write(pixel and 255); deflater.write(pixel ushr 24 and 255) }
+                }
+            }
+            chunk("IDAT", compressed.toByteArray()); chunk("IEND", byteArrayOf())
+            val result = png.toByteArray(); require(result.size <= 160000) { "Picture is too large" }
+            return "data:image/png;base64," + android.util.Base64.encodeToString(result, android.util.Base64.NO_WRAP)
+        } finally { source.recycle(); target.recycle() }
     }
     @ReactMethod fun chooseAttachment(limit: Double, promise: Promise) {
         val activity = context.currentActivity

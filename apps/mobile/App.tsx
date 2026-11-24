@@ -10,6 +10,7 @@ import {SchedulesScreen,ScheduleReceipt,ScheduleAlert} from './components/schedu
 import {Text,TextInput} from './components/app-text';
 import {FileAttachment} from './components/file-attachment';
 import {ImageAttachments} from './components/image-attachments';
+import {messageAttachmentRows} from './message-attachment-rows';
 import {imageAttachmentRows,type ImageAttachmentRow} from './image-attachment-rows';
 import {emptyConversationMessage} from './empty-conversation';
 import {readOnlyProfile,conversationProfileRecord,conversationReadOnlyMessage,useConversationProfile,type ChatProfile} from './retired-chat-profile';
@@ -41,7 +42,6 @@ import {MessageEntrance,MessageEntrances} from './components/message-entrance';
 import {KeyboardLayout,KeyboardComposer,KeyboardCapsule,nativeKeyboardLayout} from './components/keyboard-layout';
 import {InlineSurface} from './components/inline-surface';
 import {visualDisplayHeight} from './visual-display-capability';
-import {ConversationSettings,type ConversationChange,type SavedConversationSettings} from './components/conversation-settings';
 import {ThemeProvider} from './theme-provider';
 import {AppearanceSettings} from './components/appearance-settings';
 import {CacheSettings} from './components/cache-settings';
@@ -50,7 +50,7 @@ import {LibraryCard,SkillLibraryList} from './components/library-sections';
 import {cacheGeneration,readChatListCache,writeChatListCache} from './download-cache';
 import {SettingsHome} from './components/settings-home';
 import {SettingsGroup,SettingsRow,SectionHeading,SectionActions,SectionBody,SectionViewport,RoundAction} from './components/section-ui';
-import {Bell,Clock3,Volume2,MapPin,SlidersHorizontal,Download,Stethoscope,Users,BookOpen,FileText,Library,Settings as SettingsIcon} from 'lucide-react-native';
+import {Bell,Clock3,Volume2,MapPin,SlidersHorizontal,Download,Stethoscope,Users,BookOpen} from 'lucide-react-native';
 import {AgentsScreen} from './components/agents-screen';
 import {AgentProfilesScreen} from './components/agent-profiles-screen';
 import {type BottomDestination} from './components/bottom-tabs';
@@ -66,12 +66,12 @@ import {SideDrawer,type SessionAction} from './components/side-drawer';
 import {workstationLabel,cleanWorkstationAlias} from './workstation-label';
 import {WorkstationAliasEditor} from './components/workstation-alias-editor';
 import {useAgentOverview,type AgentSession,type OverviewAgent,type SessionFilter} from './use-agent-overview';
-import {BuildCard} from './components/build-card';
+import {BuildCard,BuildUpdateIndicator,type UpdateIndicatorState} from './components/build-card';
 import {LiveStatus} from './components/live-status';
 import {HindsightActivity,AgentReportActivity,LearningActivity} from './components/passive-activity';
 import {useBuildStatus} from './use-build-status';
 import {OutgoingAttachments} from './components/outgoing-attachments';
-import {visibleOutgoing,mergeOutgoing,outgoingAnchor,outgoingLabel,transcriptKey,type OutgoingMessage} from './message-outbox';
+import {visibleOutgoing,editableUnsentAttachments,mergeOutgoing,outgoingAnchor,outgoingLabel,transcriptKey,type OutgoingMessage} from './message-outbox';
 import {QuestionCard,type Question} from './components/question-card';
 import {NotesScreen} from './components/notes-screen';
 import {DraftInput,composerTransition} from './components/draft-input';
@@ -131,7 +131,7 @@ import {readHistoryCache} from './history-cache';
 import {snapshotPersistence} from './snapshot-persistence';
 import {useKeyboardInset} from './keyboard-inset';
 import { v4 as uuid } from 'uuid';
-import { PairingInvitation, Message, Attachment, TransferLimits, InteractiveSummary, NativeWork } from '../../src/contracts';
+import { PairingInvitation, Message, Attachment, attachmentMessageProblem, TransferLimits, InteractiveSummary, NativeWork } from '../../src/contracts';
 type Entry = ImageAttachmentRow;
 type Chat = { id: number; meta?: { title: string; pinned?:boolean;archived?:boolean;trashed?:boolean;profile?:ChatProfile }; owner?: {conversationId?:number;taskId?:number} };
 // A list/metadata refresh may omit a historical immutable profile. Keep that
@@ -187,9 +187,9 @@ function textOf(value: unknown): string {
       .join('\n');
   return JSON.stringify(value);
 }
-function SessionMain({target,active,command,destination,shell,menuReads,updatesOpen=false,onUpdates,onUpdatesVisible,onEditorReady}:{onEditorReady?:()=>void;updatesOpen?:boolean;menuReads:MenuReadCache;target?:SessionTarget;active:boolean;command:number;destination:SessionDestination;shell:SessionShell;onUpdates?:()=>void;onUpdatesVisible?:(value:{scope:string;visible:boolean})=>void}) {
+function SessionMain({target,active,command,destination,shell,menuReads,updateIndicator,updatesOpen=false,onUpdates,onUpdatesVisible,onEditorReady}:{updateIndicator?:React.ReactNode;onEditorReady?:()=>void;updatesOpen?:boolean;menuReads:MenuReadCache;target?:SessionTarget;active:boolean;command:number;destination:SessionDestination;shell:SessionShell;onUpdates?:()=>void;onUpdatesVisible?:(value:{scope:string;visible:boolean})=>void}) {
   const {backends,setBackends,notifyEnabled,setNotifyEnabled,phoneTools,phoneLocation,keepConnected}=shell;
-  const {outbox,backgroundOutbox,outgoing,outboxError,backgroundReady,drainOutbox,drainLatest,drafts,settingsDrafts,draftAttachments,setDraftAttachments,reportLoaded}=shell.runtime;
+  const {outbox,backgroundOutbox,outgoing,outboxError,backgroundReady,drainOutbox,drainLatest,drafts,draftAttachments,setDraftAttachments,reportLoaded,attachmentCleanup}=shell.runtime;
   const backend=backends.find(value=>value.backendId===target?.backendId),chat=target?.chat;
   const continuous=active&&keepConnected.enabled&&continuousSnapshotSupported();
   const continuousLatest=useRef(continuous);continuousLatest.current=continuous;
@@ -197,6 +197,9 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   const visit=activeVisit.current;
   const mounted=useRef(true);
   useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const attachmentTransport=useRef({key:''});
+  const attachmentTransportKey=JSON.stringify([backend?.backendId,backend?.endpoint,chat]);
+  if(attachmentTransport.current.key!==attachmentTransportKey)attachmentTransport.current={key:attachmentTransportKey};
   const isVisible=()=>mounted.current&&activeVisit.current===visit&&visit.active;
   const setChat=(id:number|undefined)=>{if(backend&&isVisible())shell.selectSession({backendId:backend.backendId,chat:id});};
 
@@ -213,7 +216,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   const sectionOwner=useRef(sectionTransport);sectionOwner.current=sectionTransport;
   const [library,setLibrary]=useScopedSnapshot<any>(sectionTransport);
   const libraryDrafts=useLibraryDrafts(sectionTransport),libraryOps=useLibraryOperations(backend?.backendId??'',sectionTransport);
-  const {instructions,setInstructions,skillName,setSkillName,skillText,setSkillText,skillDescription,setSkillDescription,skillEnabled,setSkillEnabled,skillEditing,setSkillEditing,templateName,setTemplateName,templateText,setTemplateText}=libraryDrafts;
+  const {skillName,setSkillName,skillText,setSkillText,skillDescription,setSkillDescription,skillEnabled,setSkillEnabled,skillEditing,setSkillEditing}=libraryDrafts;
   const [chatListBackend,setChatListBackend]=useState('');
   // Retained sessions each hold their own catalog; confirmed changes must reach
   // every copy without changing ownership or discarding restrictive evidence.
@@ -248,9 +251,6 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     [welcomeHelp, setWelcomeHelp] = useState(false),
     [welcomeManual, setWelcomeManual] = useState(false),
     [screen, setScreen] = useState<string>(()=>destination==='Sessions'?'Agents':destination==='Updates'?'Chat':destination),
-    [chatInstructions, setChatInstructions] = useState(''),
-    [usesDefaultInstructions,setUsesDefaultInstructions]=useState(true),
-    [workingDirectory, setWorkingDirectory] = useState(''),
     [todoText, setTodoText] = useState(''),
     [surfaces, setSurfaces] = useState<{backendId:string; rootScope:string; value:ReturnType<typeof InteractiveSummary.parse>}[]>([]),
     [surfaceError, setSurfaceError] = useState(''),
@@ -442,22 +442,11 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     const confirmed=await libraryOps.mutate(change,()=>request('library','PATCH',change,b),()=>request('library','GET',undefined,b),value=>{if(sectionOwner.current===transport)observeLibrary(value);});
     if(confirmed&&mounted.current&&sectionOwner.current===transport)onConfirmed?.();
   }
-  function saveTemplate(){
-    if(!templateName.trim())throw Error('Name the template');
-    const base=libraryDrafts.templateBase;
-    if(base?.name!==templateName&&Object.hasOwn(library?.templates??{},templateName))throw Error('That template already exists. Choose Edit for it before replacing its message.');
-    return changeLibrary({field:'template',name:templateName,expected:base?.name===templateName?base.value:null,value:templateText},()=>libraryDrafts.acknowledgeTemplate(templateName,templateText));
-  }
   function saveLibrarySkill(){
     const base=libraryDrafts.skillBase;
     if(base?.name!==skillName&&Object.hasOwn(library?.skills??{},skillName))throw Error('That skill already exists. Choose Edit before replacing it.');
     const value={description:skillDescription||skillName,markdown:skillText,enabled:skillEnabled};
     return changeLibrary({field:'skill',name:skillName,expected:base?.name===skillName?base.value:null,value},()=>libraryDrafts.acknowledgeSkill(skillName,value));
-  }
-  function deleteTemplate(name:string,text:string){
-    if(libraryOps.blocked||!isVisible())return;
-    const ticket=sectionRequest.current;
-    Alert.alert('Delete this template?',`Delete “${name}”? This cannot be undone. Your composer draft will not change.`,[{text:'Cancel',style:'cancel'},{text:'Delete template',style:'destructive',onPress:()=>{if(isVisible()&&sectionRequest.current===ticket)run(()=>changeLibrary({field:'template',name,expected:text,value:null}));}}]);
   }
   const run=(f:()=>Promise<void>)=>{if(isVisible())void f().catch(e=>{if(isVisible())Alert.alert('Bob',String(e.message??e));});};
   async function reconcilePending(b=backend,id=chat,current=scope) {
@@ -712,6 +701,8 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   /** The one foreground enqueue path. Voice supplies explicit text and NO draft files. */
   function enqueueChatMessage(text:string,files:DraftAttachment[],mode:'steer'|'followUp',questionId?:string,voiceDeviceId?:string):OutgoingMessage {
     if(!composerReady||!sendReady||!canWriteConversation()||!backend||!chat||pending||pendingOperations.current.has(scope))throw Error('This conversation is not ready to send. Nothing was enqueued.');
+    const attachmentProblem=attachmentMessageProblem(text,files.length);
+    if(attachmentProblem)throw Error(attachmentProblem);
     revokeVoiceVisit(!!voiceDeviceId);
     const current=scope,op=uuid();
     // Voice's captured pairing uses the existing device-bound foreground lane. Native
@@ -783,10 +774,14 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     if(action==='upload'&&!canWriteConversation())return;
     const artifact = action === 'upload' ? undefined : Attachment.parse(raw);
     const destination = artifact?.conversationId ?? chat;
+    const actionScope=scope,actionOwner=attachmentTransport.current;
+    const current=()=>isVisible()&&identity.current===actionScope&&selectedBackend.current===b.backendId&&attachmentTransport.current===actionOwner;
+    if(!current())return;
     const credential = await Keychain.getGenericPassword({ service: `bob.${b.backendId}` });
+    if(!current())return;
     if (!credential) throw Error('Pair again: device credential missing');
     const limits = TransferLimits.parse(await request('transfer-limits', 'GET', undefined, b));
-    if(!isVisible())return;
+    if(!current())return;
     const url = `${b.endpoint}/v1/chats/${destination}/artifacts${artifact ? '/' + artifact.id : ''}`;
     if (action === 'upload') {
       const current=`${b.backendId}:${chat}`;
@@ -868,9 +863,11 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     run(()=>openSection(parent,false));
   }
   async function openSection(name: string,remember=true,refresh=false) {
+    // Retired UI routes must not be revived by a stale navigation callback.
+    if(name==='Prompts'||name==='Conversation settings')return;
     if(remember&&name!==screen)sectionTrail.current.push(screen);
     const b=backend,transport=sectionTransport;
-    const needsLibrary=name==='Skills'||name==='Prompts';
+    const needsLibrary=name==='Skills';
     if(refresh&&b&&needsLibrary)menuReads.invalidate(menuReadScope(b),'library');
     const cached=b&&needsLibrary?menuReads.peek(menuReadScope(b),'library'):undefined;
     const ticket=++sectionRequest.current;setSectionError('');setSectionLoading(needsLibrary&&!cached);
@@ -882,40 +879,13 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     // exposing the old Chat for several frames (physical216, three repeats).
     if(name==='Notes'&&active)shell.reportVisible({scope:target?sessionKey(target):'',screen:name,drawer:false,ordinaryChat,child,activeAgentCount:activeAgents.length,requests:view?.docs['bob.phone-tools']?.requests});
     try{
-    if (name === 'Prompts' || name === 'Skills') {
+    if (name === 'Skills') {
       const {value:l} = await readLibrary(b);
       if (!isVisible()||sectionOwner.current!==transport||sectionRequest.current!==ticket) return;
       observeLibrary(l);
     }
     }catch(e){if(isVisible()&&sectionOwner.current===transport&&sectionRequest.current===ticket)setSectionError(String((e as Error).message??e));}
     finally{if(isVisible()&&sectionOwner.current===transport&&sectionRequest.current===ticket)setSectionLoading(false);}
-  }
-  async function loadConversationSettings():Promise<SavedConversationSettings>{
-    const b=backend,id=chat,current=scope,ticket=sectionRequest.current;
-    if(!b||!id||!canWriteConversation(current))throw Error('Conversation settings are unavailable or fixed for this chat.');
-    const configured=await request(`chats/${id}/configure`,'GET',undefined,b);
-    if(identity.current!==current||sectionRequest.current!==ticket)throw Error('Conversation changed. Reopen settings.');
-    if(typeof configured?.cwd!=='string'||!(configured.instructions===null||typeof configured.instructions==='string'))throw Error('Could not load conversation settings. Try again.');
-    const draft=settingsDrafts.view(current,configured);
-    setChatInstructions(draft.instructions??'');setUsesDefaultInstructions(configured.instructions===null);setWorkingDirectory(draft.cwd);
-    return {instructions:configured.instructions,cwd:configured.cwd};
-  }
-  async function saveConversationSettings(change:ConversationChange):Promise<SavedConversationSettings>{
-    const b=backend,id=chat,current=scope,ticket=sectionRequest.current;
-    if(!b||!id||!canWriteConversation(current))throw Error('Conversation settings are unavailable or fixed for this chat.');
-    const submittedDraft=settingsDrafts.capture(current);
-    await request(`chats/${id}/configure`,'PUT',change,b);
-    const observed=await request(`chats/${id}/configure`,'GET',undefined,b);
-    if(typeof observed?.cwd!=='string'||!(observed.instructions===null||typeof observed.instructions==='string'))throw Error('Save could not be confirmed. Reopen settings to check before retrying.');
-    if(('instructions' in change&&(observed.instructions??null)!==change.instructions)||('cwd' in change&&observed.cwd!==change.cwd))throw Error('Save could not be confirmed. Reopen settings to check before retrying.');
-    settingsDrafts.acknowledge(current,'instructions' in change?'instructions':'cwd',submittedDraft);
-    if(identity.current!==current)throw Error('Conversation changed. Reopen settings to check the save.');
-    if(sectionRequest.current!==ticket)return {instructions:observed.instructions,cwd:observed.cwd};
-    // Saving one field must not erase an unsaved edit in the other field.
-    const draft=settingsDrafts.view(current,observed);
-    if('instructions' in change){setChatInstructions(draft.instructions??'');setUsesDefaultInstructions(observed.instructions==null);}
-    if('cwd' in change)setWorkingDirectory(draft.cwd);
-    return {instructions:observed.instructions??null,cwd:observed.cwd??''};
   }
   const agentRegistry=view?.docs['app.subagents']?.agents;
   const savedAgentRuns=view?.docs['bob.saved-agents'] as { name:string;conversationId:number;status?:string }[]|undefined;
@@ -925,7 +895,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
     return [...legacy,...(Array.isArray(savedAgentRuns)?savedAgentRuns:[]).map(({name,...run}):[string,typeof run]=>[name,run])];
   },[ordinaryChat,agentRegistry,savedAgentRuns]);
   const activeAgents=agents.filter(([,agent])=>isActiveSubagent(agent.status));
-  useEffect(()=>{if(active)onUpdatesVisible?.({scope:target?sessionKey(target):'',visible:screen==='Chat'&&!navigationOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen});},[active,command,scope,screen,navigationOpen,actions,drawer,drawingEditor,btwOpen]);
+  useEffect(()=>{if(active)onUpdatesVisible?.({scope:target?sessionKey(target):'',visible:(screen==='Chat'||screen==='Agents')&&!navigationOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen});},[active,command,scope,screen,navigationOpen,actions,drawer,drawingEditor,btwOpen]);
   // The workstation Notes plane is selected from this context. Publish in the
   // layout phase so hiding navigation cannot paint the old Chat underneath
   // before the root switches planes. Identity/revision guards stay in shell.
@@ -984,8 +954,8 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
   },[surfaces,parentLinked.surfaceAnchors,backend?.backendId,chat,scope]);
   const parentImageRows=useRef<{scope:string;rows:readonly ImageAttachmentRow[]}|undefined>(undefined),childImageRows=useRef<{scope:string;rows:readonly ImageAttachmentRow[]}|undefined>(undefined);
   const parentImageScope=JSON.stringify([scope,backend?.endpoint]),childImageScope=JSON.stringify([backend?.backendId,backend?.endpoint,displayedChild]);
-  const parentOutputEntries=useMemo(()=>imageAttachmentRows(replyOutputRows([...parentLinked.entries].reverse(),parentLinked.replyFiles,[...positionedSurfaces].flatMap(([at,items])=>items.map(item=>({id:item.value.id,at,source:parentLinked.originalSurfaceAnchors.get(item.value.id.toLowerCase())??at}))),scope),parentLinked.rawEntries,parentLinked.replyFiles,parentLinked.historyWindows,parentImageRows.current?.scope===parentImageScope?parentImageRows.current.rows:undefined).reverse(),[parentLinked,positionedSurfaces,scope,parentImageScope]);
-  const childOutputEntries=useMemo(()=>imageAttachmentRows(replyOutputRows([...childLinked.entries].reverse(),childLinked.replyFiles),childLinked.rawEntries,childLinked.replyFiles,childLinked.historyWindows,childImageRows.current?.scope===childImageScope?childImageRows.current.rows:undefined).reverse(),[childLinked,childImageScope]);
+  const parentOutputEntries=useMemo(()=>imageAttachmentRows(replyOutputRows(messageAttachmentRows([...parentLinked.entries].reverse(),parentLinked.rawEntries,chat,outgoing,scope),parentLinked.replyFiles,[...positionedSurfaces].flatMap(([at,items])=>items.map(item=>({id:item.value.id,at,source:parentLinked.originalSurfaceAnchors.get(item.value.id.toLowerCase())??at}))),scope),parentLinked.rawEntries,parentLinked.replyFiles,parentLinked.historyWindows,parentImageRows.current?.scope===parentImageScope?parentImageRows.current.rows:undefined).reverse(),[parentLinked,positionedSurfaces,scope,parentImageScope,chat,outgoing]);
+  const childOutputEntries=useMemo(()=>imageAttachmentRows(replyOutputRows(messageAttachmentRows([...childLinked.entries].reverse(),childLinked.rawEntries,displayedChild),childLinked.replyFiles),childLinked.rawEntries,childLinked.replyFiles,childLinked.historyWindows,childImageRows.current?.scope===childImageScope?childImageRows.current.rows:undefined).reverse(),[childLinked,childImageScope,displayedChild]);
   useEffect(()=>{parentImageRows.current={scope:parentImageScope,rows:parentOutputEntries};},[parentImageScope,parentOutputEntries]);
   useEffect(()=>{childImageRows.current={scope:childImageScope,rows:childOutputEntries};},[childImageScope,childOutputEntries]);
   const inlineSurfaceById=useMemo(()=>new Map([...positionedSurfaces.values()].flat().map(item=>[item.value.id,item])),[positionedSurfaces]);
@@ -1074,6 +1044,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
           const peerAdmission=item.kind==='bob.peer-admission';
           const artifact=(item.kind==='bob.artifact'||item.kind==='bob.file')&&Attachment.safeParse(item.data).success;
           const imageGroup=artifact?item.imageAttachments:undefined;
+          const messageImages=item.kind==='bob.user'?item.messageImages:undefined;
           const fallback=()=>textOf(item.data)||'Stored event has no displayable text.';
           const originalText=item.kind==='bob.user'&&item.data&&typeof item.data==='object'&&'text' in item.data&&typeof item.data.text==='string'?item.data.text:undefined;
           const scheduleReceipt=item.kind==='bob.schedule-receipt',scheduleAlert=item.kind==='bob.schedule-alert';
@@ -1088,7 +1059,11 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
           }):[];
           const failed=optimistic?.rejected?optimistic:undefined;
           const assistant=item.kind==='pi.assistant'||item.model?.some(m=>m.role==='assistant');
-          return <View testID={`history-entry-${item.id}`}>{memoryStatus!==undefined?<HindsightActivity entry={item}/>:learningStatus!==undefined?<LearningActivity entry={item}/>:item.kind==='bob.subagent-report'?<AgentReportActivity entry={item}>{body}</AgentReportActivity>:hasInlineChatContent(item)&&<MessageEntrance registry={messageEntrances} id={item.kind==='bob.user'?(item.data as {requestId?:string}|undefined)?.requestId:undefined}><ChatBubble style={imageGroup?{width:'100%'}:undefined} variant={user?'owner':artifact&&item.kind==='bob.artifact'?'upload':'activity'}>{user||assistant||artifact||peerAdmission||scheduleReceipt||scheduleAlert?body:<Disclosure label={attribution.label??item.kind.replace(/^(pi|bob)\./,'').replaceAll('-',' ')}>{body}</Disclosure>}{optimistic&&optimistic.files.length>0&&<OutgoingAttachments item={optimistic} remoteArtifactIds={remoteArtifactIds}/>}{delivery&&<Text accessibilityLiveRegion={item.id<0?'polite':'none'} style={{color:colors.bubbleMuted,fontSize:11,lineHeight:18,minHeight:18,marginTop:6,alignSelf:'flex-end'}}>{delivery}</Text>}{failed&&<View style={{gap:4}}>{!!failed.lastError&&<Text style={{color:colors.bubbleMuted,fontSize:12,lineHeight:19}}>{failed.lastError}</Text>}<Button disabled={!ordinaryChat} label={failed.admitted||failed.uncertain?"Check delivery":"Retry sending"} onPress={()=>run(async()=>{if(!canWriteConversation())return;if(!failed.foregroundUnsent&&!failed.foregroundDeviceId)await backgroundOutbox?.enqueue(failed,true);await outbox.update(failed.id,{rejected:false,attempts:0,retryAt:undefined,retryAfterAt:undefined,lastError:undefined});await drainLatest.current(true,failed.backend.backendId);})}/></View>}</ChatBubble></MessageEntrance>}
+          return <View testID={`history-entry-${item.id}`}>{memoryStatus!==undefined?<HindsightActivity entry={item}/>:learningStatus!==undefined?<LearningActivity entry={item}/>:item.kind==='bob.subagent-report'?<AgentReportActivity entry={item}>{body}</AgentReportActivity>:hasInlineChatContent(item)&&<MessageEntrance registry={messageEntrances} id={item.kind==='bob.user'?(item.data as {requestId?:string}|undefined)?.requestId:undefined}><ChatBubble style={imageGroup||messageImages?.length?{width:'100%'}:undefined} variant={user?'owner':artifact&&item.kind==='bob.artifact'?'upload':'activity'}>{user||assistant||artifact||peerAdmission||scheduleReceipt||scheduleAlert?body:<Disclosure label={attribution.label??item.kind.replace(/^(pi|bob)\./,'').replaceAll('-',' ')}>{body}</Disclosure>}{!!messageImages?.length&&backend&&<ImageAttachments backend={backend} artifacts={messageImages} pendingAttachments={optimistic&&optimistic.files.length>0?<OutgoingAttachments inline item={optimistic} remoteArtifactIds={remoteArtifactIds}/>:undefined} active={active&&(isChild?screen==='Agents':screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor)} fromBob={false} onOpen={image=>run(()=>attachmentAction('preview',image))}/>}
+          {!messageImages?.length&&optimistic&&optimistic.files.length>0&&<OutgoingAttachments item={optimistic} remoteArtifactIds={remoteArtifactIds}/>}{delivery&&<Text accessibilityLiveRegion={item.id<0?'polite':'none'} style={{color:colors.bubbleMuted,fontSize:11,lineHeight:18,minHeight:18,marginTop:6,alignSelf:'flex-end'}}>{delivery}</Text>}{failed&&<View style={{gap:4}}>{failed.attachmentRecovery&&editableUnsentAttachments(failed)&&failed.files.map(file=><Button key={file.id} label={`Remove ${file.name} from unsent message`} disabled={!ordinaryChat} onPress={()=>run(async()=>{
+            if(!canWriteConversation())return;
+            await attachmentCleanup.removeFromMessage(failed.id,file.id,scope);
+          })}/>)}{!!failed.lastError&&<Text style={{color:colors.bubbleMuted,fontSize:12,lineHeight:19}}>{failed.lastError}</Text>}<Button disabled={!ordinaryChat} label={failed.admitted||failed.uncertain?"Check delivery":"Retry sending"} onPress={()=>run(async()=>{if(!canWriteConversation())return;if(!failed.foregroundUnsent&&!failed.foregroundDeviceId)await backgroundOutbox?.enqueue(failed,true);await outbox.update(failed.id,{rejected:false,attachmentRecovery:undefined,attempts:0,retryAt:undefined,retryAfterAt:undefined,lastError:undefined});await drainLatest.current(true,failed.backend.backendId);})}/></View>}</ChatBubble></MessageEntrance>}
           </View>;
         }}
       />
@@ -1121,7 +1096,6 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
                 <Button label="Send after this reply" disabled={!chat||!hasDraft||!!pending} onPress={()=>{setActions(false);run(()=>submit('followUp'));}}/>
               </SettingsGroup>
               <SettingsGroup title="Conversation">
-                <SettingsRow title="Conversation settings" icon={SettingsIcon} disabled={!chat} onPress={()=>{setActions(false);run(()=>openSection('Conversation settings'));}}/>
                 <Disclosure label="Conversation history">
                   <Button label={parentHistory.page?.next?'Load earlier messages':'Load / refresh stored history'} disabled={!chat||!parentHistory.ready||parentHistory.loading} onPress={()=>{setActions(false);run(parentHistory.load);}}/>
                   <Button label="Jump to oldest loaded message" disabled={!chat} onPress={()=>{setActions(false);parentFollow.oldest();}}/>
@@ -1197,7 +1171,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
           </PersistentMotionSurface>
           <KeyboardComposer layout={nativeKeyboardLayout?undefined:composerTransition} testID="chat-composer" pointerEvents={screen==='Chat'&&!composerRecoveryVisible?'box-none':'none'} accessibilityElementsHidden={screen!=='Chat'||composerRecoveryVisible} importantForAccessibility={screen==='Chat'&&!composerRecoveryVisible?'auto':'no-hide-descendants'} onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composer,keyboardInset<=0&&styles.composerCompact,{opacity:screen==='Chat'?1:0,position:'absolute',left:0,right:0,bottom:Math.max(0,keyboardInset-insets.bottom),zIndex:20}]}>
             <View testID="composer-heading" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0&&!voiceGeometry.constrained)setComposerHeadingHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composerHeading,voiceGeometry.constrained&&{height:48}]}>
-              <View style={{flex:1,minWidth:0}}>{voiceGeometry.constrained&&composerNotices.length>0?<ComposerStatusIndicator notices={composerNotices} onOpen={openComposerRecovery}/>:<>{voiceGeometry.constrained&&(attachments.length>0||playbackState.phase==='stop-unconfirmed')&&<Text numberOfLines={1} accessibilityLabel={attachments.length?`${attachments.length} draft attachments retained; previews collapsed during voice`:'Audio recovery'} style={{fontSize:13,lineHeight:18,color:colors.muted}}>{attachments.length?`${attachments.length} attached`:'Audio recovery'}</Text>}{ordinaryChat&&!voiceGeometry.constrained&&<PebblePresence active={active&&screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor&&!(btwOpen&&btwIntent?.scope===scope)} scope={scope} activity={pebbleActivity}/>}{draftError&&<View style={{gap:4}}><Text accessibilityLiveRegion="polite" style={styles.caption}>{draftError==='load'?DRAFT_LOAD_WARNING:DRAFT_SAVE_WARNING}</Text><Button label={draftError==='load'?'Retry loading draft':'Retry saving draft'} onPress={retryComposerDraft}/></View>}{readOnly&&<Text testID="read-only-conversation" style={styles.caption}>{readOnlyMessage}</Text>}{!!chat&&!conversationProfile.known&&!!conversationProfile.error&&<Text style={styles.caption}>{conversationProfile.error}</Text>}</>}</View>
+              <View style={{flex:1,minWidth:0}}>{voiceGeometry.constrained&&composerNotices.length>0?<ComposerStatusIndicator notices={composerNotices} onOpen={openComposerRecovery}/>:<>{voiceGeometry.constrained&&(attachments.length>0||playbackState.phase==='stop-unconfirmed')&&<Text numberOfLines={1} accessibilityLabel={attachments.length?`${attachments.length} draft attachments retained; previews collapsed during voice`:'Audio recovery'} style={{fontSize:13,lineHeight:18,color:colors.muted}}>{attachments.length?`${attachments.length} attached`:'Audio recovery'}</Text>}{ordinaryChat&&!voiceGeometry.constrained&&<PebblePresence active={active&&screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor&&!(btwOpen&&btwIntent?.scope===scope)} scope={scope} identity={view?.docs['bob.agent-identity']} activity={pebbleActivity}/>}{draftError&&<View style={{gap:4}}><Text accessibilityLiveRegion="polite" style={styles.caption}>{draftError==='load'?DRAFT_LOAD_WARNING:DRAFT_SAVE_WARNING}</Text><Button label={draftError==='load'?'Retry loading draft':'Retry saving draft'} onPress={retryComposerDraft}/></View>}{readOnly&&<Text testID="read-only-conversation" style={styles.caption}>{readOnlyMessage}</Text>}{!!chat&&!conversationProfile.known&&!!conversationProfile.error&&<Text style={styles.caption}>{conversationProfile.error}</Text>}</>}</View>
               <IconButton icon={ArrowLeft} label="Back to Sessions" onPress={goSessions}/>
             </View>
             <View ref={plusMenuAnchor} collapsable={false} testID="composer-row" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerRowHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={styles.composerRow}>
@@ -1231,7 +1205,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
         onSelect={entry=>{setDraft(pickerRequest(entry));setSlashDismissed(true);}}
       />}
       {active&&screen==='AgentProfiles'&&backend&&<AgentProfilesScreen key={backend.backendId+'\0'+backend.endpoint} scopeKey={backend.backendId+'\0'+backend.endpoint} request={(path,method,body)=>requestBackend(path,method,body,backend)} onBack={()=>setScreen('Agents')} onStart={id=>{setChat(id);showChat();}} onNewBob={()=>run(newChat)} bottomInset={Math.max(0,keyboardInset-insets.bottom)}/>}
-      {<AgentsScreen scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} onProfiles={()=>{Keyboard.dismiss();setScreen('AgentProfiles');}} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} status={childStatus} loading={agentOverview.loading} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
+      {<AgentsScreen updateIndicator={updateIndicator} scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} onProfiles={()=>{Keyboard.dismiss();setScreen('AgentProfiles');}} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} status={childStatus} loading={agentOverview.loading} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
       <TerminalScreen key={'terminal:'+scope} visible={active&&screen==='Terminal'} bottomInset={Math.max(0,keyboardInset-insets.bottom)} target={backend&&chat?{backendId:backend.backendId,conversationId:chat,title:listedChat?.meta?.title??'Current conversation'}:undefined} workstation={backend?workstationLabel(backend,backends):undefined} allowed={ordinaryChat&&!listedChat?.meta?.trashed&&!listedChat?.owner} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)}/>
       {composerRecoveryVisible&&<ComposerStatusRecovery notices={composerNotices} top={insets.top} bottom={Math.max(0,keyboardInset-insets.bottom)} onClose={()=>{if(composerRecoveryOwner.current===composerRecovery)closeComposerRecovery();}} retry={draftError?{label:draftError==='load'?'Retry loading draft':'Retry saving draft',onPress:()=>{
         if(!recoveryVisible.current||composerRecoveryOwner.current!==composerRecovery||composerRecovery?.visit!==draftVisit.current||!isVisible())return;
@@ -1241,8 +1215,8 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
       {screen!=='Terminal'&&screen!=='Schedules'&&screen!=='Chat'&&screen!=='Notes'&&screen!=='Workstations'&&screen!=='Agents'&&(
         <MenuTheme><MotionSurface transitionKey={screen} testID="section-overlay" style={[StyleSheet.absoluteFill,{backgroundColor:menuColors.background,zIndex:25,bottom:Math.max(0,keyboardInset-insets.bottom)}]}>
           <SectionViewport>
-          <SectionHeading title={screen==='Storage & cache'?'Caching':screen==='Prompts'?'Instructions & templates':screen}/>
-          <SectionBody fadeTop={!['Voice','Conversation settings','Phone & location','Connection','App & updates'].includes(screen)} footer={<SectionActions overlay onBack={backSection}>{(screen==='Skills'||screen==='Prompts')&&<RoundAction label="Refresh library" icon={RefreshCw} disabled={sectionLoading} onPress={()=>run(()=>openSection(screen,false,true))}/>}</SectionActions>}>{clearance=>
+          <SectionHeading title={screen==='Storage & cache'?'Caching':screen}/>
+          <SectionBody fadeTop={!['Voice','Phone & location','Connection','App & updates'].includes(screen)} footer={<SectionActions overlay onBack={backSection}>{screen==='Skills'&&<RoundAction label="Refresh library" icon={RefreshCw} disabled={sectionLoading} onPress={()=>run(()=>openSection(screen,false,true))}/>}</SectionActions>}>{clearance=>
           <ScrollView ref={sectionScroll} testID="section-body" style={{flex:1}} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={[menuStyles.messages,{paddingTop:16,paddingHorizontal:16,paddingBottom:clearance+24,gap:16}]}>
 
           {sectionLoading?<View testID="section-loading-overlay" style={{minHeight:160,alignItems:'center',justifyContent:'center',gap:12}}><ActivityIndicator color={menuColors.accent}/><Text typography="ui" style={menuStyles.caption}>Loading {screen.toLowerCase()}…</Text></View>:<>
@@ -1255,39 +1229,7 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
             <TextInput typography="ui" accessibilityLabel="New todo" style={menuStyles.input} value={todoText} onChangeText={setTodoText} placeholder="Next task" placeholderTextColor={menuColors.muted} />
             <Button menu label="Add todo" disabled={!chat || !todoText.trim()} onPress={() => run(async () => { await request(`chats/${chat}/todos`, 'PUT', { items: [...(view?.docs['bob.todos']?.items ?? []), { text: todoText, done: false }] }); setTodoText(''); })} />
           </View>}
-          {(screen==='Prompts'||screen==='Skills')&&!!libraryOps.message&&<Text typography="ui" accessibilityLiveRegion="polite" style={menuStyles.caption}>{libraryOps.message}</Text>}
-          {screen === 'Prompts' && !sectionError && (
-            <>
-              <LibraryCard title="Default instructions" icon={FileText} description="Defaults for this workstation. Conversation overrides stay separate.">
-              <TextInput
-                typography="ui"
-                multiline
-                style={menuStyles.input}
-                accessibilityLabel="Backend default instructions"
-                value={instructions}
-                onChangeText={setInstructions}
-              />
-              <Button menu
-                label="Save instructions"
-                disabled={libraryOps.blocked||sectionLoading}
-                onPress={()=>run(()=>changeLibrary({field:'instructions',expected:libraryDrafts.instructionBase??library.instructions,value:instructions},()=>libraryDrafts.acknowledgeInstructions(instructions)))}
-              />
-              {libraryDrafts.instructionsDirty&&<Button menu label="Load saved instructions" disabled={libraryOps.pending||sectionLoading} onPress={()=>{const ticket=sectionRequest.current;Alert.alert('Replace this editor draft?','Load the last read saved instructions into this editor? Your unsaved instructions will be replaced.',[{text:'Cancel',style:'cancel'},{text:'Load saved',onPress:()=>{if(isVisible()&&sectionRequest.current===ticket)libraryDrafts.replaceInstructions(instructions,library.instructions);}}]);}}/>}
-              </LibraryCard>
-              <LibraryCard title="Message templates" icon={Library} description="Reusable messages you can edit before sending.">
-              <TextInput typography="ui" accessibilityLabel="Template name" style={menuStyles.input} value={templateName} onChangeText={setTemplateName} placeholder="Template name" placeholderTextColor={menuColors.muted} />
-              <TextInput typography="ui" accessibilityLabel="Template message" style={menuStyles.input} multiline value={templateText} onChangeText={setTemplateText} placeholder="Reusable message; separate from system instructions" placeholderTextColor={menuColors.muted} />
-              <Button menu label="Save message template" disabled={libraryOps.blocked||sectionLoading} onPress={()=>run(async()=>{await saveTemplate();})} />
-              {Object.entries(library?.templates ?? {}).map(([name, text]) => (
-                <View key={name} style={menuStyles.templateRow}>
-                  <Button menu label={`Use template ${name}`} onPress={() => { setDraft(previous => previous ? `${previous}\n\n${String(text)}` : String(text)); showChat(); }} />
-                  <Button menu label={`Edit template ${name}`} onPress={() => { libraryDrafts.editTemplate(name,String(text)); }} />
-                  <Button menu label={`Delete template ${name}`} disabled={libraryOps.blocked||sectionLoading} onPress={()=>deleteTemplate(name,String(text))} />
-                </View>
-              ))}
-              </LibraryCard>
-            </>
-          )}
+          {screen==='Skills'&&!!libraryOps.message&&<Text typography="ui" accessibilityLiveRegion="polite" style={menuStyles.caption}>{libraryOps.message}</Text>}
           {screen === 'Tools' && backend && <ToolsScreen
             presentation={toolsPresentation}
             backendId={backend.backendId}
@@ -1350,15 +1292,6 @@ function SessionMain({target,active,command,destination,shell,menuReads,updatesO
           </>}
           {screen === 'Appearance' && <>
 <AppearanceSettings/>
-          </>}
-          {screen === 'Conversation settings' && <>
-<View style={{gap:8,marginBottom:20}}>
-                <Text typography="ui" style={[menuStyles.caption,{paddingVertical:8}]}>{chats.find(item=>item.id===chat)?.meta?.title??'No conversation selected'} · {backend?workstationLabel(backend,backends):'No workstation'}</Text>
-                {readOnly&&<Text typography="ui" style={menuStyles.caption}>{readOnlyMessage}</Text>}
-                {!!chat&&!conversationProfile.known&&!!conversationProfile.error&&<Text typography="ui" style={menuStyles.caption}>{conversationProfile.error}</Text>}
-                {chat&&ordinaryChat&&<ConversationSettings standalone key={scope} instructions={chatInstructions} folder={workingDirectory} inherited={usesDefaultInstructions} onInstructionsChange={value=>{settingsDrafts.edit(scope,'instructions',value);setChatInstructions(value);}} onFolderChange={value=>{settingsDrafts.edit(scope,'cwd',value);setWorkingDirectory(value);}} onLoad={loadConversationSettings} onSave={saveConversationSettings}/>}
-                {!chat&&<Text typography="ui" style={[menuStyles.caption,{paddingVertical:14}]}>Select a session to edit its settings.</Text>}
-              </View>
           </>}
           {screen === 'Notifications' && <>
 <SettingsGroup title="Notifications">
@@ -1462,6 +1395,7 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
   const keyboardInset=useKeyboardInset();
   const [updateSurface,setUpdateSurface]=useState<{scope:string;visible:boolean}>();
   const [management,setManagement]=useState<string>();
+  const [updateIndicator,setUpdateIndicator]=useState<{scope:string;state:UpdateIndicatorState|undefined}>();
   const [updatePresentation,setUpdatePresentation]=useState<{scope:string;visible:boolean}>();
   const updateScope=backend?JSON.stringify([backend.backendId,backend.endpoint]):'';
   const updateIdentity=useRef({scope:updateScope});if(updateIdentity.current.scope!==updateScope)updateIdentity.current={scope:updateScope};
@@ -1475,6 +1409,9 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
       return previous?.scope===updateScope&&previous.visible===visible?previous:{scope:updateScope,visible};
     });
   },[updateScope,updateVisit]);
+  const onUpdateIndicator=useCallback((state:UpdateIndicatorState|undefined)=>{
+    if(updateIdentity.current===updateVisit)setUpdateIndicator({scope:updateScope,state});
+  },[updateScope,updateVisit]);
   const chatUpdatesVisible=updateSurface?.scope===selection.deck.active&&updateSurface.visible;
   const openUpdates=()=>{if(backend)setManagement(updateScope);};
   if(!shell.ready)return <StartupRecovery error={shell.startupError} onRetry={shell.retryStartup}/>;
@@ -1484,10 +1421,10 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
     // Keep identical native viewport geometry while hidden. Visibility belongs
     // to a non-animated host, never to a native-driver opacity animation.
     return <View key={key} testID={`session-host:${key}`} collapsable={false} pointerEvents={active?'auto':'none'} accessibilityElementsHidden={!active} importantForAccessibility={active?'auto':'no-hide-descendants'} style={[StyleSheet.absoluteFill,{opacity:active?1:0,zIndex:active?1:0}]}>
-      <AppMotionProvider active={active}><SessionMain onEditorReady={onEditorReady} updatesOpen={updatesOpen} menuReads={menuReads} target={target} active={active} command={active?selection.revision:0} destination={selection.destination} shell={shell} onUpdates={active?openUpdates:undefined} onUpdatesVisible={setUpdateSurface}/></AppMotionProvider>
+      <AppMotionProvider active={active}><SessionMain updateIndicator={active&&updateIndicator?.scope===updateScope?<BuildUpdateIndicator state={updateIndicator.state}/>:undefined} onEditorReady={onEditorReady} updatesOpen={updatesOpen} menuReads={menuReads} target={target} active={active} command={active?selection.revision:0} destination={selection.destination} shell={shell} onUpdates={active?openUpdates:undefined} onUpdatesVisible={setUpdateSurface}/></AppMotionProvider>
     </View>;
   })}{shell.backends.map(backend=><WorkstationNotes key={backend.backendId} backend={backend} shell={shell} active={shell.current?.backendId===backend.backendId&&shell.context?.screen==='Notes'}/>)}
-    {backend&&<BuildCard onVisibilityChange={onUpdateVisibility} backend={backend} state={build.state} error={build.error} focus={manage} active={!!chatUpdatesVisible||manage} keyboardInset={keyboardInset} onDismiss={()=>setManagement(undefined)} onRefresh={build.refresh}/>}
+    {backend&&<BuildCard onIndicatorChange={onUpdateIndicator} onVisibilityChange={onUpdateVisibility} backend={backend} state={build.state} error={build.error} focus={manage} active={!!chatUpdatesVisible||manage} keyboardInset={keyboardInset} onDismiss={()=>setManagement(undefined)} onRefresh={build.refresh}/>}
   </View>;
 }
 /** Read independent startup state concurrently. ThemeProvider still owns the
@@ -1537,7 +1474,6 @@ const stylesTheme = themed(({colors,menuChrome,shadows})=>StyleSheet.create({
   composerCapsuleCompact:{padding:0,gap:0},
   input:{...menuChrome.input,color:colors.foreground,fontSize:15,padding:14,minHeight:50,maxHeight:180,borderRadius:14,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,marginVertical:6},
   row:{flexDirection:'row',gap:8,flexWrap:'wrap'},
-  templateRow:{paddingTop:12,gap:4,borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.subtle},
   overlay:{flex:1,backgroundColor:'#00000088',padding:18,justifyContent:'center'},
   sheet:{height:'80%',width:'100%',maxWidth:760,alignSelf:'center',backgroundColor:colors.background,borderWidth:1,borderColor:colors.border,borderRadius:menuRadii.card,padding:20},
   actionOverlay:{flex:1,justifyContent:'flex-end',backgroundColor:'#00000088'},

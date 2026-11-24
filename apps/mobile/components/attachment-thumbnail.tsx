@@ -9,7 +9,7 @@ import {themed,useTheme,useThemedValue} from '../theme';
 const icons:Record<AttachmentKind,typeof FileText>={image:FileImage,audio:FileAudio,video:FileVideo,apk:Package,pdf:FileType,text:FileText,code:FileCode,archive:FileArchive,document:FileText,sheet:FileSpreadsheet,slides:Presentation,file:File};
 
 export type DraftAttachment={id:string;uri:string;name:string;mime:string;drawingData?:string};
-export function AttachmentThumbnail({name,mime,source,onOpen,openLabel,onRemove,onDetails,onSave,hideFilename=false,disabled=false}:{name:string;mime:string;source?:ImageSourcePropType;onOpen?:()=>void;openLabel?:string;onRemove?:()=>void;onDetails?:()=>void;onSave?:()=>void;hideFilename?:boolean;disabled?:boolean}) {
+export function AttachmentThumbnail({name,mime,source,onOpen,openLabel,onRemove,onDetails,onSave,hideFilename=false,disabled=false,plain=false}:{name:string;mime:string;source?:ImageSourcePropType;onOpen?:()=>void;openLabel?:string;onRemove?:()=>void;onDetails?:()=>void;onSave?:()=>void;hideFilename?:boolean;disabled?:boolean;plain?:boolean}) {
  const {colors}=useTheme();
  const styles=useThemedValue(stylesTheme);
 
@@ -17,12 +17,12 @@ export function AttachmentThumbnail({name,mime,source,onOpen,openLabel,onRemove,
  const [failed,setFailed]=useState(false);
  useEffect(()=>setFailed(false),[source]);
  return <View style={styles.tile}>
-  <Pressable accessibilityRole={onOpen?'button':'image'} accessibilityLabel={openLabel??(hideFilename?(onOpen?'Open attachment':'Attachment'):onOpen?`Open ${name}`:name)} onPress={onOpen} disabled={!onOpen} style={styles.preview}>
+  <Pressable accessibilityRole={onOpen?'button':'image'} accessibilityLabel={openLabel??(hideFilename?(onOpen?'Open attachment':'Attachment'):onOpen?`Open ${name}`:name)} onPress={onOpen} disabled={disabled||!onOpen} accessibilityState={{disabled:disabled||!onOpen}} style={plain?styles.plainPreview:styles.preview}>
    {type.kind==='image'&&source&&!failed?<Image source={source} resizeMode="cover" resizeMethod="resize" style={styles.image} onError={()=>setFailed(true)}/>:<View style={styles.fallback}><TypeIcon size={26} color={colors.foreground}/><Text style={styles.badge}>{type.badge}</Text>{!hideFilename&&<Text numberOfLines={2} style={styles.label}>{name}</Text>}</View>}
   </Pressable>
   {(onDetails||onSave)&&<View style={styles.actions} testID="attachment-actions">
-   {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} style={styles.details}><Info size={15} color={colors.muted}/></Pressable>}
-   {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} style={styles.details}><Download size={15} color={colors.muted}/></Pressable>}
+   {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} disabled={disabled} accessibilityState={{disabled}} style={styles.details}><Info size={15} color={colors.muted}/></Pressable>}
+   {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} disabled={disabled} accessibilityState={{disabled}} style={styles.details}><Download size={15} color={colors.muted}/></Pressable>}
   </View>}
   {onRemove&&<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${name}`} accessibilityState={{disabled}} disabled={disabled} onPress={onRemove} style={styles.remove}><View style={styles.removeCircle}><X size={18} color={colors.foreground}/></View></Pressable>}
  </View>;
@@ -47,6 +47,7 @@ const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  sentRow:{alignSelf:'flex-start'},
  actions:{flexDirection:'row',alignItems:'center',justifyContent:'center'},
  preview:{...menuChrome.card,width:96,height:112,overflow:'hidden',backgroundColor:colors.surface},
+ plainPreview:{width:96,height:112,overflow:'hidden'},
  details:{width:48,height:48,alignItems:'center',justifyContent:'center',marginTop:0},
  image:{width:'100%',height:'100%'},
  fallback:{flex:1,alignItems:'center',justifyContent:'center',padding:8,gap:6},

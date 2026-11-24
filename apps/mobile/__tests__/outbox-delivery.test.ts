@@ -44,7 +44,8 @@ test('one disconnected backend cannot hold up delivery to another backend',async
  const box=new MessageOutbox();await box.ready;await box.add(item('first'));await box.add(item('other',8,other));const io=port();io.backends=()=>[backend,other];
  let fail!:(error:Error)=>void;
  io.request.mockImplementation(async(_path,method,_body,b)=>b.backendId==='one'?new Promise((_,reject)=>{fail=reject;}):method==='POST'?{status:'placed',entry:55}:{admission:null});
- const draining=new OutboxDelivery(box,io).drain();await flush();
+ let finished!:()=>void;const otherDelivered=new Promise<void>(resolve=>{finished=resolve;});io.watch.mockImplementation(async()=>{finished();});
+ const draining=new OutboxDelivery(box,io).drain();await otherDelivered;
  expect(box.items.find(value=>value.id==='other')?.admitted).toBe(true);expect(box.items[0].admitted).toBeUndefined();
  fail(Error('Offline'));await draining;
 });
@@ -181,4 +182,55 @@ test.each([{uncertain:true},{admitted:true}])('a marker never overrides existing
  const box=new MessageOutbox();await box.ready;await box.add({...item(),...unsafe});const io=port();
  await new OutboxDelivery(box,io).drain();expect(io.deviceId).not.toHaveBeenCalled();expect(io.request).not.toHaveBeenCalled();
  expect(box.items[0]).toMatchObject({rejected:true,uncertain:true});
+});
+
+test.each(['oversized','delegation'])('persisted %s attachment send is reconciled before recovery and never uploaded or posted',async(kind)=>{
+ const pending={...item(),files:Array.from({length:kind==='oversized'?33:1},(_,i)=>({id:`file-${i}`,name:`photo-${i}.png`,mime:'image/png',uri:'file:///draft'})),message:{...item().message,text:kind==='oversized'?'photos':'/delegation auto on'}};
+ const box=new MessageOutbox();await box.ready;await box.add(pending);const io=port();await new OutboxDelivery(box,io).drain();
+ expect(io.request.mock.calls.map(call=>call[1])).toEqual(['GET']);expect(io.upload).not.toHaveBeenCalled();expect(io.cleanup).not.toHaveBeenCalled();
+ expect(box.items[0]).toMatchObject({rejected:true,uncertain:false,attachmentRecovery:true});expect(box.items[0].files).toHaveLength(pending.files.length);
+ const reopened=new MessageOutbox();await reopened.ready;expect(reopened.items[0].attachmentRecovery).toBe(true);
+});
+test('oversized historical send with a real admission is never made editable or uploaded again',async()=>{
+ const pending={...item(),files:Array.from({length:33},(_,i)=>({id:`file-${i}`,name:'photo.png',mime:'image/png',uri:'file:///draft'}))};
+ const box=new MessageOutbox();await box.ready;await box.add(pending);const io=port();io.request.mockResolvedValue({admission:{status:'placed',entry:42}});
+ await new OutboxDelivery(box,io).drain();expect(box.items[0]).toMatchObject({admitted:true,entry:42});expect(box.items[0].attachmentRecovery).toBeUndefined();expect(io.upload).not.toHaveBeenCalled();
+});
+test('unconfirmed oversized delivery cannot offer editable attachment recovery without an admission',async()=>{
+ const pending={...item(),foregroundUnsent:undefined,foregroundDeviceId:'old',uncertain:true,files:Array.from({length:33},(_,i)=>({id:`file-${i}`,name:'photo.png',mime:'image/png',uri:'file:///draft'}))};
+ const box=new MessageOutbox();await box.ready;await box.add(pending);const io=port();await new OutboxDelivery(box,io).drain();
+ expect(box.items[0]).toMatchObject({rejected:true,uncertain:true});expect(box.items[0].attachmentRecovery).toBeUndefined();expect(io.upload).not.toHaveBeenCalled();expect(io.request.mock.calls.map(call=>call[1])).toEqual(['GET']);
+});
+
+test('missing receipt cannot unlock a historical bound request whose old POST is still in flight',async()=>{
+ const pending={...item(),foregroundUnsent:undefined,foregroundDeviceId:'old',attempts:1,attachmentRecovery:true,files:Array.from({length:33},(_,i)=>({id:`file-${i}`,name:'photo.png',mime:'image/png',uri:'file:///draft'}))};
+ const box=new MessageOutbox();await box.ready;await box.add(pending);const io=port();let accepted=false,finish!:()=>void;
+ // This represents an older process's delayed POST: its reply was lost and it
+ // has not reached admission when our read-only operation lookup runs.
+ const oldPost=new Promise<void>(resolve=>{finish=()=>{accepted=true;resolve();};});
+ io.request.mockImplementation(async()=>({admission:accepted?{status:'placed',entry:42}:null}));
+ const delivery=new OutboxDelivery(box,io);await delivery.drain();
+ expect(box.items[0]).toMatchObject({rejected:true,uncertain:true});expect(require('../message-outbox').editableUnsentAttachments(box.items[0])).toBe(false);expect(box.items[0].files).toHaveLength(33);expect(io.upload).not.toHaveBeenCalled();
+ finish();await oldPost;await box.update(pending.id,{rejected:false,retryAt:undefined});await delivery.drain({force:true});
+ expect(box.items[0]).toMatchObject({admitted:true,entry:42});expect(box.items[0].files).toHaveLength(33);expect(io.request.mock.calls.every(call=>call[1]==='GET')).toBe(true);
+});
+test('a pre-POST possible marker is durable before transport starts, survives a lost reply, and a later 400 cannot clear it',async()=>{
+ const box=new MessageOutbox();await box.ready;await box.add(item());const io=port();let posts=0;
+ io.request.mockImplementation(async(_path,method)=>{
+  if(method==='GET')return {admission:null};
+  expect((await readOutbox() as OutgoingMessage[])[0].messagePost).toBe('possible');posts++;
+  if(posts===1)throw Error('Reply lost while POST still in flight');throw Object.assign(Error('later rejected request'),{httpStatus:400});
+ });
+ const delivery=new OutboxDelivery(box,io);await delivery.drain();expect(box.items[0].messagePost).toBe('possible');
+ await delivery.drain({force:true});expect(box.items[0]).toMatchObject({messagePost:'possible',rejected:true});expect(require('../message-outbox').editableUnsentAttachments(box.items[0])).toBe(false);
+});
+test('definitive rejection of the only attempted POST permits recovery, but a bound historical attempts=0 request is still unknown',async()=>{
+ const box=new MessageOutbox();await box.ready;await box.add(item());const io=port();io.request.mockImplementation(async(_path,method)=>{if(method==='GET')return {admission:null};throw Object.assign(Error('Invalid request'),{httpStatus:400});});
+ await new OutboxDelivery(box,io).drain();expect(box.items[0].messagePost).toBe('rejected');expect(require('../message-outbox').editableUnsentAttachments(box.items[0])).toBe(true);
+ const historical={...item('historical'),foregroundUnsent:undefined,foregroundDeviceId:'old',attempts:0,attachmentRecovery:true};expect(require('../message-outbox').editableUnsentAttachments(historical)).toBe(false);
+});
+test('failure to durably publish the pre-POST fence prevents the POST entirely',async()=>{
+ const box=new MessageOutbox();await box.ready;await box.add(item());const io=port();
+ (AsyncStorage.setItem as jest.Mock).mockImplementation(async(key:string,value:string)=>{if(key.startsWith('message-outbox:v2:')&&value.includes('"messagePost":"possible"'))throw Error('pre-POST save failed');return storageWrite(key,value);});
+ await expect(new OutboxDelivery(box,io).drain()).rejects.toThrow('pre-POST save failed');expect(io.request.mock.calls.map(call=>call[1])).toEqual(['GET']);expect((await readOutbox() as OutgoingMessage[])[0].messagePost).toBe('never');
 });

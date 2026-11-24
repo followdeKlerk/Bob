@@ -60,11 +60,11 @@ function button(root:Renderer.ReactTestInstance,label:string){
 function list(root:Renderer.ReactTestInstance){return root.findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToOffset==='function')[0];}
 function draft(root:Renderer.ReactTestInstance){return root.findByProps({accessibilityLabel:'Message draft'});}
 function toolHeader(root:Renderer.ReactTestInstance){return root.findAll(node=>node.props.accessibilityLabel==='Tool details: read'&&node.props.accessibilityRole==='button'&&!!node.props.style)[0];}
-async function navigateTo(tree:Renderer.ReactTestRenderer,destination:'Chat'|'Notes'|'Workstations'|'Tools'|'Settings'|'Tasks'){
+async function navigateTo(tree:Renderer.ReactTestRenderer,destination:'Chat'|'Agents'|'Notes'|'Workstations'|'Tools'|'Settings'|'Tasks'){
  for(let i=0;i<10;i++){
   const notes=tree.root.findAll(node=>node.type===View&&typeof node.props.testID==='string'&&node.props.testID.startsWith('workspace-notes:')&&node.props.pointerEvents==='auto')[0];
   const root=notes??activeHost(tree),navigation=root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);
-  if(navigation){if(!navigation.props.open)await act(async()=>button(root,'Menu').props.onPress());await act(async()=>button(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!,destination==='Chat'?'Back to chat':destination).props.onPress());return;}
+  if(navigation){if(!navigation.props.open)await act(async()=>button(root,'Menu').props.onPress());await act(async()=>button(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).at(-1)!,destination==='Chat'?'Back to chat':destination==='Agents'?'Agents and Sessions':destination).props.onPress());return;}
   const agents=activeHost(tree).findByType(AgentsScreen);
   if(destination==='Chat'&&!notes&&!agents.props.visible&&activeHost(tree).findByProps({testID:'chat-viewport'}).props.pointerEvents==='auto')return;
   const label=agents.props.visible&&agents.props.selected?'Back to agent list':root.findAll(node=>node.props.accessibilityLabel==='Back to previous menu'&&typeof node.props.onPress==='function').length?'Back to previous menu':'Back to Sessions';
@@ -982,23 +982,27 @@ test('one update owner survives empty/live and retained-chat switches without re
   const owner=app.tree.root.findByType(BuildCard),reads=app.fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/updates')).length;
   const popup=()=>app.tree.root.findByType(UpdatePopover);
   expect(popup().props.visible).toBe(false);
-  await act(async()=>button(app.tree.root,'App update status').props.onPress());
+  expect(app.tree.root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
+  await navigateTo(app.tree,'Agents');
+  const controls=activeHost(app.tree).findByProps({testID:'sessions-status-controls'});
+  expect(button(controls,'Codex usage limits')).toBeDefined();expect(button(controls,'App update status')).toBeDefined();
+  await act(async()=>button(controls,'App update status').props.onPress());
   expect(popup().props.visible).toBe(true);
-  act(()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Close update bubble').props.onPress());
+  act(()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');
   await openNotification(a,chat);
   const first=host(app.tree,a),history=list(first),editor=draft(first),stream=app.latest(a);
   pauseEarlier(first);const scroll=jest.spyOn(history.instance,'scrollToOffset').mockImplementation(()=>{});
   await act(async()=>editor.props.onChangeText('Keep this update-time draft'));
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280}));
   for(let i=0;i<3;i++){
-   await act(async()=>button(app.tree.root,'App update status').props.onPress());
-   await act(async()=>button(app.tree.root,'Close updates').props.onPress());
+   await navigateTo(app.tree,'Agents');await act(async()=>button(app.tree.root,'App update status').props.onPress());
+   await act(async()=>button(app.tree.root,'Close updates').props.onPress());await navigateTo(app.tree,'Chat');
   }
   await navigateTo(app.tree,'Settings');
   await act(async()=>button(first,'App & updates').props.onPress());
   await act(async()=>button(first,'Build & install').props.onPress());
   expect(popup().props.visible).toBe(true);expect(button(app.tree.root,'Build app')).toBeDefined();
-  await act(async()=>button(app.tree.root,'Close updates').props.onPress());
+  await act(async()=>button(app.tree.root,'Close updates').props.onPress());await navigateTo(app.tree,'Chat');
   await navigateTo(app.tree,'Chat');
   await openNotification(a,8);await openNotification(a,chat);
   expect(app.tree.root.findAllByType(BuildCard)).toHaveLength(1);expect(app.tree.root.findByType(BuildCard)).toBe(owner);
@@ -1012,27 +1016,29 @@ test('one update owner survives empty/live and retained-chat switches without re
 });
 
 // Real section navigation, transport and cache: request totals, not a timing proxy.
-test('library reopen/sibling routes reuse one read; mutation and explicit refresh each force authoritative readback',async()=>{
+test('Skills reopen reuses one library read; mutation and explicit refresh each force authoritative readback',async()=>{
  const app=await mount();
  try{
-  const fetch=app.fetchMock.getMockImplementation()!,requests:string[]=[];let saved={instructions:'Synthetic defaults',templates:{},skills:{}};
-  app.fetchMock.mockImplementation(async(input:any,init:any)=>{if(String(input).endsWith('/library')){requests.push(init.method);if(init.method==='PATCH'){const change=JSON.parse(init.body);if(change.field==='instructions')saved={...saved,instructions:change.value};}return{ok:true,status:200,json:async()=>saved} as Response;}return fetch(input,init);});
+  const fetch=app.fetchMock.getMockImplementation()!,requests:string[]=[];let saved={instructions:'Synthetic defaults',templates:{},skills:{} as Record<string,unknown>};
+  app.fetchMock.mockImplementation(async(input:any,init:any)=>{if(String(input).endsWith('/library')){requests.push(init.method);if(init.method==='PATCH'){const change=JSON.parse(init.body);if(change.field==='skill')saved={...saved,skills:{...saved.skills,[change.name]:change.value}};}return{ok:true,status:200,json:async()=>saved} as Response;}return fetch(input,init);});
   const root=activeHost(app.tree),editor=draft(root),history=list(root),stream=app.latest(a);
   await act(async()=>editor.props.onChangeText('Keep my composer'));
   await navigateTo(app.tree,'Settings');
   expect(root.findAllByType(SettingsHome)).toHaveLength(1);expect(root.findAllByProps({testID:'update-indicator-anchor'})).toHaveLength(0);
   expect(root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
-  await act(async()=>button(root,'Instructions & templates').props.onPress());
-  expect(root.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('Synthetic defaults');
+  await act(async()=>button(root,'Skills').props.onPress());
+  expect(root.findByProps({accessibilityLabel:'Search installed skills'})).toBeDefined();
   await act(async()=>button(root,'Back to previous menu').props.onPress());
   await act(async()=>button(root,'Skills').props.onPress());expect(requests).toEqual(['GET']);
   await act(async()=>button(root,'Back to previous menu').props.onPress());
-  await act(async()=>button(root,'Instructions & templates').props.onPress());expect(requests).toEqual(['GET']);
+  await act(async()=>button(root,'Skills').props.onPress());expect(requests).toEqual(['GET']);
   expect(root.findAllByProps({testID:'section-loading-overlay'})).toHaveLength(0);
-  await act(async()=>root.findByProps({accessibilityLabel:'Backend default instructions'}).props.onChangeText('Updated defaults'));
-  await act(async()=>button(root,'Save instructions').props.onPress());expect(requests).toEqual(['GET','PATCH','GET']);
-  await act(async()=>button(root,'Back to previous menu').props.onPress());await act(async()=>button(root,'Instructions & templates').props.onPress());
-  expect(root.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('Updated defaults');expect(requests).toEqual(['GET','PATCH','GET']);
+  await act(async()=>button(root,'New skill').props.onPress());
+  await act(async()=>{root.findByProps({accessibilityLabel:'Skill name'}).props.onChangeText('example');root.findByProps({accessibilityLabel:'Skill Markdown'}).props.onChangeText('Updated skill');});
+  await act(async()=>button(root,'Save skill').props.onPress());expect(requests).toEqual(['GET','PATCH','GET']);
+  await act(async()=>button(root,'Back to previous menu').props.onPress());
+  await act(async()=>button(root,'Back to previous menu').props.onPress());await act(async()=>button(root,'Skills').props.onPress());
+  expect(button(root,'Edit skill example')).toBeDefined();expect(requests).toEqual(['GET','PATCH','GET']);
   await act(async()=>button(root,'Refresh library').props.onPress());expect(requests).toEqual(['GET','PATCH','GET','GET']);
   await navigateTo(app.tree,'Chat');expect(draft(root)).toBe(editor);expect(editor.props.value).toBe('Keep my composer');expect(list(root)).toBe(history);expect(app.latest(a)).toBe(stream);expect(stream.close).not.toHaveBeenCalled();
  }finally{await app.close();}
@@ -1064,20 +1070,6 @@ test('Tasks navigation shows the active conversation list and writes synthetic e
  }finally{await app.close();}
 });
 
-test('using a template retains the existing composer draft',async()=>{
- const app=await mount();
- try{
-  const fetch=app.fetchMock.getMockImplementation()!;
-  app.fetchMock.mockImplementation(async(input:any,init:any)=>String(input).endsWith('/library')?{ok:true,status:200,json:async()=>({instructions:'',templates:{Example:'Template body'},skills:{}})} as Response:fetch(input,init));
-  const root=activeHost(app.tree),editor=draft(root);
-  await act(async()=>editor.props.onChangeText('Unsent original'));
-  await navigateTo(app.tree,'Settings');
-  await act(async()=>button(root,'Instructions & templates').props.onPress());
-  await act(async()=>button(root,'Use template Example').props.onPress());
-  expect(draft(root)).toBe(editor);
-  expect(editor.props.value).toBe('Unsent original\n\nTemplate body');
- }finally{await app.close();}
-});
 
 test('library in-flight dedup survives route races, offline retry and backend switches without cross-backend content',async()=>{
  const app=await mount();let release:((value:Response)=>void)|undefined;
@@ -1085,22 +1077,22 @@ test('library in-flight dedup survives route races, offline retry and backend sw
   const fetch=app.fetchMock.getMockImplementation()!,reads={a:0,b:0};let offline=true;
   app.fetchMock.mockImplementation(async(input:any,init:any)=>{
    if(String(input).endsWith('/library')){const current=String(input).startsWith(a.endpoint)?'a':'b';reads[current]++;
-    if(current==='b')return{ok:true,status:200,json:async()=>({instructions:'B only',templates:{},skills:{}})} as Response;
+    if(current==='b')return{ok:true,status:200,json:async()=>({instructions:'B only',templates:{},skills:{'B skill':{description:'B',markdown:'B',enabled:true}}})} as Response;
     if(offline)throw Error('Synthetic library offline');
     return new Promise<Response>(resolve=>{release=resolve;});
    }return fetch(input,init);
   });
-  const first=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(first,'Instructions & templates').props.onPress());
+  const first=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(first,'Skills').props.onPress());
   expect(reads.a).toBe(1);expect(button(first,'Retry loading')).toBeDefined();offline=false;
   await act(async()=>button(first,'Retry loading').props.onPress());expect(reads.a).toBe(2);
   expect(first.findAllByProps({testID:'section-loading-overlay'}).length).toBeGreaterThan(0);
   await act(async()=>button(first,'Back to previous menu').props.onPress());await act(async()=>button(first,'Skills').props.onPress());expect(reads.a).toBe(2);
-  await switchBackend(app.tree,b);const second=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(second,'Instructions & templates').props.onPress());
-  expect(reads.b).toBe(1);expect(second.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('B only');
-  await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'A only',templates:{},skills:{}})} as Response));release=undefined;
-  expect(activeHost(app.tree)).toBe(second);expect(second.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('B only');
-  await switchBackend(app.tree,a);await navigateTo(app.tree,'Settings');await act(async()=>button(first,'Instructions & templates').props.onPress());
-  expect(reads.a).toBe(2);expect(first.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('A only');
+  await switchBackend(app.tree,b);const second=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(second,'Skills').props.onPress());
+  expect(reads.b).toBe(1);expect(button(second,'Edit skill B skill')).toBeDefined();
+  await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'A only',templates:{},skills:{'A skill':{description:'A',markdown:'A',enabled:true}}})} as Response));release=undefined;
+  expect(activeHost(app.tree)).toBe(second);expect(button(second,'Edit skill B skill')).toBeDefined();
+  await switchBackend(app.tree,a);await navigateTo(app.tree,'Settings');await act(async()=>button(first,'Skills').props.onPress());
+  expect(reads.a).toBe(2);expect(button(first,'Edit skill A skill')).toBeDefined();
  }finally{if(release)await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'cleanup',templates:{},skills:{}})} as Response));await app.close();}
 });
 
@@ -1176,40 +1168,40 @@ test('update indicator and management revoke native capture; late finals cannot 
   const first=activeHost(app.tree),editor=draft(first),history=list(first),voice=first.findByType(VoiceInputButton),owner=app.tree.root.findByType(BuildCard),stream=app.latest(a);
   await act(async()=>editor.props.onChangeText('Keep typed edits'));const stale=voice.props.onTranscript,retiredVisibility=owner.props.onVisibilityChange;
   const id=await listen();expect(button(first,'Finish dictation')).toBeDefined();
-  await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(popup().props.visible).toBe(true);expect(voice.props.active).toBe(false);expect(native.cancel).toHaveBeenCalledWith(id);
+  await navigateTo(app.tree,'Agents');await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(popup().props.visible).toBe(true);expect(voice.props.active).toBe(false);expect(native.cancel).toHaveBeenCalledWith(id);
   await final(id);await act(async()=>stale('Stale parent result'));expect(editor.props.value).toBe('Keep typed edits');
-  await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());expect(popup().props.visible).toBe(false);expect(voice.props.active).toBe(true);
+  await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');expect(popup().props.visible).toBe(false);expect(voice.props.active).toBe(true);
   await final(id);await act(async()=>stale('Stale result after close'));expect(editor.props.value).toBe('Keep typed edits');expect(native.start).toHaveBeenCalledTimes(1);
   const fresh=await listen();await final(fresh,'fresh final');await final(fresh,'duplicate final');expect(editor.props.value).toBe('Keep typed edits fresh final');
   // The existing Chat actions management route must also cancel a live microphone.
   const managementId=await listen();await act(async()=>button(first,'Chat actions').props.onPress());expect(native.cancel).toHaveBeenCalledWith(managementId);
   await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'More').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Build & install').props.onPress());
   expect(popup().props.visible).toBe(true);expect(button(app.tree.root,'Build app')).toBeDefined();expect(voice.props.active).toBe(false);
-  await final(managementId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());expect(voice.props.active).toBe(true);
+  await final(managementId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');expect(voice.props.active).toBe(true);
   // Explicit Settings management stays open across a same-chat notification.
   await navigateTo(app.tree,'Settings');await act(async()=>button(first,'App & updates').props.onPress());await act(async()=>button(first,'Build & install').props.onPress());
   await openNotification(a,chat);expect(activeHost(app.tree)).toBe(first);expect(popup().props.visible).toBe(true);expect(voice.props.active).toBe(false);
-  await final(managementId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());expect(voice.props.active).toBe(true);
+  await final(managementId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');expect(voice.props.active).toBe(true);
   // A notification can select a retained chat while presentation owns the overlay.
-  await act(async()=>button(app.tree.root,'App update status').props.onPress());
+  await navigateTo(app.tree,'Agents');await act(async()=>button(app.tree.root,'App update status').props.onPress());
   await openNotification(a,8);const second=activeHost(app.tree);expect(second).not.toBe(first);
   expect(first.findByType(VoiceInputButton).props.active).toBe(false);
-  if(popup().props.visible){expect(second.findByType(VoiceInputButton).props.active).toBe(false);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());}
+  if(popup().props.visible){expect(second.findByType(VoiceInputButton).props.active).toBe(false);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');}
   expect(second.findByType(VoiceInputButton).props.active).toBe(true);expect(app.tree.root.findByType(BuildCard)).toBe(owner);
   await final(id);expect(draft(second).props.value).toBe('');
-  const secondId=await listen();await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(native.cancel).toHaveBeenCalledWith(secondId);
+  const secondId=await listen();await navigateTo(app.tree,'Agents');await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(native.cancel).toHaveBeenCalledWith(secondId);
   // Make the original one of the two retained slots before selecting a third chat.
   await openNotification(a,chat);expect(activeHost(app.tree)).toBe(first);
   await openNotification(b,chat);const other=activeHost(app.tree);expect(popup().props.visible).toBe(false);expect(other.findByType(VoiceInputButton).props.active).toBe(true);
   await final(secondId);expect(draft(other).props.value).toBe('');
-  const otherId=await listen();await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(native.cancel).toHaveBeenCalledWith(otherId);
+  const otherId=await listen();await navigateTo(app.tree,'Agents');await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(native.cancel).toHaveBeenCalledWith(otherId);
   await act(async()=>retiredVisibility(false));expect(popup().props.visible).toBe(true);expect(other.findByType(VoiceInputButton).props.active).toBe(false);
-  await final(otherId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());
+  await final(otherId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');
   await act(async()=>retiredVisibility(true));expect(popup().props.visible).toBe(false);expect(other.findByType(VoiceInputButton).props.active).toBe(true);expect(draft(other).props.value).toBe('');
   await openNotification(a,chat);expect(activeHost(app.tree)).toBe(first);expect(draft(first)).toBe(editor);expect(list(first)).toBe(history);expect(editor.props.value).toBe('Keep typed edits fresh final');
-  const resumedId=await listen();await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(native.cancel).toHaveBeenCalledWith(resumedId);
+  const resumedId=await listen();await navigateTo(app.tree,'Agents');await act(async()=>button(app.tree.root,'App update status').props.onPress());expect(native.cancel).toHaveBeenCalledWith(resumedId);
   await act(async()=>retiredVisibility(false));expect(popup().props.visible).toBe(true);expect(voice.props.active).toBe(false); // A→B→A retires the old callback too.
-  await final(resumedId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());expect(voice.props.active).toBe(true);expect(editor.props.value).toBe('Keep typed edits fresh final');
+  await final(resumedId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');expect(voice.props.active).toBe(true);expect(editor.props.value).toBe('Keep typed edits fresh final');
   expect(app.latest(a)).toBe(stream);expect(stream.close).not.toHaveBeenCalled();
   expect(NativeModules.BobFiles.installUpdate).not.toHaveBeenCalled();expect(app.fetchMock.mock.calls.some(([,init])=>init?.method==='POST'&&String(init?.body).includes('app-'))).toBe(false);
  }finally{await app.close();}
@@ -1284,66 +1276,7 @@ test('actual command suggestions cancel capture, fence old generations and never
  }finally{await app.close();}
 });
 
-test('library saves are pending and single-admission; lost responses reconcile without clearing newer text or crossing workstation scope',async()=>{
- const app=await mount();let release:(()=>void)|undefined;
- try{
-  const original=app.fetchMock.getMockImplementation()!,writes:any[]=[];
-  const libraries={[a.backendId]:{instructions:'Defaults A',templates:{keep:'Keep A'},skills:{}},[b.backendId]:{instructions:'Defaults B',templates:{keep:'Keep B'},skills:{}}};
-  app.fetchMock.mockImplementation(async(input:any,init:any)=>{
-   if(String(input).endsWith('/library')){
-    const id=String(input).startsWith(a.endpoint)?a.backendId:b.backendId;
-    if(init.method==='PATCH'){
-     const change=JSON.parse(init.body);writes.push(change);
-     await new Promise<void>(done=>{release=()=>{libraries[id].instructions=change.value;done();};});
-     throw Error('Synthetic response lost after save');
-    }
-    return {ok:true,status:200,json:async()=>JSON.parse(JSON.stringify(libraries[id]))} as Response;
-   }
-   return original(input,init);
-  });
-  const root=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(root,'Instructions & templates').props.onPress());
-  await act(async()=>root.findByProps({accessibilityLabel:'Backend default instructions'}).props.onChangeText('Submitted A'));
-  const save=button(root,'Save instructions').props.onPress;
-  await act(async()=>{save();save();});expect(writes).toEqual([{field:'instructions',expected:'Defaults A',value:'Submitted A'}]);
-  expect(button(root,'Save instructions').props.disabled).toBe(true);expect(button(root,'Save message template').props.disabled).toBe(true);
-  await act(async()=>root.findByProps({accessibilityLabel:'Backend default instructions'}).props.onChangeText('Newer unsaved A'));
-  await act(async()=>release!());release=undefined;
-  expect(root.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('Newer unsaved A');
-  expect(root.findAll(node=>node.props.children==='Saved and checked.').length).toBeGreaterThan(0);
-  await act(async()=>button(root,'Refresh library').props.onPress());expect(root.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('Newer unsaved A');
-  await switchBackend(app.tree,b);const second=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(second,'Instructions & templates').props.onPress());
-  expect(second.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('Defaults B');
-  await switchBackend(app.tree,a);await navigateTo(app.tree,'Settings');await act(async()=>button(root,'Instructions & templates').props.onPress());
-  expect(root.findByProps({accessibilityLabel:'Backend default instructions'}).props.value).toBe('Newer unsaved A');expect(writes).toHaveLength(1);
- }finally{if(release)await act(async()=>release!());await app.close();}
-});
 
-test('template deletion requires destructive confirmation, rejects a stale dialog and sends only the named value',async()=>{
- const app=await mount(),alerts=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
- try{
-  const original=app.fetchMock.getMockImplementation()!,writes:any[]=[];
-  const library={instructions:'Keep instructions',templates:{remove:'Remove this',keep:'Keep this'},skills:{}};
-  app.fetchMock.mockImplementation(async(input:any,init:any)=>{
-   if(String(input).endsWith('/library')){
-    if(init.method==='PATCH'){const change=JSON.parse(init.body);writes.push(change);if(change.value===null)delete (library.templates as any)[change.name];}
-    return {ok:true,status:200,json:async()=>JSON.parse(JSON.stringify(library))} as Response;
-   }
-   return original(input,init);
-  });
-  const root=activeHost(app.tree);await act(async()=>draft(root).props.onChangeText('Keep composer'));
-  await navigateTo(app.tree,'Settings');await act(async()=>button(root,'Instructions & templates').props.onPress());
-  await act(async()=>root.findByProps({accessibilityLabel:'Template message'}).props.onChangeText('Keep unsaved template'));
-  act(()=>button(root,'Delete template remove').props.onPress());expect(writes).toHaveLength(0);
-  const stale=alerts.mock.calls.at(-1)![2]!.find(item=>item.style==='destructive')!;expect(stale.text).toBe('Delete template');
-  await navigateTo(app.tree,'Chat');await act(async()=>stale.onPress!());expect(writes).toHaveLength(0);
-  await navigateTo(app.tree,'Settings');await act(async()=>button(root,'Instructions & templates').props.onPress());
-  act(()=>button(root,'Delete template remove').props.onPress());const confirm=alerts.mock.calls.at(-1)![2]!.find(item=>item.style==='destructive')!;
-  await act(async()=>{confirm.onPress!();confirm.onPress!();});
-  expect(writes).toEqual([{field:'template',name:'remove',expected:'Remove this',value:null}]);
-  expect(library.instructions).toBe('Keep instructions');expect(library.templates).toEqual({keep:'Keep this'});
-  expect(root.findByProps({accessibilityLabel:'Template message'}).props.value).toBe('Keep unsaved template');expect(draft(root).props.value).toBe('Keep composer');
- }finally{await app.close();}
-});
 
 test('skill save and archive use exact reviewed values; failed readback preserves editor and requires refresh',async()=>{
  const app=await mount(),alerts=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
@@ -1445,7 +1378,7 @@ test('persisted Codex limits show both rings and details during refresh; an expl
 
 test('Sessions opens saved Agents, Back returns to its tree, and a direct start opens the targeted chat',async()=>{
  const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
- const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return Promise.resolve({ok:true,status:200,json:async()=>({conversationId:42})} as Response);return previous(url,options);});}});
+ const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles?photos=1'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return Promise.resolve({ok:true,status:200,json:async()=>({conversationId:42})} as Response);return previous(url,options);});}});
  try{
   let root=activeHost(app.tree);expect(root.findByType(AgentsScreen).props.visible).toBe(true);
   await act(async()=>button(root,'Agents').props.onPress());expect(activeHost(app.tree).findByProps({testID:'agent-profiles-screen'})).toBeDefined();
@@ -1459,7 +1392,7 @@ test('Sessions opens saved Agents, Back returns to its tree, and a direct start 
 
 test('a departed workstation cannot be redirected by a late agent start',async()=>{
  let finish!:(response:Response)=>void;const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
- const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return new Promise<Response>(resolve=>{finish=resolve;});return previous(url,options);});}});
+ const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles?photos=1'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return new Promise<Response>(resolve=>{finish=resolve;});return previous(url,options);});}});
  try{
   await act(async()=>button(activeHost(app.tree),'Agents').props.onPress());await act(async()=>{button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress();await Promise.resolve();});expect(finish).toBeDefined();
   // Hardware back is intentionally available while a start is pending.

@@ -1,5 +1,5 @@
 import React from 'react';
-import {Palette,MessageCircle,Bell,Volume2,Smartphone,Wifi,Clock3,Settings,Database,BookOpen,FileText} from 'lucide-react-native';
+import {Palette,Bell,Volume2,Smartphone,Wifi,Clock3,Settings,Database,BookOpen} from 'lucide-react-native';
 import {SettingsGroup,SettingsRow} from './section-ui';
 import {useTheme} from '../theme';
 
@@ -15,13 +15,11 @@ export function SettingsHome({onOpen,readOnly}:{onOpen:(name:string)=>void;readO
    <SettingsRow title="Voice" icon={Volume2} onPress={()=>onOpen('Voice')}/>
   </SettingsGroup>
   <SettingsGroup title="Conversation & tools">
-   <SettingsRow title="Conversation settings" icon={MessageCircle} onPress={()=>onOpen('Conversation settings')}/>
    <SettingsRow title="Schedules" label="Reminders & recurring checks" icon={Clock3} onPress={()=>onOpen('Schedules')}/>
    {!readOnly&&<SettingsRow title="Phone & location" icon={Smartphone} onPress={()=>onOpen('Phone & location')}/>}
   </SettingsGroup>
   {!readOnly&&<SettingsGroup title="Knowledge">
    <SettingsRow title="Skills" icon={BookOpen} onPress={()=>onOpen('Skills')}/>
-   <SettingsRow title="Instructions & templates" icon={FileText} onPress={()=>onOpen('Prompts')}/>
   </SettingsGroup>}
   <SettingsGroup title="App & workstation">
    <SettingsRow title="Connection" icon={Wifi} onPress={()=>onOpen('Connection')}/>

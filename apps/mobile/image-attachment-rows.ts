@@ -3,7 +3,7 @@ import {attachmentType} from './components/attachment-type';
 import type {ReplyEntry} from './chat-replies';
 
 export type ImageArtifact=ReturnType<typeof Attachment.parse>;
-export type ImageAttachmentRow=ReplyEntry&{imageAttachments?:readonly ImageArtifact[]};
+export type ImageAttachmentRow=ReplyEntry&{imageAttachments?:readonly ImageArtifact[];messageImages?:readonly ImageArtifact[]};
 const cached=new WeakMap<ReplyEntry,{members:readonly ReplyEntry[];row:ImageAttachmentRow}>();
 function image(entry:ReplyEntry):ImageArtifact|undefined{
  if(entry.kind!=='bob.artifact'&&entry.kind!=='bob.file')return;

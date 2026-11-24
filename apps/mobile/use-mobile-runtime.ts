@@ -1,3 +1,4 @@
+import {AttachmentCleanup} from './attachment-cleanup';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {SessionDrafts} from './session-drafts';
 import {ConversationSettingsDrafts} from './conversation-settings-draft';
@@ -16,7 +17,7 @@ import {recoverBackgroundOutbox,notificationReplyBarriers} from './recover-backg
 import {syncConnectedNetwork} from './connected-network';
 import {responseData} from './network-policy';
 import {useUpdateNotifications} from './use-update-notifications';
-import {TransferLimits} from '../../src/contracts';
+import {AttachmentTransferLimits} from '../../src/contracts';
 export type Backend={backendId:string;endpoint:string;name:string;alias?:string};
 export async function requestBackend(
     path: string,
@@ -71,6 +72,9 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
     noteLoadedEntries([...loaded.current.values()].reduce((sum,value)=>sum+value,0));
   },[]);
   const [outbox]=useState(()=>new MessageOutbox());
+  const draftFiles=useRef(draftAttachments);draftFiles.current=draftAttachments;
+  const [attachmentCleanup]=useState(()=>new AttachmentCleanup(outbox,()=>Object.values(draftFiles.current).flat().map(file=>file.id),id=>NativeModules.BobFiles.removeAttachment(id)));
+  useEffect(()=>{void attachmentCleanup.drain().catch(()=>{});},[attachmentCleanup,draftAttachments]);
   useEffect(()=>()=>{cancelAttachmentUploads();attachmentProgress.retain([]);},[]);
   const [backgroundOutbox]=useState(()=>NativeModules.BobOutbox?new BackgroundOutbox(NativeModules.BobOutbox as BackgroundPort,async id=>{const value=await readBackendCredential(id);return value?value.password:undefined;}):undefined);
   const [outgoing,setOutgoing]=useState(outbox.items),[outboxError,setOutboxError]=useState<string>();
@@ -119,7 +123,7 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
     deviceId:async b=>{const credential=await Keychain.getGenericPassword({service:`bob.${b.backendId}`});return credential?credential.username:undefined;},
     request:(path,method,body,b,deviceId)=>transport.current.request(path,method,body,b,undefined,deviceId),
     async upload(item,b){
-      const limits=TransferLimits.parse(await transport.current.request('transfer-limits','GET',undefined,b,undefined,item.foregroundDeviceId!));
+      const limits=AttachmentTransferLimits.parse(await transport.current.request('transfer-limits?messageAttachments=1','GET',undefined,b,undefined,item.foregroundDeviceId!));
       for(const file of item.files){
         await NativeModules.BobFiles.restoreAttachment(file.id,file.uri,file.name,file.mime);
         const credential=await Keychain.getGenericPassword({service:`bob.${b.backendId}`});
@@ -127,6 +131,11 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
         if(!credential)throw Error('Device credential unavailable');
         await uploadWithProgress(item,file,`${b.endpoint}/v1/chats/${item.chat}/artifacts?uploadId=${file.id}`,credential.password,limits.uploadLimit);
       }
+      // Old servers ignore the opt-in query and return the old shape. Never send
+      // an unknown strict field to them, even after a server downgrade/retry.
+      const {attachmentIds:_,...legacy}=item.message;
+      const message={...legacy,...(limits.messageAttachments===1?{attachmentIds:item.files.map(file=>file.id)}:{})};
+      await outbox.update(item.id,{message});item.message=message;
     },
     async cleanup(item){for(const file of item.files)await NativeModules.BobFiles.removeAttachment(file.id).catch(()=>{});},
     async watch(item,b){
@@ -137,6 +146,7 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
   async function drainOutbox(force=false,forceBackendId?:string){
     if(AppState.currentState==='background'||AppState.currentState==='inactive')return;
     await delivery.drain({force:force&&!forceBackendId,forceBackendId,scope:identity.current}).catch(()=>{});
+    await attachmentCleanup.drain().catch(()=>{});
   }
   const drainLatest=useRef(drainOutbox);drainLatest.current=drainOutbox;
   useEffect(()=>{
@@ -167,6 +177,6 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
     const listener=AppState.addEventListener('change',state=>{if(state==='active')void sync();});
     return()=>{lifetime.abort();clearInterval(interval);listener.remove();};
   },[backends]);
-  return {outbox,backgroundOutbox,outgoing,outboxError,backgroundReady,networkErrors,drainOutbox,drainLatest,drafts,settingsDrafts,draftAttachments,setDraftAttachments,reportLoaded};
+  return {outbox,attachmentCleanup,backgroundOutbox,outgoing,outboxError,backgroundReady,networkErrors,drainOutbox,drainLatest,drafts,settingsDrafts,draftAttachments,setDraftAttachments,reportLoaded};
 }
 export type MobileRuntime=ReturnType<typeof useMobileRuntime>;

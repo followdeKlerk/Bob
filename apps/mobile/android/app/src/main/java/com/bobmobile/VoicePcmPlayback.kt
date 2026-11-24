@@ -47,6 +47,7 @@ internal class VoicePcmPlayback(private val current: () -> Boolean) {
             require(response.header("Content-Encoding").let { it == null || it.equals("identity", true) })
             val deadline = SystemClock.elapsedRealtime() + 600000
             var written = 0L
+            var needsLeadIn = true
             requireNotNull(response.body).byteStream().use { input ->
                 VoicePcmStream.read(input, { live() && SystemClock.elapsedRealtime() < deadline }) { bytes ->
                     synchronized(lock) {
@@ -62,21 +63,27 @@ internal class VoicePcmPlayback(private val current: () -> Boolean) {
                             check(track?.state == AudioTrack.STATE_INITIALIZED)
                         }
                     }
-                    var offset = 0
-                    while (offset < bytes.size) {
-                        check(live() && SystemClock.elapsedRealtime() < deadline)
-                        var count = 0
-                        // Same synchronous authority fence as TTS. Nonblocking writes keep Stop prompt.
-                        check(admit {
-                            synchronized(lock) {
-                                check(live())
-                                if (!possibleAudio) { possibleAudio = true; track!!.play(); started() }
-                                count = track!!.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-                            }
-                        })
-                        check(count >= 0 && count % 2 == 0)
-                        offset += count; written += count / 2
-                        if (count == 0) Thread.sleep(10)
+                    // Include the lead-in in the playback-head drain count, or
+                    // short replies could be cut off when the track is closed.
+                    val segments = if (needsLeadIn) listOf(ByteArray(24000 * 2 * 750 / 1000), bytes) else listOf(bytes)
+                    needsLeadIn = false
+                    for (segment in segments) {
+                        var offset = 0
+                        while (offset < segment.size) {
+                            check(live() && SystemClock.elapsedRealtime() < deadline)
+                            var count = 0
+                            // Same synchronous authority fence as TTS. Nonblocking writes keep Stop prompt.
+                            check(admit {
+                                synchronized(lock) {
+                                    check(live())
+                                    if (!possibleAudio) { possibleAudio = true; track!!.play(); started() }
+                                    count = track!!.write(segment, offset, segment.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+                                }
+                            })
+                            check(count >= 0 && count % 2 == 0)
+                            offset += count; written += count / 2
+                            if (count == 0) Thread.sleep(10)
+                        }
                     }
                 }
             }

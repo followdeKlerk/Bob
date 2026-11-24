@@ -53,7 +53,9 @@ class SpeechWiringTest {
         assertTrue(invalidate.indexOf("admission.close(ticketOwner)") < invalidate.indexOf("main.post"))
         val enqueue = code.substringAfter("private fun enqueue(").substringBefore("internal fun hasCurrentTicket")
         assertTrue(enqueue.contains("admission.admit(ticket)"))
-        assertTrue(enqueue.indexOf("engineLease.markPossibleAudio()") < enqueue.indexOf("engine?.speak("))
+        assertTrue(enqueue.indexOf("engineLease.markPossibleAudio()") < enqueue.indexOf("currentEngine?.speak("))
+        assertTrue(enqueue.contains("playSilentUtterance(750L, TextToSpeech.QUEUE_FLUSH"))
+        assertTrue(enqueue.contains("if (index == 0) TextToSpeech.QUEUE_ADD"))
         assertTrue(code.contains("owner?.hasCurrentTicket() == false"))
         assertFalse(code.contains("getCurrentEngine")); assertFalse(code.contains("java.lang.reflect"))
         assertFalse(code.contains("putString(\"provider\"")) // settings are not recipient attestation

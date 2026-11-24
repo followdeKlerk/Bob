@@ -12,7 +12,6 @@ import {SideDrawer} from '../components/side-drawer';
 import {AgentsScreen} from '../components/agents-screen';
 import {DraftInput} from '../components/draft-input';
 import {FileAttachment} from '../components/file-attachment';
-import {ConversationSettings} from '../components/conversation-settings';
 import {PlusMenu} from '../components/plus-menu';
 import {SkillPicker} from '../components/skill-picker';
 import {LOCAL_CHAT_REMOVED} from '../retired-chat-profile';
@@ -126,7 +125,7 @@ test.each([profile,legacyProfile,{id:'restricted-local'}])('retired and old cach
   await press(tree,'Send message');await press(tree,'Chat actions');
   expect(activeRoot(tree).findAllByType(SkillPicker)).toHaveLength(0);
   await navigate(tree,'Settings');
-  expect(activeRoot(tree).findAllByType(ConversationSettings)).toHaveLength(0);
+  expect(button(tree,'Conversation settings')).toBeUndefined();
   for(const label of ['Model & thinking','Advanced modules','Start restricted Qwen chat','Check restricted chat setup'])expect(button(tree,label)).toBeUndefined();
   expect(text(tree)).toContain(LOCAL_CHAT_REMOVED);
   expect(fetchMock.mock.calls.some(([url,options])=>String(url).includes('/chats/7/')&&(String(url).endsWith('/messages')||String(url).endsWith('/artifacts')||String(url).endsWith('/ui')||String(url).endsWith('/modules')||options?.method==='PUT'))).toBe(false);
@@ -208,7 +207,7 @@ test('late lookup from previous backend cannot retire the new backend’s same-n
   await act(async()=>pending.resolve(response({profile})));
   expect(activeRoot(tree).findByType(DraftInput).props.scope).toBe(`${b.backendId}:7`);expect(activeRoot(tree).findByType(DraftInput).props.editable).toBe(true);
   expect(text(tree)).not.toContain(LOCAL_CHAT_REMOVED);
-  await press(tree,'Chat actions');expect(button(tree,'Model & thinking')).toBeDefined();expect(button(tree,'Camera')).toBeDefined();
+  await press(tree,'Chat actions');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Model & thinking')).toBeDefined();expect(button(tree,'Camera')).toBeDefined();
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -246,13 +245,13 @@ test('ordinary chat still sends with subagents and exposes model, settings and a
   await press(tree,'Send message');
   const send=fetchMock.mock.calls.find(([url,options])=>String(url).endsWith('/chats/7/messages')&&options?.method==='POST');
   expect(JSON.parse(send![1].body)).toMatchObject({allowSubagents:true,text:'Normal Bob message'});
-  await navigate(tree,'Settings');await press(tree,'Conversation settings');expect(activeRoot(tree).findAllByType(ConversationSettings)).toHaveLength(1);
+  await navigate(tree,'Settings');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Instructions & templates')).toBeUndefined();
   expect(button(tree,'Model & thinking')).toBeUndefined();
   await navigate(tree,'Tools');expect(activeRoot(tree).findByType(ToolsScreen).props.readOnly).toBe(false);
   await navigate(tree,'Chat');
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
   await act(async()=>draft.props.onChangeText('Keep this draft while choosing a model'));
-  await press(tree,'Chat actions');expect(button(tree,'Model & thinking')).toBeDefined();
+  await press(tree,'Chat actions');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Model & thinking')).toBeDefined();
   await press(tree,'Model & thinking');
   expect(activeRoot(tree).findAllByType(PlusMenu)).toHaveLength(0);
   const picker=activeRoot(tree).findByType(require('../components/model-picker').ModelPicker);

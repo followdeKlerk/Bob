@@ -2,7 +2,7 @@ import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {AppState,Modal,NativeModules,StyleSheet} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {BuildCard} from '../components/build-card';
+import {BuildCard,BuildUpdateIndicator,type UpdateIndicatorState} from '../components/build-card';
 import {UpdatePopover} from '../components/update-popover';
 import type {BuildState} from '../use-build-status';
 jest.mock('@react-native-async-storage/async-storage',()=>{const values=new Map();return{getItem:jest.fn(async(key:string)=>values.get(key)??null),setItem:jest.fn(async(key:string,value:string)=>{values.set(key,value);}),removeItem:jest.fn(async(key:string)=>{values.delete(key);}),clear:jest.fn(async()=>values.clear())};});
@@ -14,7 +14,8 @@ const backend={backendId:'backend-id',endpoint:'https://backend.example.invalid'
 const apk={releaseId:'release-id',sha256:'a'.repeat(64),size:1000,versionCode:2,versionName:'2.0'};
 const ready:BuildState={enabled:true,jobs:[],apk};
 let tree:Renderer.ReactTestRenderer|undefined;
-const render=(state:BuildState|undefined=ready,focus=false,extra:Partial<React.ComponentProps<typeof BuildCard>>={})=><BuildCard backend={backend} state={state} focus={focus} onRefresh={refresh} onDismiss={dismiss} {...extra}/>;
+function MenuOwner(props:React.ComponentProps<typeof BuildCard>){const [indicator,setIndicator]=React.useState<UpdateIndicatorState>();return <><BuildUpdateIndicator state={indicator}/><BuildCard {...props} onIndicatorChange={setIndicator}/></>;}
+const render=(state:BuildState|undefined=ready,focus=false,extra:Partial<React.ComponentProps<typeof BuildCard>>={})=><MenuOwner backend={backend} state={state} focus={focus} onRefresh={refresh} onDismiss={dismiss} {...extra}/>;
 async function mount(state:BuildState|undefined=ready,focus=false,open=true){await act(async()=>{tree=Renderer.create(render(state,focus));});if(open&&!focus&&tree!.root.findAllByProps({accessibilityLabel:'App update status'}).length)await act(async()=>button('App update status').props.onPress());return tree!;}
 const button=(name:string)=>tree!.root.findByProps({accessibilityLabel:name});
 const text=()=>JSON.stringify(tree!.toJSON());
@@ -25,12 +26,13 @@ async function remount(state:BuildState|undefined=ready,focus=false){await act(a
 beforeEach(async()=>{await AsyncStorage.clear();NativeModules.BobFiles={versionCode:1,versionName:'1.0',getUpdateStatus:jest.fn(async()=>({state:'idle'})),installUpdate:jest.fn(async()=>({state:'ready'}))};refresh.mockClear();dismiss.mockClear();});
 afterEach(async()=>{if(tree)await act(async()=>tree!.unmount());tree=undefined;jest.restoreAllMocks();});
 
-test('initially only one small top-right circle with a real 48dp target, no popup or inline card',async()=>{
+test('menu hosts one inline 48dp update target, no floating chat anchor or unsolicited popup',async()=>{
  await mount(ready,false,false);
  expect((text().match(/App update status/g)??[])).toHaveLength(1);
  expect(popup().props.visible).toBe(false);expect(text()).not.toContain(backend.name);expect(text()).not.toContain('Build options');
  expect(StyleSheet.flatten(button('App update status').props.style)).toMatchObject({width:48,height:48});
- expect(StyleSheet.flatten(tree!.root.findByProps({testID:'update-indicator-anchor'}).props.style)).toMatchObject({position:'absolute',top:28,right:8});
+ expect(tree!.root.findAllByProps({testID:'update-indicator-anchor'})).toHaveLength(0);
+ expect(StyleSheet.flatten(button('App update status').props.style).position).toBeUndefined();
  expect(button('App update status').props.accessibilityValue.text).toBe('App 2.0 available');
  expect(native().installUpdate).not.toHaveBeenCalled();
 });
@@ -322,3 +324,9 @@ test('old nonterminal exact receipt stays reconcilable until completion, without
  await act(async()=>button('Check status').props.onPress());expect(fetch).toHaveBeenCalledTimes(2);
  expect(await AsyncStorage.getItem('bob.update-request.backend-id')).toBeNull();expect(text()).toContain('Signed APK ready');
 });
+
+ test('controller alone never mounts a floating status target',async()=>{
+ await act(async()=>{tree=Renderer.create(<BuildCard backend={backend} state={ready} onRefresh={refresh} onDismiss={dismiss}/>);});
+ expect(tree!.root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
+ expect(popup().props.visible).toBe(false);expect(native().installUpdate).not.toHaveBeenCalled();
+ });

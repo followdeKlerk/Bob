@@ -25,5 +25,8 @@ class VoicePcmWiringTest {
             "VoicePcmStream.read", "AudioTrack.WRITE_NON_BLOCKING", "setSampleRate(24000)", "ENCODING_PCM_16BIT", "CHANNEL_OUT_MONO", "minimum in 1..65536")) assertTrue(guard, player.contains(guard))
         assertFalse(player.contains("File(")); assertFalse(player.contains("TextToSpeech"))
         assertTrue(player.indexOf("possibleAudio = true") < player.indexOf("track!!.play()"))
+        assertTrue(player.contains("ByteArray(24000 * 2 * 750 / 1000)"))
+        assertTrue(player.contains("needsLeadIn = false"))
+        assertTrue(player.contains("offset += count; written += count / 2"))
     }
 }

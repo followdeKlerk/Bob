@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {AccessibilityInfo,Animated,AppState,DeviceEventEmitter,Image,NativeModules} from 'react-native';
+import {AccessibilityInfo,Animated,AppState,DeviceEventEmitter,Image,NativeModules,ScrollView} from 'react-native';
 import {OutgoingAttachments,attachmentTransferLabel} from '../components/outgoing-attachments';
 import {AttachmentThumbnail} from '../components/attachment-thumbnail';
 import {AttachmentProgressStore,attachmentProgress,uploadWithProgress} from '../attachment-upload-progress';
@@ -21,6 +21,8 @@ test('mixed images, documents, audio and video paint immediately in attachment o
  await act(async()=>{tree=Renderer.create(<OutgoingAttachments item={outgoing}/>);});
  expect(tree.root.findAllByType(AttachmentThumbnail).map(node=>node.props.name)).toEqual(['drawing.png','notes.pdf','recording.m4a','clip.mp4']);
  expect(tree.root.findAllByType(Image)).toHaveLength(1);
+ expect(tree.root.findByType(ScrollView).props.horizontal).toBe(true);
+ expect(tree.root.findAllByType(AttachmentThumbnail).map(node=>node.props.plain)).toEqual([true,false,false,false]);
  expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityRole==='progressbar').map(node=>node.props.accessibilityValue)).toEqual(Array(4).fill({text:'Waiting to upload'}));
  const labels=tree.root.findAll(node=>typeof node.props.accessibilityLabel==='string').map(node=>node.props.accessibilityLabel).join(' ');
  expect(labels).not.toMatch(/private|file:\/\//);
@@ -36,6 +38,8 @@ test('actual bytes produce a static accessible ring; confirming, uploaded, failu
  let bar=tree.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityRole==='progressbar')[0];
  expect(bar.props.accessibilityValue).toEqual({min:0,max:100,now:25,text:'Uploading 25%'});
  const layout=bar.props.style;
+ expect(layout.minHeight).toBe(48);expect(layout.height).toBeUndefined();
+ expect(tree.root.findAll(node=>node.type==='Circle' as any)[1].props.strokeDasharray).toBe(`${2*Math.PI*7*0.25} ${2*Math.PI*7}`);
  await act(async()=>attempt.update({stage:'confirming',bytes:100,total:100}));
  bar=tree.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityRole==='progressbar')[0];expect(bar.props.accessibilityValue).toEqual({text:'Confirming upload'});expect(bar.props.style).toEqual(layout);
  await act(async()=>attempt.finish({stage:'uploaded'}));
@@ -46,6 +50,19 @@ test('actual bytes produce a static accessible ring; confirming, uploaded, failu
  expect(attachmentTransferLabel({stage:'uploaded'},{...outgoing,admitted:true})).toBe('Uploaded · awaiting delivery');
  // No animation/timers exist: reduced motion uses the same static geometry.
  expect(tree.root.findAll(node=>node.type==='Svg' as any)).toHaveLength(2);
+ await act(async()=>tree.unmount());
+});
+test('image preview failures remain readable through byte updates without hiding other optimistic uploads',async()=>{
+ const outgoing={...item(),files:[image,{...image,id:'second',name:'second.png'}]};let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<OutgoingAttachments item={outgoing}/>);});
+ expect(tree.root.findAllByType(Image)).toHaveLength(2);
+ await act(async()=>tree.root.findAllByType(Image)[0].props.onError());
+ const source=tree.root.findAllByType(AttachmentThumbnail)[0].props.source;
+ await act(async()=>attachmentProgress.begin(outgoing,'photo').update({stage:'uploading',bytes:50,total:100}));
+ expect(tree.root.findAllByType(Image)).toHaveLength(1);
+ expect(tree.root.findAllByType(AttachmentThumbnail)[0].props.source).toBe(source);
+ expect(tree.root.findAllByType(AttachmentThumbnail)).toHaveLength(2);
+ expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityRole==='progressbar')[0].props.accessibilityValue.now).toBe(50);
  await act(async()=>tree.unmount());
 });
 test('attempt, artifact and scope fences reject late events; retirement cannot resurrect progress',()=>{
@@ -88,6 +105,6 @@ test.each([false,true])('indeterminate indicator is static and has no animation 
   await act(async()=>{tree=Renderer.create(<OutgoingAttachments item={item()}/>);});
   const bar=tree.root.findAll(node=>typeof node.type==='string'&&node.props.accessibilityRole==='progressbar')[0];
   expect(bar.props.accessibilityValue).toEqual({text:'Waiting to upload'});
-  expect(bar.props.style.height).toBe(48);expect(timing).not.toHaveBeenCalled();expect(loop).not.toHaveBeenCalled();
+  expect(bar.props.style.minHeight).toBe(48);expect(timing).not.toHaveBeenCalled();expect(loop).not.toHaveBeenCalled();
  }finally{await act(async()=>tree?.unmount());}
 });
