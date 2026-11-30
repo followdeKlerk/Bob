@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg,{Circle} from 'react-native-svg';
 import {menuButtonChrome} from '../menu-button-style';
 import {Text} from './app-text';
+import {QuotaProviderIcon} from './quota-provider-icon';
 import {themed,useTheme,useThemedValue} from '../theme';
 
 type CodexWindow={minutes:number;remaining:number;resetsAt?:number};
@@ -43,7 +44,7 @@ function resetLabel(seconds:unknown){
  return new Date(seconds*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 }
 
-function QuotaRings({windows,track,green}:{windows?:CodexWindow[];track:string;green:string}){
+function QuotaRings({windows,track,green,iconColor}:{windows?:CodexWindow[];track:string;green:string;iconColor:string}){
  return <Svg width={38} height={38} viewBox="0 0 40 40" accessible={false}>
   {[[10080,16],[300,11]].map(([minutes,r])=>{
    const value=windows?.find(w=>w.minutes===minutes)?.remaining,perimeter=2*Math.PI*r;
@@ -52,6 +53,7 @@ function QuotaRings({windows,track,green}:{windows?:CodexWindow[];track:string;g
     {value!==undefined&&value>0&&<Circle testID={`codex-ring-${minutes}`} cx={20} cy={20} r={r} stroke={green} strokeWidth={2.8} fill="none" strokeLinecap="round" strokeDasharray={[perimeter,perimeter]} strokeDashoffset={perimeter*(1-value/100)} rotation={-90} originX={20} originY={20}/>}
    </React.Fragment>;
   })}
+  <QuotaProviderIcon provider="openai" color={iconColor}/>
  </Svg>;
 }
 
@@ -106,7 +108,7 @@ export function CodexLimitsButton({scope,workstation,request}:{scope:string;work
  const green=scheme==='dark'?'#67d894':'#19804a';
  return <>
   <Pressable accessibilityRole="button" accessibilityLabel="Codex usage limits" accessibilityState={{expanded:open}} accessibilityValue={{text:ringSummary||'No quota reading yet'}} onPress={show} style={s.ringButton}>
-   <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"><QuotaRings windows={snapshot?.windows} track={colors.muted} green={green}/></View>
+   <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"><QuotaRings windows={snapshot?.windows} track={colors.muted} green={green} iconColor={colors.foreground}/></View>
   </Pressable>
   {open&&<Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={close}>
    <SafeAreaView style={s.overlay}>
