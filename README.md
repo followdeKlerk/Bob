@@ -32,15 +32,13 @@ There is no hosted Bob service. The backend runs on your machine, keeps your con
 
 ## How it's wired
 
-```text
-┌─────────────────────────┐          HTTPS over Tailscale          ┌───────────────────────────────────────┐
-│     Android phone       │ ◄────────────────────────────────────► │            Linux machine              │
-│                         │      authenticated device pairing      │                                       │
-│  • Chat, Agents, Notes  │                                        │  • Bob backend (Pi Durable runtime)   │
-│  • On-device voice/TTS  │                                        │  • Files, shell, web, MCP, schedules  │
-│  • Keep-connected sync  │                                        │  • Your model providers & local LLMs  │
-└─────────────────────────┘                                        └───────────────────────────────────────┘
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+    <img src="assets/architecture-light.svg" alt="Bob architecture: Android phone connects over authenticated Tailscale HTTPS to your Linux machine running the Bob backend" width="100%">
+  </picture>
+</p>
 
 ## Quick start
 

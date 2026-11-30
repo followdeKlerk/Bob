@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 272" width="860" height="272" role="img" aria-label="Bob architecture: Android phone connects over authenticated Tailscale HTTPS to your Linux machine running the Bob backend">
+  <defs>
+    <marker id="arrow-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-l" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 9 1.5 L 1.5 5 L 9 8.5 z" fill="#0969da"/>
+    </marker>
+    <style>
+      .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="860" height="272" rx="16" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- Left Card: Android Phone -->
+  <rect x="24" y="26" width="256" height="220" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+  <!-- Phone icon -->
+  <rect x="44" y="44" width="20" height="30" rx="4" fill="none" stroke="#0969da" stroke-width="1.8"/>
+  <line x1="51" y1="69" x2="57" y2="69" stroke="#0969da" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="76" y="57" class="font" font-size="15" font-weight="700" fill="#1f2328">Android Phone</text>
+  <text x="76" y="73" class="font" font-size="11.5" fill="#59636e">Bob Mobile App</text>
+  <line x1="42" y1="88" x2="262" y2="88" stroke="#d8dee4" stroke-width="1"/>
+
+  <!-- Phone rows -->
+  <circle cx="50" cy="112" r="3.5" fill="#0969da"/>
+  <text x="64" y="116" class="font" font-size="12.5" fill="#1f2328">Chat, Agents &amp; Notes</text>
+
+  <circle cx="50" cy="142" r="3.5" fill="#0969da"/>
+  <text x="64" y="146" class="font" font-size="12.5" fill="#1f2328">On-device Voice &amp; Kokoro TTS</text>
+
+  <circle cx="50" cy="172" r="3.5" fill="#0969da"/>
+  <text x="64" y="176" class="font" font-size="12.5" fill="#1f2328">Keep-connected live sync</text>
+
+  <circle cx="50" cy="202" r="3.5" fill="#0969da"/>
+  <text x="64" y="206" class="font" font-size="12.5" fill="#1f2328">Mosh mobile terminal</text>
+
+  <!-- Center Tunnel -->
+  <text x="392" y="106" text-anchor="middle" class="font" font-size="12.5" font-weight="600" fill="#1f2328">HTTPS over Tailscale</text>
+  <line x1="292" y1="136" x2="492" y2="136" stroke="#0969da" stroke-width="2.2" stroke-dasharray="6 4" marker-start="url(#arrow-l)" marker-end="url(#arrow-r)"/>
+  <rect x="304" y="152" width="176" height="24" rx="12" fill="#ddf4ff" stroke="#54aeff" stroke-width="1"/>
+  <text x="392" y="168" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#0550ae">device-paired · private</text>
+  <text x="392" y="196" text-anchor="middle" class="font" font-size="11" fill="#59636e">No hosted Bob cloud</text>
+
+  <!-- Right Card: Linux Machine -->
+  <rect x="504" y="26" width="332" height="220" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+  <!-- Terminal icon -->
+  <rect x="524" y="45" width="28" height="24" rx="5" fill="none" stroke="#1a7f37" stroke-width="1.8"/>
+  <polyline points="530,53 535,57 530,61" fill="none" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="538" y1="61" x2="545" y2="61" stroke="#1a7f37" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="564" y="57" class="font" font-size="15" font-weight="700" fill="#1f2328">Your Linux Machine</text>
+  <text x="564" y="73" class="font" font-size="11.5" fill="#59636e">Bob Backend · Pi Durable Runtime</text>
+  <line x1="522" y1="88" x2="818" y2="88" stroke="#d8dee4" stroke-width="1"/>
+
+  <!-- 2x2 Sub-cards -->
+  <rect x="522" y="100" width="142" height="60" rx="9" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+  <text x="534" y="122" class="font" font-size="12" font-weight="600" fill="#1f2328">Durable Runtime</text>
+  <text x="534" y="140" class="font" font-size="11" fill="#59636e">Chats &amp; subagents</text>
+
+  <rect x="676" y="100" width="142" height="60" rx="9" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+  <text x="688" y="122" class="font" font-size="12" font-weight="600" fill="#1f2328">Tools &amp; MCP</text>
+  <text x="688" y="140" class="font" font-size="11" fill="#59636e">Files, shell, web, OAuth</text>
+
+  <rect x="522" y="170" width="142" height="60" rx="9" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+  <text x="534" y="192" class="font" font-size="12" font-weight="600" fill="#1f2328">Schedules &amp; AGY</text>
+  <text x="534" y="210" class="font" font-size="11" fill="#59636e">Cron &amp; external agent</text>
+
+  <rect x="676" y="170" width="142" height="60" rx="9" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+  <text x="688" y="192" class="font" font-size="12" font-weight="600" fill="#1f2328">Your AI Models</text>
+  <text x="688" y="210" class="font" font-size="11" fill="#59636e">OpenAI, Anthropic, local</text>
+</svg>
