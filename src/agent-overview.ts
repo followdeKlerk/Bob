@@ -30,6 +30,7 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
  const scope=presentation?`${baseScope}:presentation`:baseScope;
  let cursor:Cursor|undefined=decodeCursor(state,scope,token);
  const inspection=await h.inspect(ctx),sessions:AgentOverview['sessions']=[];
+ const bobPhoto=presentation?(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto?.photo:undefined;
  async function status(id:ConversationId):Promise<AgentStatus>{
   return conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx));
  }
@@ -38,14 +39,19 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
  // Ten batches bound raw scanning to 300; sparse pages may still have `next`.
  for(let batches=0;batches<10&&sessions.length<AGENT_OVERVIEW_PAGE_SIZE;batches++){
   const page=await h.commit(tx=>tx.scanConversations({order:'descending'},AGENT_OVERVIEW_PAGE_SIZE-sessions.length,cursor),ctx);
-  for(const record of page.items){
-   if(record.id===libraryId||record.owner)continue;
-   const ui=await h.snapshot(SessionUI,record.id,ctx);
-   if(filter==='trash'?!ui?.trashed:ui?.trashed)continue;
-   if(filter==='all'&&ui?.archived||filter==='archived'&&!ui?.archived)continue;
-   const readOnly=await isRetired(h,record.id);
-   if(readOnly&&!filter)continue;
-   const [meta,registry,rootStatus]=await Promise.all([h.snapshot(ChatMeta,record.id,ctx),h.snapshot(Subagents,record.id,ctx),status(record.id)]);
+  const resolved=await Promise.all(page.items.map(async record=>{
+   if(record.id===libraryId||record.owner)return undefined;
+   const [ui,readOnly]=await Promise.all([h.snapshot(SessionUI,record.id,ctx),isRetired(h,record.id)]);
+   if(filter==='trash'?!ui?.trashed:ui?.trashed)return undefined;
+   if(filter==='all'&&ui?.archived||filter==='archived'&&!ui?.archived)return undefined;
+   if(readOnly&&!filter)return undefined;
+   const [meta,registry,rootStatus,saved,display]=await Promise.all([
+    h.snapshot(ChatMeta,record.id,ctx),
+    h.snapshot(Subagents,record.id,ctx),
+    status(record.id),
+    !readOnly&&!ui?.trashed?savedAgentsForChat(h,record.id,inspection):Promise.resolve([]),
+    presentation?sessionPresentation(h,record.id,readOnly||!!ui?.trashed,libraryId,bobPhoto):Promise.resolve(undefined),
+   ]);
    const agents:AgentOverview['sessions'][number]['agents']=[];
    // Retired histories are inert; trash is a history list, not a helper view.
    for(const [name,agent] of Object.entries(readOnly||ui?.trashed?{}:registry?.agents??{})){
@@ -57,11 +63,11 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
     if(childUI?.archived&&!active(childStatus))continue;
     agents.push({name,conversationId:child.id,status:childStatus});
    }
-   if(!readOnly&&!ui?.trashed)agents.push(...await savedAgentsForChat(h,record.id,inspection));
-   if(!filter&&ui?.archived&&!active(rootStatus)&&!agents.some(agent=>active(agent.status)))continue;
-   const display=presentation?await sessionPresentation(h,record.id,readOnly||!!ui?.trashed,libraryId):undefined;
-   sessions.push({conversationId:record.id,title:meta?.title??'New chat',status:rootStatus,agents,...(display?{presentation:display}:{}),...(filter?{pinned:!!ui?.pinned,archived:!!ui?.archived,trashed:!!ui?.trashed,readOnly}:ui?.pinned?{pinned:true}:{})});
-  }
+   agents.push(...saved);
+   if(!filter&&ui?.archived&&!active(rootStatus)&&!agents.some(agent=>active(agent.status)))return undefined;
+   return {conversationId:record.id,title:meta?.title??'New chat',status:rootStatus,agents,...(display?{presentation:display}:{}),...(filter?{pinned:!!ui?.pinned,archived:!!ui?.archived,trashed:!!ui?.trashed,readOnly}:ui?.pinned?{pinned:true}:{})};
+  }));
+  for(const item of resolved)if(item)sessions.push(item);
   cursor=page.next;
   if(!cursor)break;
  }
@@ -71,12 +77,15 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
  * system/peer delivery, and assistant entries can answer those deliveries; neither
  * is safe to summarize here. Read a small recent window so a completed reply
  * doesn't hide the owner's preview. Never fall through to older pages. */
-export async function sessionPresentation(h:Harness,id:ConversationId,restricted:boolean,libraryId?:ConversationId):Promise<NonNullable<AgentOverview['sessions'][number]['presentation']>>{
+export async function sessionPresentation(h:Harness,id:ConversationId,restricted:boolean,libraryId?:ConversationId,cachedBobPhoto?:string|null):Promise<NonNullable<AgentOverview['sessions'][number]['presentation']>>{
  const profile=(await h.snapshot(AgentStartSnapshot,id,ctx))?.profile;
  const result:NonNullable<AgentOverview['sessions'][number]['presentation']>=profile
   ?{agentName:profile.name,wisp:{variant:profile.wisp.variant,palette:profile.wisp.palette},profileId:profile.id,...(profile.photo?{photo:profile.photo}:{})}
   :{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'}};
- if(!profile&&libraryId){const photo=(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto?.photo;if(photo)result.photo=photo;}
+ if(!profile&&libraryId){
+  const photo=cachedBobPhoto!==undefined?cachedBobPhoto:(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto?.photo;
+  if(photo)result.photo=photo;
+ }
  if(restricted)return result;
  const chat=await h.conversation(id,ctx);
  for(const entry of (await chat?.entries({order:'descending'},SESSION_PREVIEW_WINDOW,undefined,ctx))?.items??[]){

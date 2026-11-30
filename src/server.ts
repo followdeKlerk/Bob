@@ -1,6 +1,8 @@
 import {claimMessageAttachments} from './message-attachments.js';
+import {NewSession,markNewSession,keepNewSession,cleanupNewSession} from './empty-session-cleanup.js';
 import {admitOwnerInput} from './owner-input-proof.js';
 import {redactCatalogueEntries} from './agent-catalogue.js';
+import {createAgyUsage,type AgyUsage} from './agy-usage.js';
 import {createCodexLimits,type CodexLimits} from './codex-limits.js';
 import {createVoiceAudio,voiceAnswer,type VoiceProvider} from './voice-audio.js';
 import {createSessionActivity} from './session-activity.js';
@@ -8,6 +10,7 @@ import {installedDurableVersion} from './recovery.js';
 import {createBtwManager} from './btw.js';
 import {createTerminalManager,type TerminalManager} from './terminal.js';
 import {agentOverview,conversationAgentStatus,sessionPresentation,savedAgentsForChat} from './agent-overview.js';
+import {helperPortraits} from './helper-portraits.js';
 import {listAgentProfiles,readBobPhoto,updateBobPhoto,createAgentProfile,updateAgentProfile,archiveAgentProfile} from './agent-profiles.js';
 import {startAgentProfile} from './agent-profile-start.js';
 import {Schedules,schedulesView,scheduleAlerts,scheduleHealth} from './schedules.js';
@@ -25,7 +28,8 @@ import {diagnosticView,respondDiagnostics} from './app-diagnostics.js';
 import {setTimeout as locationDelay} from 'node:timers/promises';
 import {bindLocationDevice,locationAvailability,pollLocations,pendingLocations,respondLocation} from './phone-location.js';
 import {readNotes,syncNote} from './notes.js';
-import {QuestionChoices,SkillMetadata,mutateSkill} from '@bob-local/resources';
+import {QuestionChoices,SkillMetadata,mutateSkill,readSoul} from '@bob-local/resources';
+import { createHash, randomUUID } from "node:crypto";
 import {
   createServer as httpServer,
   type IncomingMessage,
@@ -33,8 +37,8 @@ import {
 } from "node:http";
 import { createServer as httpsServer } from "node:https";
 import { isIPv4 } from "node:net";
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { once } from "node:events";
 import { z } from "zod";
 import {getSupportedThinkingLevels} from "@earendil-works/pi-ai/models";
@@ -111,6 +115,7 @@ export async function serve(
     terminal?: TerminalManager;
     /** Synthetic provider boundary for offline regression tests. */
     voiceProvider?: VoiceProvider;
+    readAgyUsage?:()=>Promise<AgyUsage>;
     readCodexLimits?:()=>Promise<CodexLimits>;
   }
 ) {
@@ -130,6 +135,7 @@ export async function serve(
   const btw=createBtwManager(runtime.models);
   const voiceAudio=createVoiceAudio(state,options.voiceProvider);
   const codexLimits=createCodexLimits(options.readCodexLimits);
+  const agyUsage=createAgyUsage(options.readAgyUsage);
   let activeNotes=0,activeTerminals=0;
   // Upstream ConversationView deliberately contains BUILT-IN docs only.
   // Add Bob's native document snapshots explicitly; never assume watch exposes them.
@@ -144,7 +150,7 @@ export async function serve(
       const live=await h.snapshot(LiveDoc,agent.conversationId,ctx);
       return [name,{...agent,status:conversationAgentStatus(inspection,agent.conversationId,live)}];
     })));
-    return { ...view, activity:conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx)), entries:redactCatalogueEntries(mobileTranscriptEntries(await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,view.entries,subagents))))), work, docs: { ...view.docs, 'bob.chat': {...meta,...await h.snapshot(SessionUI,id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{})}, 'bob.profile': retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{}), 'bob.agent-identity': await sessionPresentation(h,id,true,runtime.library.id), 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': await phoneToolsView(h,(await h.conversation(id,ctx))!,deviceId,ctx,runtime.agentDispatch.authorizeOrigin), 'bob.diagnostics': await diagnosticView(h,(await h.conversation(id,ctx))!,deviceId,runtime.agentDispatch.authorizeOrigin), 'bob.schedules': Object.fromEntries(Object.values((await h.snapshot(Schedules,ctx))?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.saved-agents': await savedAgentsForChat(h,id,inspection), 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
+    return { ...view, activity:conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx)), entries:redactCatalogueEntries(mobileTranscriptEntries(await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,view.entries,subagents))))), work, docs: { ...view.docs, 'bob.chat': {...meta,...await h.snapshot(SessionUI,id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{})}, 'bob.profile': retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{}), 'bob.agent-identity': await sessionPresentation(h,id,true,runtime.library.id), 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': await phoneToolsView(h,(await h.conversation(id,ctx))!,deviceId,ctx,runtime.agentDispatch.authorizeOrigin), 'bob.managed-agy': await runtime.managedAgy.view((await h.conversation(id,ctx))!,deviceId), 'bob.diagnostics': await diagnosticView(h,(await h.conversation(id,ctx))!,deviceId,runtime.agentDispatch.authorizeOrigin), 'bob.schedules': Object.fromEntries(Object.values((await h.snapshot(Schedules,ctx))?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.saved-agents': await savedAgentsForChat(h,id,inspection), 'bob.helper-portraits': await helperPortraits(h,id,runtime.library.id,inspection), 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
   }
   // Both operation transports resolve the same device-scoped exact native receipt.
   async function operationAnswer(id:ConversationId,op:string,deviceId:string){
@@ -191,6 +197,12 @@ export async function serve(
         throw new HttpError(401, "Device authorization required");
       if (req.headers["x-bob-backend"] !== state.id)
         throw new HttpError(409, "Backend identity mismatch");
+      if(path==='/v1/agy-usage'&&req.method==='GET'){
+        res.setHeader('Cache-Control','no-store');
+        const result=await agyUsage();
+        if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
+        return send(res,200,result);
+      }
       if(path==='/v1/codex-limits'&&req.method==='GET'){
         const result=await codexLimits();
         if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
@@ -240,13 +252,28 @@ export async function serve(
         if(!initial)throw new HttpError(401,'Device authorization required');
         const deviceId=String(initial.id);
         const fence=()=>{if(String(state.authenticate(token)?.id??'')!==deviceId)throw new HttpError(401,'Device authorization required');};
+        const readBobSoul=()=>{
+          try{const text=readSoul(join(state.dir,'soul.md'));return {text,hash:createHash('sha256').update(text,'utf8').digest('hex'),file:'soul.md'};}
+          catch{return undefined;}
+        };
         if(path==='/v1/agent-profiles'){
-          if(req.method==='GET'){const profiles=await listAgentProfiles(runtime.library),bobPhoto=url.searchParams.get('photos')==='1'?await readBobPhoto(runtime.library):undefined;fence();return send(res,200,{profiles,...(bobPhoto?{bobPhoto}:{})});}
+          if(req.method==='GET'){const profiles=await listAgentProfiles(runtime.library),withPhotos=url.searchParams.get('photos')==='1',bobPhoto=withPhotos?await readBobPhoto(runtime.library):undefined,bobSoul=withPhotos?readBobSoul():undefined;fence();return send(res,200,{profiles,...(bobPhoto?{bobPhoto}:{}),...(bobSoul?{bobSoul}:{})});}
           if(req.method==='POST'){const input=await body(req);fence();return send(res,201,{profile:await createAgentProfile(runtime.library,input,runtime.models,fence)});}
         }
         if(path==='/v1/agent-profiles/bob-photo'&&req.method==='PATCH'){
           const p=z.object({expectedRevision:z.number(),photo:z.unknown()}).strict().parse(await body(req));fence();
           return send(res,200,{bobPhoto:await updateBobPhoto(runtime.library,p.expectedRevision,p.photo,fence)});
+        }
+        if(path==='/v1/agent-profiles/bob-soul'&&req.method==='PATCH'){
+          const p=z.object({expectedHash:z.string().regex(/^[a-f0-9]{64}$/),text:z.string().max(50000)}).strict().parse(await body(req));fence();
+          const next=p.text.trim();if(!next)throw new HttpError(400,'Instructions (soul.md) cannot be empty');
+          const current=readBobSoul();if(!current)throw new HttpError(404,'soul.md is unavailable on this workstation');
+          if(current.hash!==p.expectedHash)throw new HttpError(409,'soul.md changed on this workstation; reload before saving');
+          fence();
+          const soulPath=join(state.dir,'soul.md'),tmp=join(state.dir,`.soul.${randomUUID()}.tmp`);
+          writeFileSync(tmp,next+'\n',{mode:0o600});
+          renameSync(tmp,soulPath);
+          return send(res,200,{bobSoul:{text:next,hash:createHash('sha256').update(next,'utf8').digest('hex'),file:'soul.md'}});
         }
         const match=/^\/v1\/agent-profiles\/([^/]+)(?:\/(archive|start))?$/.exec(path);
         if(match){
@@ -261,7 +288,9 @@ export async function serve(
           }
           if(action==='start'&&req.method==='POST'){
             const p=z.object({requestId:z.string().uuid()}).strict().parse(await body(req));fence();
-            return send(res,200,await startAgentProfile(runtime,state,deviceId,id,p.requestId,fence));
+            let cleanupReceipt:string|undefined;
+            const started=await startAgentProfile(runtime,state,deviceId,id,p.requestId,fence,receipt=>{cleanupReceipt=receipt;});
+            return send(res,200,{...started,...(cleanupReceipt?{cleanupReceipt}:{})});
           }
         }
       }
@@ -278,7 +307,10 @@ export async function serve(
       if(path==='/v1/schedules/alerts'&&req.method==='GET')return send(res,200,await scheduleAlerts(h,z.coerce.number().int().nonnegative().safe().parse(url.searchParams.get('since')??0)));
       if(path==='/v1/schedules'&&req.method==='POST'){
         const p=z.object({requestId:z.string().uuid(),conversationId:z.number().int().positive().safe().optional(),operation:z.unknown()}).strict().parse(await body(req));
-        return send(res,200,await runtime.scheduling.mutate(p.operation,`device:${state.authenticate(token)!.id}:${p.requestId}`,p.conversationId));
+        if(p.conversationId)await keepNewSession(h,p.conversationId as ConversationId);
+        const device=state.authenticate(token);
+        if(!device)throw new HttpError(401,'Device authorization required');
+        return send(res,200,await runtime.scheduling.mutate(p.operation,`device:${device.id}:${p.requestId}`,p.conversationId));
       }
       if(path==='/v1/updates'&&req.method==='GET')return send(res,200,updateStatus(state));
       if(path==='/v1/updates'&&req.method==='POST'){
@@ -336,7 +368,7 @@ export async function serve(
         if (req.method === "PUT") {
           const connection = McpConnection.parse(await body(req)); validateMcpEndpoint(connection.endpoint);
           const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
-          if(entries.some(c=>c.id===connection.id&&c.endpoint!==connection.endpoint))state.delete(`mcpKey:${connection.id}`);
+          if(entries.some(c=>c.id===connection.id&&c.endpoint!==connection.endpoint)){state.delete(`mcpKey:${connection.id}`);state.delete(`mcpOAuth:${connection.id}`);}
           state.set("mcpConnections", [...entries.filter(c => c.id !== connection.id), connection]);
           return send(res, 200, connection);
         }
@@ -344,6 +376,7 @@ export async function serve(
           const p=z.object({id:McpConnection.shape.id}).strict().parse(await body(req));
           state.set("mcpConnections",(state.get<McpConnectionConfig[]>("mcpConnections")??[]).filter(c=>c.id!==p.id));
           state.delete(`mcpKey:${p.id}`);
+          state.delete(`mcpOAuth:${p.id}`);
           return send(res,200,{removed:p.id});
         }
       }
@@ -483,6 +516,10 @@ export async function serve(
           if (p.model && !runtime.models.getModel(p.model.provider, p.model.modelId)) throw new HttpError(400, "Unknown model");
           const defaultThinking=Configure.shape.thinkingLevel.parse(state.get('thinkingLevel'));
           const supported=selectedModel?runtime.models.getModel(selectedModel.provider,selectedModel.modelId):undefined;
+          let cleanupReceipt:string|undefined;
+          const creator=state.authenticate(token);
+          if(!creator)throw new HttpError(401,'Device authorization required');
+          const creatorId=String(creator.id);
           const chat = await h.createConversation(
             {
               ownership: { kind: "ownerless" },
@@ -494,11 +531,12 @@ export async function serve(
               },
               init: async (tx, c) => {
                 (await tx.doc(ChatMeta, c)).title = p.title;
+                cleanupReceipt=await markNewSession(tx,c,creatorId);
               },
             },
             ctx
           );
-          return send(res, 201, { id: chat.id });
+          return send(res, 201, { id: chat.id,cleanupReceipt });
         }
       }
       const match = /^\/v1\/chats\/([^/]+)(?:\/(.*))?$/.exec(path);
@@ -514,6 +552,26 @@ export async function serve(
           throw new HttpError(403, "Reserved resource");
         const chat = await h.conversation(id, ctx);
         if (!chat) throw new HttpError(404, "Conversation not found");
+        const initialDevice=state.authenticate(token);
+        if(!initialDevice)throw new HttpError(401,'Device authorization required');
+        const deviceId=String(initialDevice.id);
+        const fence=()=>{if(String(state.authenticate(token)?.id??'')!==deviceId)throw new HttpError(401,'Device authorization required');};
+        if(action==='empty-cleanup'&&req.method==='POST'){
+          const input=z.object({receipt:z.string().uuid()}).strict().parse(await body(req));fence();
+          return send(res,200,await cleanupNewSession(h,id,deviceId,input.receipt));
+        }
+        if(action==='empty-cleanup/keep'&&req.method==='POST'){
+          const input=z.object({receipt:z.string().uuid()}).strict().parse(await body(req));fence();
+          const provenance=await h.snapshot(NewSession,id,ctx);
+          const restored=provenance?.deviceId===deviceId&&provenance.receipt===input.receipt?await keepNewSession(h,id):undefined;
+          return send(res,200,{kept:!!provenance&&provenance.deviceId===deviceId&&provenance.receipt===input.receipt,...restored});
+        }
+        const provenance=await h.snapshot(NewSession,id,ctx);
+        // Any mutation (including uploads, side chat and terminals) or another
+        // device opening the chat retains it. Same-device background streams
+        // must not resurrect cleanup; explicit reentry uses the keep endpoint.
+        // Commit this fence before asynchronous work/admission can begin.
+        if(provenance?.receipt&&(provenance.deviceId!==deviceId||!['GET','HEAD'].includes(req.method??'')||/^(btw|terminal)(\/|$)/.test(action)))await keepNewSession(h,id);
         const retired=await isRetired(h,id);
         if(retired&&!['GET','HEAD'].includes(req.method??'')&&action!=='metadata'&&action!=='stop'&&!(action===''&&req.method==='DELETE'))throw new HttpError(410,retiredMessage);
         if(action==='btw'||action.startsWith('btw/')){
@@ -573,6 +631,7 @@ export async function serve(
           try{return send(res,200,await terminal.connect(deviceId,conversationId,cwd,input.requestId));}finally{activeTerminals--;}
         }
         if(action==='phone-tools'&&req.method==='POST')return send(res,200,await claimPhoneTool(h,runtime.library,chat,String(state.authenticate(token)!.id),await body(req,70000),ctx,runtime.agentDispatch.authorizeOrigin));
+        if(action==='managed-agy'&&req.method==='POST'){const input=await body(req,4096);fence();return send(res,200,await runtime.managedAgy.respond(chat,deviceId,input,fence));}
         if(action==='diagnostics'&&req.method==='POST')return send(res,200,await respondDiagnostics(state,chat,String(state.authenticate(token)!.id),await body(req,65536),runtime.agentDispatch.authorizeOrigin));
         // Additive, versioned UI-only document; the existing ChatMeta and task
         // schemas stay unchanged. Trash never removes Durable history.

@@ -1,5 +1,5 @@
 import {defineDoc,InboxDoc,LiveDoc,NestedCallDoc,type ConversationId,type SubmissionId,type TaskId,type Tx} from '@earendil-works/pi-durable';
-import {DelegationBudget,activeDelegationChildren} from './delegation-budget.js';
+import {DelegationBudget,activeDelegationChildren,externalDelegationUsage} from './delegation-budget.js';
 
 /** Only a trusted dispatcher may call these functions: arguments are
  * identities, never evidence of permission. One ledger per root conversation deliberately
@@ -115,8 +115,8 @@ export async function reserveAgentRun(tx:Tx,rootConversation:ConversationId,root
  const old=get(root,input.id);
  if(old){if(old.parent!==input.parent||old.parentTask!==input.parentTask||old.profile!==input.profile||old.depth!==depth)return fail();return old.status;}
  const edges=Object.values(root.edges),budget=await tx.doc(DelegationBudget,rootConversation);
- const legacy=await activeDelegationChildren(tx,rootConversation,root.maxActive+1);
- if(edges.length+Object.keys(budget.dispatches).length+(budget.explicitDispatches?.length??0)>=root.maxDispatches||await countActiveEdges(tx,edges)+legacy.size>=root.maxActive)throw Error('Agent ledger budget exhausted');
+ const legacy=await activeDelegationChildren(tx,rootConversation,root.maxActive+1),external=externalDelegationUsage(budget,root.epoch);
+ if(edges.length+Object.keys(budget.dispatches).length+(budget.explicitDispatches?.length??0)+external.dispatches>=root.maxDispatches||await countActiveEdges(tx,edges)+legacy.size+external.active>=root.maxActive)throw Error('Agent ledger budget exhausted');
  root.edges[input.id]={parent:input.parent,parentTask:input.parentTask,profile:input.profile,depth,ancestry,status:'pending'};return 'pending' as const;
 }
 /** Attach only after native creation committed, in a later transaction: native Tx table reads

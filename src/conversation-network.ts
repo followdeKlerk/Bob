@@ -7,6 +7,7 @@ import type {State} from './state.js';
 import {encodeCursor,decodeCursor} from './pagination.js';
 import {historyPage} from './history-page.js';
 import {isRetired} from './retired-chat-profile.js';
+import {keepNewSession} from './empty-session-cleanup.js';
 
 export const ConversationRequest=z.object({destinationBackendId:z.string().uuid(),conversationId:z.number().int().positive().safe().optional(),originConversationId:z.number().int().positive().safe().optional(),limit:z.number().int().min(1).max(100).optional(),cursor:z.string().max(4096).optional(),query:z.string().max(200).optional(),requestId:z.string().uuid().optional(),text:z.string().min(1).max(200000).optional()}).strict();
 export type ConversationAuthority={originBackendId:string;name:string;allConversations?:boolean;read:number[];message:number[]};
@@ -33,6 +34,9 @@ export async function conversationOperation(state:State,runtime:ConversationRunt
  const readable=authority.allConversations||authority.read.includes(id),writable=authority.allConversations||authority.message.includes(id);
  if(action==='history'?!readable:!writable)throw Error('Conversation scope denied');
  const chat=await h.conversation(id,ctx);if(!chat)throw Error('Conversation not found');
+ // Peer/local-agent operations are another admission transport. Fence before
+ // any auth/model awaits or submission, including reads from another agent.
+ await keepNewSession(h,id);
  if(action==='history'){
   const query=(p.query??'').trim().toLocaleLowerCase();
   const scope=`network:${authority.originBackendId}:${p.originConversationId??''}:history:${id}`+(query?`:query:${query}`:'');

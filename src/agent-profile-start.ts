@@ -8,13 +8,14 @@ import {ctx,type Runtime} from './runtime.js';
 import type {State} from './state.js';
 import {Configure} from './contracts.js';
 import {isRetiredProvider} from './retired-chat-profile.js';
+import {markNewSession} from './empty-session-cleanup.js';
 
 // Receipts and snapshots are native documents in the same commit as creation/configuration.
 export const AgentStartReceipts=defineDoc<{requests:Record<string,{profileId:string;conversationId:number}>}>({kind:'bob.agent-start-receipts',version:1,scope:'conversation',history:'latest',fork:'initial',initial:()=>({requests:{}}),checkpointWhen:()=>true});
 export const AgentStartSnapshot=defineDoc<{profile:AgentProfile|null}>({kind:'bob.agent-start-snapshot',version:1,scope:'conversation',history:'latest',fork:'initial',initial:()=>({profile:null}),checkpointWhen:()=>true});
 // No eviction: once full, new request IDs fail until an explicit future migration exists.
 export const MAX_AGENT_START_RECEIPTS=10000;
-export async function startAgentProfile(runtime:Runtime,state:State,deviceId:string,id:unknown,requestId:unknown,fence:MutationFence=()=>{}):Promise<{conversationId:number}>{
+export async function startAgentProfile(runtime:Runtime,state:State,deviceId:string,id:unknown,requestId:unknown,fence:MutationFence=()=>{},onCreated?:(receipt:string)=>void):Promise<{conversationId:number}>{
  const profileId=z.string().uuid().parse(id),request=z.string().uuid().parse(requestId),key=`${deviceId}:${request}`;
  const preflight=await runtime.harness.commit(async tx=>{
   const receipts=await tx.doc(AgentStartReceipts,runtime.library.id),prior=receipts.requests[key];
@@ -29,7 +30,7 @@ export async function startAgentProfile(runtime:Runtime,state:State,deviceId:str
  if('conversationId' in preflight){fence();return {conversationId:preflight.conversationId!};}
  const snapshot=preflight.profile!;
  const proof=await validateAgentProfileRoute(snapshot,runtime.models);
- return runtime.harness.commit(async tx=>{
+ const started=await runtime.harness.commit(async tx=>{
   const receipts=await tx.doc(AgentStartReceipts,runtime.library.id),prior=receipts.requests[key];
   fence();
   if(prior){if(prior.profileId!==profileId)throw new HttpError(409,'Request ID already used for another profile');return {conversationId:prior.conversationId};}
@@ -48,7 +49,10 @@ export async function startAgentProfile(runtime:Runtime,state:State,deviceId:str
   (await tx.doc(ChatMeta,chat.id)).title=profile.name;
   (await tx.doc(AgentStartSnapshot,chat.id)).profile=JSON.parse(JSON.stringify(profile));
   receipts.requests[key]={profileId,conversationId:chat.id};
+  const cleanupReceipt=await markNewSession(tx,chat.id,deviceId);
   fence();
-  return {conversationId:chat.id as ConversationId};
+  return {conversationId:chat.id as ConversationId,cleanupReceipt};
  },ctx);
+ if('cleanupReceipt' in started&&started.cleanupReceipt)onCreated?.(started.cleanupReceipt);
+ return {conversationId:started.conversationId};
 }

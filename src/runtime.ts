@@ -1,3 +1,4 @@
+import {createManagedAgy} from './managed-agy.js';
 import {createLearning} from './learning.js';
 import {createRetiredChatFence,excludeRetiredModels} from './retired-chat-profile.js';
 import {createReplyPresentation} from './reply-presentation.js';
@@ -68,7 +69,7 @@ export function composeResources(base:import('@earendil-works/pi-durable').Exten
     wraps:all.flatMap(extension=>extension.wraps??[]),
   });
 }
-export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean}={}) {
+export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean;agyTransport?:NonNullable<Parameters<typeof createManagedAgy>[2]>['transport'];agyMaxReviews?:number}={}) {
   const releaseOwner=acquireOwner(state.dir);
   let disposeCustom=()=>{};
   let closeCatalog=async()=>{};
@@ -77,6 +78,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
   let closePush=async()=>{};
   let closeMaintenanceReports=async()=>{};
   let closeCodemode=async()=>{};
+  let closeManagedAgy=async()=>{};
   let closeWeb=async()=>{};
   let closeReplyPresentation=()=>{};
   let disposeInteractive=()=>{};
@@ -86,7 +88,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const errors:unknown[]=[];
     // Join native invocations before destroying the VM host. Attempt every cleanup,
     // even on startup failure or when another resource's close throws.
-    for(const dispose of [closeCatalog,disposeInteractive,closeMaintenanceReports,closePush,closeLearning,closeMemory,closeReplyPresentation,()=>openedHarness?.close(ctx),closeCodemode,closeWeb,disposeCustom,releaseOwner]){
+    for(const dispose of [closeManagedAgy,closeCatalog,disposeInteractive,closeMaintenanceReports,closePush,closeLearning,closeMemory,closeReplyPresentation,()=>openedHarness?.close(ctx),closeCodemode,closeWeb,disposeCustom,releaseOwner]){
       try {await dispose();} catch(error){errors.push(error);}
     }
     if(errors.length)throw new AggregateError(errors,'Runtime cleanup failed');
@@ -144,14 +146,16 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       ?conversationOperation(state,{harness,models,library:{id:libraryId}},{originBackendId:state.id,name:hostname(),allConversations:true,read:[],message:[]},action,{...request,destinationBackendId:state.id})
       :requestPeer(state,id,action,request,signal)}));
     const custom=await loadCustomModules(state);disposeCustom=custom.dispose;
-    const scheduling=createSchedules(()=>harness);
+    const scheduling=createSchedules(()=>harness,()=>libraryId);
     const learning=createLearning(()=>harness,()=>libraryId);
     const email=createEmailRead(()=>harness);
     const phone=createPhoneTools(state,async(id,context)=>{const library=await harness.conversation(libraryId,context),chat=await harness.conversation(id,context);return library&&chat?{h:harness,library,chat}:undefined;},agentDispatch.authorizeOrigin);
+    const managedAgy=createManagedAgy(state,()=>harness,{transport:options.agyTransport,maxReviews:options.agyMaxReviews});closeManagedAgy=()=>managedAgy.close();
     const diagnostics=createDiagnosticExtension(state,async(id,context)=>(await harness.conversation(id as ConversationId,context))??undefined,agentDispatch.authorizeOrigin);
     // Host-composed custom extension: existing resources selections gain the tool,
     // without changing persisted module identities or any existing task definition.
     const diagnosticResources=composeResources(resources,[
+      managedAgy.extension,
       {name:diagnostics.name,tools:diagnostics.tools,sections:diagnostics.sections},
       {name:phone.name,tools:phone.tools,sections:phone.sections},
       {name:scheduling.extension.name,tools:scheduling.extension.tools,sections:scheduling.extension.sections,tasks:scheduling.extension.tasks},
@@ -203,6 +207,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     if(retiredWorkers.length)for(const id of await retired.restore(harness,retiredWorkers))retiredIds.add(id);
     const retiring=await retired.abortPending(harness,retiredIds);
     await delegation.restore(harness);
+    await managedAgy.recover();
     await recoverDelegationCommands(state,harness,delegation);
     if(options.resume!==false&&registry.snapshot().extension(memory.extension.name)){
       const attached=await memory.attach(harness,storage,state.id,{selectExisting:true});closeMemory=attached.close;
@@ -226,6 +231,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     return {
       harness,
       agentDispatch,
+      managedAgy,
       catalogueHandoffFence,
       replyPresentation,
       push,

@@ -344,21 +344,69 @@ cli
   });
 cli.command('migrate').description('Explicit control-schema migration; requires settled state and verified backup')
   .requiredOption('--backup <directory>').action(async o=>{const {migrateState}=await import('./update.js');const s=state();try{console.log(JSON.stringify(await migrateState(s,resolve(o.backup))));}finally{s.close();}});
-const mcp=cli.command('mcp').description('Explicit MCP Apps connections; credentials stay on this backend');
-mcp.command('list').action(()=>{const s=state();try{console.log(JSON.stringify((s.get<McpConnectionConfig[]>('mcpConnections')??[]).map(c=>({...c,credentialPresent:!!s.get(`mcpKey:${c.id}`)})),null,2));}finally{s.close();}});
+const mcp=cli.command('mcp').description('Explicit MCP connections; credentials stay on this backend');
+mcp.command('list').action(async()=>{
+  const {hasMcpCredential,mcpAuthType}=await import('./mcp-oauth.js');
+  const s=state();try{console.log(JSON.stringify((s.get<McpConnectionConfig[]>('mcpConnections')??[]).map(c=>({...c,credentialPresent:hasMcpCredential(s,c.id,c.endpoint),authType:mcpAuthType(s,c.id,c.endpoint)})),null,2));}finally{s.close();}
+});
 mcp.command('configure <id>').requiredOption('--endpoint <url>').requiredOption('--tools <comma-separated>').option('--disabled','Install configuration without enabling',false).action(async(id,o)=>{
   const {McpConnection,validateMcpEndpoint}=await import('@bob-local/interactive');
-  const connection=McpConnection.parse({id,endpoint:o.endpoint,allowedTools:o.tools.split(',').map((x:string)=>x.trim()),enabled:!o.disabled});validateMcpEndpoint(connection.endpoint);
-  const s=state();try{const entries=s.get<McpConnectionConfig[]>('mcpConnections')??[];if(entries.some(c=>c.id===id&&c.endpoint!==connection.endpoint))s.delete(`mcpKey:${id}`);s.set('mcpConnections',[...entries.filter(c=>c.id!==id),connection]);console.log(JSON.stringify(connection));}finally{s.close();}
+  const {clearMcpCredentials}=await import('./mcp-oauth.js');
+  const connection=McpConnection.parse({id,endpoint:o.endpoint,allowedTools:o.tools.split(',').map((x:string)=>x.trim()).filter(Boolean),enabled:!o.disabled});validateMcpEndpoint(connection.endpoint);
+  const s=state();try{const entries=s.get<McpConnectionConfig[]>('mcpConnections')??[];if(entries.some(c=>c.id===id&&c.endpoint!==connection.endpoint))clearMcpCredentials(s,id);s.set('mcpConnections',[...entries.filter(c=>c.id!==id),connection]);console.log(JSON.stringify(connection));}finally{s.close();}
 });
 mcp.command('key <id>').description('Set MCP bearer credential from stdin; never argv').action(async id=>{
   const {McpConnection}=await import('@bob-local/core/contracts');
+  const {mcpOAuthKey}=await import('./mcp-oauth.js');
   McpConnection.shape.id.parse(id);let key='';for await(const chunk of process.stdin){key+=chunk;if(key.length>10000)throw Error('Credential too long');}key=key.trim();if(!key)throw Error('No credential on stdin');
-  const s=state();try{if(!(s.get<McpConnectionConfig[]>('mcpConnections')??[]).some(c=>c.id===id))throw Error('Configure this connection first');s.set(`mcpKey:${id}`,key);console.log('MCP credential stored on backend.');}finally{s.close();}
+  const s=state();try{if(!(s.get<McpConnectionConfig[]>('mcpConnections')??[]).some(c=>c.id===id))throw Error('Configure this connection first');s.delete(mcpOAuthKey(id));s.set(`mcpKey:${id}`,key);console.log('MCP credential stored on backend.');}finally{s.close();}
+});
+mcp.command('auth <id>').description('Authorize an MCP connection via browser OAuth 2.0 + PKCE').option('--scope <scopes>','Optional OAuth scopes').option('--timeout <seconds>','Browser approval timeout in seconds','300').option('--no-open','Print the authorization URL without opening a browser').action(async(id,o)=>{
+  const {McpConnection,validateMcpEndpoint}=await import('@bob-local/interactive');
+  const {authorizeMcpConnection}=await import('./mcp-oauth.js');
+  const {spawn}=await import('node:child_process');
+  McpConnection.shape.id.parse(id);
+  const timeoutSec=Number(o.timeout);if(!Number.isFinite(timeoutSec)||timeoutSec<=0||timeoutSec>1800)throw Error('Invalid --timeout value');
+  const s=state();
+  try{
+    const conn=(s.get<McpConnectionConfig[]>('mcpConnections')??[]).find(c=>c.id===id);
+    if(!conn)throw Error('Configure this connection first');
+    validateMcpEndpoint(conn.endpoint);
+    const result=await authorizeMcpConnection({
+      serverId:id,
+      endpoint:conn.endpoint,
+      store:s,
+      scope:o.scope,
+      timeoutMs:timeoutSec*1000,
+      onAuthorizationUrl:(url)=>{
+        process.stderr.write(`Authorize "${id}" in your browser:\n${url.href}\n`);
+        if(o.open!==false){
+          const opener=process.platform==='darwin'?'open':process.platform==='win32'?'cmd':'xdg-open';
+          const args=process.platform==='win32'?['/c','start','',url.href]:[url.href];
+          try{const child=spawn(opener,args,{detached:true,stdio:'ignore'});child.on('error',()=>{});child.unref();}catch{}
+        }
+      },
+    });
+    console.log(JSON.stringify(result,null,2));
+  }finally{s.close();}
+});
+mcp.command('tools <id>').description('List tools currently advertised by a configured MCP server').action(async id=>{
+  const {McpConnection,validateMcpEndpoint}=await import('@bob-local/interactive');
+  const {listMcpServerTools}=await import('./mcp-oauth.js');
+  McpConnection.shape.id.parse(id);
+  const s=state();
+  try{
+    const conn=(s.get<McpConnectionConfig[]>('mcpConnections')??[]).find(c=>c.id===id);
+    if(!conn)throw Error('Unknown MCP connection');
+    validateMcpEndpoint(conn.endpoint);
+    const tools=await listMcpServerTools({serverId:id,endpoint:conn.endpoint,store:s});
+    console.log(JSON.stringify({serverId:id,endpoint:conn.endpoint,enabled:conn.enabled,tools:tools.map(t=>({...t,allowed:conn.allowedTools.includes(t.name)}))},null,2));
+  }finally{s.close();}
 });
 for(const action of ['enable','disable','remove'] as const)mcp.command(`${action} <id>`).action(async id=>{
   const {McpConnection}=await import('@bob-local/core/contracts');
-  McpConnection.shape.id.parse(id);const s=state();try{const entries=s.get<McpConnectionConfig[]>('mcpConnections')??[];if(!entries.some(c=>c.id===id))throw Error('Unknown MCP connection');s.set('mcpConnections',action==='remove'?entries.filter(c=>c.id!==id):entries.map(c=>c.id===id?{...c,enabled:action==='enable'}:c));if(action==='remove')s.delete(`mcpKey:${id}`);console.log(`${action}: ${id}`);}finally{s.close();}
+  const {clearMcpCredentials}=await import('./mcp-oauth.js');
+  McpConnection.shape.id.parse(id);const s=state();try{const entries=s.get<McpConnectionConfig[]>('mcpConnections')??[];if(!entries.some(c=>c.id===id))throw Error('Unknown MCP connection');s.set('mcpConnections',action==='remove'?entries.filter(c=>c.id!==id):entries.map(c=>c.id===id?{...c,enabled:action==='enable'}:c));if(action==='remove')clearMcpCredentials(s,id);console.log(`${action}: ${id}`);}finally{s.close();}
 });
 const modules=cli.command('module').description('Validated separate Durable packages; installation, defaults and conversation selections are distinct');
 modules.command('migrate <id> <directory>').description('Explicit native document migration on a new staged state; original and backup retained').requiredOption('--replace <exact-previous-version>').requiredOption('--backup <new-directory>').requiredOption('--destination <new-directory>').option('--trust-backend-code','Explicitly trust unrestricted backend-account code',false).action(async(id,directory,o)=>{
