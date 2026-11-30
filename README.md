@@ -1,47 +1,52 @@
-<p align="center">
-  <img src="assets/bob-logo.png" width="180" alt="Bob">
-</p>
+<div align="center">
+
+<img src="assets/bob-logo.png" width="144" alt="Bob">
 
 # Bob
 
-An Android app for working with AI agents on your own Linux machines.
+**Run AI agents on your own Linux machines from your Android phone.**
 
-I built Bob because I wanted to use my agents from my phone, not just from a terminal. Give an agent something to work on, see what it's doing, and pick the conversation up later. The work runs on your machine; you don't have to keep the chat open.
+[Install](INSTALL.md) · [Features](FEATURES.md) · [Architecture](ARCHITECTURE.md) · [Extensions](EXTENSIONS.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-I use it myself, and it keeps changing as I find things I need. A guided Linux installer can check your computer, install missing backend prerequisites with your permission, help configure your model and HTTPS connection, and offer a QR code to pair your phone. You still bring your own model account and Android app; there's no hosted Bob service.
+</div>
 
-[Install](INSTALL.md) · [Features](FEATURES.md) · [Contribute & repository map](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md)
+---
 
-## More than a remote terminal
+I built Bob because I wanted to hand real work to agents on my own Linux boxes from my phone, lock the screen, and come back later—without babysitting a remote terminal or routing everything through someone else's cloud.
 
-You can switch between machines without mixing up their conversations, send files back and forth, and keep notes alongside your work. When an agent delegates a task, you can follow that agent's conversation too, including after it's finished.
+There is no hosted Bob service. The backend runs on your machine, keeps your conversations in [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), talks to your own model accounts, and pairs directly with the Android app over Tailscale HTTPS.
 
-Optional [Keep connected](FEATURES.md#keep-connected) keeps the selected chat's actual stream running while you switch apps or lock the phone. A native Android service uses a screen-off CPU wake lock and persistent notification; returning reuses the stream instead of deliberately reloading the chat. This costs more battery, and Android or network interruptions can still require reconnection. It does not enable locked-phone control.
+## What Bob does
 
-There are file, shell and web tools, native Android [phone tools](FEATURES.md#phone-tools), plus optional memory and interactive views. You choose the model and thinking level for a conversation, with favourites to save digging through the list each time.
+| Area | What's in there |
+|---|---|
+| **Durable sessions** | Start work on a Linux machine, switch apps or lock your phone, and pick up the live stream later—across multiple machines without mixing up their chats. |
+| **Agents & delegation** | Switch between Bob and saved Agent profiles, follow subagent runs in real time, and optionally delegate to bounded helpers or a managed external AGY workstation agent. |
+| **Tools, MCP & code mode** | File, shell, web, and native Android phone tools (location, attachments, diagnostics), plus MCP servers with OAuth and codemode tool execution. |
+| **Voice on-device** | Push-to-talk dictation with live waveform and local Android TTS (including downloadable on-device Kokoro voice models). |
+| **Schedules & notes** | Recurring cron jobs that run on your backend and a shared notebook synced across chats and the app. |
+| **Keep connected** | Optional Android foreground service with a screen-off wake lock so returning to a chat reuses the live stream instead of reloading. |
 
+> [!NOTE]
+> **Honest boundaries:** Bob is a personal project that changes as I need things. Agents run under your Linux user account—the working directory is **not** an OS sandbox. Prompts and context still go to whichever model providers you configure. Android + Linux `x86_64` (systemd user session) only; no iOS support.
 
-## Where things run
-
-The Android app talks to your Linux backend over authenticated HTTPS through Tailscale. The backend runs the agents using [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), calls your chosen model provider and keeps your conversations.
+## How it's wired
 
 ```text
-Your Android phone
-        │ HTTPS over Tailscale
-Your Linux machine
-        ├─ agents, tools and saved conversations
-        └─ your chosen model provider and optional services
+┌─────────────────────────┐          HTTPS over Tailscale          ┌───────────────────────────────────────┐
+│     Android phone       │ ◄────────────────────────────────────► │            Linux machine              │
+│                         │      authenticated device pairing      │                                       │
+│  • Chat, Agents, Notes  │                                        │  • Bob backend (Pi Durable runtime)   │
+│  • On-device voice/TTS  │                                        │  • Files, shell, web, MCP, schedules  │
+│  • Keep-connected sync  │                                        │  • Your model providers & local LLMs  │
+└─────────────────────────┘                                        └───────────────────────────────────────┘
 ```
 
-Running the backend yourself doesn't mean everything stays local: prompts and relevant context go to the providers and services you use. Agents also run with the backend OS account's permissions—the working folder isn't a sandbox. Use an account and machine you're comfortable giving that access to.
+## Quick start
 
-## Trying it
+### 1. Backend (Linux `x86_64`)
 
-You'll need an Android phone, a Linux x86_64 machine with a systemd user session, and your own supported model account. Model use may cost money. iOS isn't supported.
-
-### Guided backend installation
-
-Download and inspect the bootstrap script, then run it as your normal user—not with `sudo`:
+Download and inspect the guided installer, then run it as your normal user (not `sudo`):
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fL \
@@ -52,29 +57,34 @@ bash bob-install.sh --check
 bash bob-install.sh
 ```
 
-You can also download [install.sh](install.sh) through your browser, or run `bash install.sh` from an existing checkout. The public repository requires no GitHub account to clone. Do not paste access tokens into commands or chat.
+<details>
+<summary>What the guided installer actually does</summary>
 
-The installer:
-- Checks existing tools and reuses compatible Node. If needed, it offers a private, checksum-verified Node runtime without replacing your system Node.
-- Asks before system package installation, downloads, dependency scripts, configuration and service changes. No unattended “yes to everything” mode.
-- Guides Bob-owned provider authentication, Tailscale login, HTTPS certificate provisioning, and a standalone background **user service**.
-- Preserves existing credentials and state. Running or supervisor-managed backends are not replaced or restarted; existing checkouts and launchers are not silently upgraded.
-- Verifies the intended backend over trusted HTTPS, then asks whether to display a short-lived, single-use pairing QR code.
+- Checks existing tools and reuses a compatible Node runtime—or offers a private, checksum-verified Node install without touching your system Node.
+- Prompts before installing system packages, downloading binaries, running scripts, or touching systemd user services. No unattended "yes to everything" mode.
+- Walks through provider authentication, Tailscale HTTPS certificate setup, and a standalone background user service.
+- Preserves existing state and credentials; never silently replaces a running backend.
+- Verifies the backend over trusted HTTPS and offers a short-lived, single-use QR code for pairing your phone.
 
-**The Android app is separate.** Check [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) for published downloads. If no signed APK is available, [build your own](INSTALL.md#android-installation); ordinary backend installation does not install Java, the Android SDK or the NDK. Tailscale also needs to be installed and signed in on your phone. Account approvals, Android installation approval, and certificate renewal are not silently automated.
+After setup, rerun `bob setup --guided` anytime or run `bob doctor` for a read-only diagnostic. If you'd rather have an agent walk through setup, hand it [SETUP-AGENT.md](SETUP-AGENT.md).
 
-After installation, rerun the guided flow with `bob setup --guided` (or `~/.local/bin/bob setup --guided` if that directory is not on your PATH). `bob doctor` remains a read-only local diagnostic. The wizard checks local HTTPS readiness; verify a real model reply and reconnection from the phone before treating setup as complete.
+</details>
 
-See the [installation guide](INSTALL.md) for supported paths, certificate renewal, existing-installation safeguards and manual setup. The installer configures a standalone service, **not** the optional self-update supervisor. If you'd rather have an agent help, give it [this checklist](SETUP-AGENT.md).
+### 2. Android app
 
-See [features and limitations](FEATURES.md) for everyday use, supported tools and updates.
+Install Tailscale on your phone and sign in to the same tailnet, then grab a signed APK from [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) or [build it yourself](INSTALL.md#android-installation). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
 
-## Bugs, ideas and changes
+## Repository layout
 
-If you try Bob, I'd like to hear what works and what gets in your way. Bug reports and small, focused pull requests are welcome. For a bigger change, open an issue first so we can talk it through. This is a personal project, so there's no promised support or release schedule.
+| Path | Contents |
+|---|---|
+| [`src/`](src/) | Backend CLI, HTTP/SSE server, Pi Durable runtime, delegation, MCP OAuth, schedules, and self-update builder. |
+| [`packages/`](packages/) | Workspace modules (`core`, `coding`, `resources`, `subagents`, `web`, `interactive`, `peers`, `memory`). |
+| [`apps/mobile/`](apps/mobile/) | React Native Android app, native Kotlin modules (voice/Kokoro TTS, speech, files, foreground service), and Jest tests. |
+| [`test/`](test/) | Backend integration and unit tests (`npm test`). |
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the repository map, development checks and what belongs in a public contribution. Please keep credentials and private conversations out of issues and screenshots. For security problems, see [SECURITY.md](SECURITY.md).
+## Bugs, PRs & license
 
-## License
+If something breaks or gets in your way, open an issue or send a small, focused PR. For larger changes, open an issue first so we can talk it through. Please keep tokens, credentials, and private chat transcripts out of issues and screenshots—for security reports, see [SECURITY.md](SECURITY.md).
 
-Bob is [MIT licensed](LICENSE). You're welcome to use it, change it and build on it; keep the license and copyright notice. Third-party code and assets retain their own licenses—see [the notices](THIRD_PARTY_NOTICES.md).
+MIT licensed ([LICENSE](LICENSE)). Third-party code and assets keep their own licenses—see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
