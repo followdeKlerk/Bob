@@ -14,7 +14,13 @@ Agents run with your backend account's OS permissions. The working folder is not
 
 ## Guided installation
 
-Download and inspect the installer, then run it as your normal user—not with `sudo`:
+Run one command as your normal user—not with `sudo`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/followdeKlerk/Bob/main/install.sh | bash
+```
+
+If you'd rather inspect the script first:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fL \
@@ -27,29 +33,35 @@ bash bob-install.sh
 
 You can also use `bash install.sh` from an existing checkout. Repository and dependency downloads need network access; cloning Bob's public repository does not require GitHub authentication. Never paste access tokens into commands or chat.
 
-The installer checks prerequisites, asks before installing missing tools, and guides you through model authentication, Tailscale, HTTPS, a supervised background/update service and phone pairing. It can install a private compatible Node runtime without replacing system Node. Package installation support covers apt, dnf and pacman; other systems may need manual setup.
+The installer checks prerequisites, asks before installing missing tools (defaulting to `[Y/n]`), and launches the 3-step `bob setup` wizard (1. Connect your AI provider, 2. Start Bob on Tailscale, 3. Pair your Android phone). It can install a private compatible Node 24 runtime without replacing system Node. Package installation support covers apt, dnf and pacman; other systems may need manual setup.
 
-Choose the state directory and working folder carefully. Existing credentials and state are preserved. A running or supervisor-managed backend is not replaced or reconfigured. Do not start a second backend against live state.
+By default Bob stores state under `~/.local/share/bob` (pass `--state /absolute/path` to use another location). Existing credentials and state are preserved. A running or supervisor-managed backend is not replaced or reconfigured. Do not start a second backend against live state.
 
-The Android app is separate: backend setup does not install it or download Android build tools. You still approve account logins, permissions and app installation yourself. Optional memory and push services need separate configuration.
+The Android app and optional tools are separate: backend setup does not install Android build tools or optional packages automatically. Run `bob extras` anytime to grab the latest Android APK (via a scannable terminal QR code or `--download`), Tailscale, Mosh, Playwright Chromium, AGY CLI status, or optional Bob modules.
 
-To revisit guided setup or check an existing backend:
+To revisit guided setup, pair a phone, or check an existing backend:
 
 ```sh
-~/.local/bin/bob setup --guided
-~/.local/bin/bob --state /absolute/path/to/state doctor
+bob setup
+bob pair
+bob extras
+bob doctor
 ```
 
-### Interactive CLI
+### Everyday CLI & Interactive Menu
 
-Run `bob` (or `bob menu`) in a terminal to open the dashboard. Use **↑/↓** and **Enter** to select an action, **Esc** to go back or cancel, and **Back** to return from a submenu. Opening a menu does not initialize or change backend state.
+Running `bob --help` shows the everyday commands:
 
-- **Guided setup** walks through inspection, workspace/model account (with authentication choices and a paginated model catalog), private networking and HTTPS, background service, verification, and phone pairing. Completed steps are kept if you cancel; rerun setup to continue. Existing running/supervised backends remain protected.
-- **Phone & pairing** offers a private QR invitation or a paired-device list.
-- **Health & service** provides local configuration checks, service status, and explicit start/stop controls. Stopping asks for confirmation.
-- **Advanced tools** explains authentication and exposes help for integrations, backups, and all direct commands.
+- `bob` — interactive terminal dashboard (`↑/↓` and `Enter`, `Esc` to go back; `NO_COLOR=1` disables styling, `BOB_MENU_PLAIN=1 bob` uses plain numbered menus).
+- `bob setup` — guided 3-step setup in a terminal (or `bob setup --cwd <path>` for non-interactive scripts).
+- `bob pair` (alias `bob connect`) — display a single-use QR code to pair your Android phone.
+- `bob start` / `bob stop` / `bob restart` / `bob status` — control the systemd user service.
+- `bob login` — sign in with your OpenAI ChatGPT subscription.
+- `bob doctor` — read-only health & configuration check.
+- `bob extras` — interactive picker (or `bob extras --list` / `bob extras install <name>`) for the Android APK QR/download, Tailscale, Mosh, Chromium browser tool, AGY, and optional Bob modules (`subagents`, `web`, `interactive`, `memory`, `peers`).
+- `bob advanced` — lists all power-user and plumbing commands (`serve`, `updates`, `provider`, `mcp`, `module`, `delegation`, `peer`, `backup`/`restore`, `export`, `migrate`, `list`, `revoke`).
 
-Select a backend with `bob --state /absolute/path/to/state`. All existing direct commands and JSON output remain available for scripts. Without an interactive terminal, bare `bob` prints help instead of prompting. `NO_COLOR=1` disables styling; `BOB_MENU_PLAIN=1 bob` uses numbered, line-based menus (also used for `TERM=dumb` and narrow terminals). Setup confirmations default to **No / skip**; select **Yes / continue** to approve the described action. API keys are still entered without echo.
+Select a backend with `bob --state /absolute/path/to/state`. All direct commands and JSON output remain available for scripts. Without an interactive terminal, bare `bob` prints help instead of prompting. API keys are still entered without echo.
 
 New guided installations include the supervisor used by `self_update` and **Build & install**. Backend updates work without Android tools. Building the Android app additionally requires Java, an accepted/licensed Android SDK, your existing private signing properties and a trusted reference APK. Setup can record paths to those existing files; it never generates a replacement signing identity or installs Android tools silently.
 
