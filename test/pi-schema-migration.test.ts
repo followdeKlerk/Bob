@@ -44,6 +44,17 @@ function outcome(parameters:any,args:any){
 // additive post-conversion feature, not builder drift: strip ONLY its exact additions
 // for structural comparison, and still validate all historical inputs on the real schema.
 function historicalSchema(name:string,parameters:any){
+ if(name==='schedules'){
+  const result=structuredClone(parameters),properties=result.properties;
+  assert.deepEqual(properties.action.anyOf.at(-1),{const:'run_now'});properties.action.anyOf.pop();
+  assert.equal(properties.cron.type,'string');delete properties.cron;
+  assert.deepEqual({type:properties.failureThreshold.type,minimum:properties.failureThreshold.minimum,maximum:properties.failureThreshold.maximum},{type:'integer',minimum:1,maximum:10});delete properties.failureThreshold;
+  assert.equal(properties.skills.type,'array');assert.equal(properties.skills.maxItems,5);delete properties.skills;
+  assert.deepEqual(properties.model,{type:'object',additionalProperties:false,properties:{provider:{type:'string'},modelId:{type:'string'}},required:['provider','modelId']});delete properties.model;
+  const suffix=' (optional when cron is provided)';
+  assert.ok(properties.firstRunAt.description.endsWith(suffix));properties.firstRunAt.description=properties.firstRunAt.description.slice(0,-suffix.length);
+  return result;
+ }
  if(name!=='delegation:profile_routes')return parameters;
  const result=structuredClone(parameters),properties=result.properties;
  assert.deepEqual(properties.action.anyOf[1],{const:'models'});assert.equal(properties.action.anyOf.length,2);
@@ -74,6 +85,9 @@ test('pi-schema builders preserve historical schemas and parsing, with explicit 
   assert.deepEqual(current.agent_catalogue,{type:'object',properties:{},additionalProperties:false});
   assert.deepEqual(current.agent_dispatch,{type:'object',properties:{profileId:{type:'string',format:'uuid'},message:{type:'string',minLength:1,maxLength:20000}},required:['profileId','message'],additionalProperties:false});
   delete current.agent_catalogue;delete current.agent_dispatch;
+  // Managed external AGY is additive, not a modification to historical native tools.
+  assert.deepEqual(current.managed_agy,{type:'object',properties:{prompt:{type:'string',minLength:1,maxLength:12000},role:{anyOf:[{const:'worker'},{const:'reviewer'}]},previousRun:{type:'string'}},required:['prompt'],additionalProperties:false});
+  delete current.managed_agy;
   assert.deepEqual(Object.keys(current).sort(),Object.keys(baseline).sort());
   let comparisons=0;
   for(const [name,before] of Object.entries<any>(baseline)){

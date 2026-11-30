@@ -4,8 +4,9 @@ import {defineDoc,defineTool,section} from '@earendil-works/pi-durable';
 import * as schema from '@earendil-works/pi-schema';
 import type {JsonValue} from '@earendil-works/chord/json';
 import {McpConnection,validateMcpEndpoint,type McpConnectionConfig} from '@bob-local/interactive';
+import {createMcpAuthProvider} from './mcp-oauth.js';
 
-type Store={get<T>(key:string):T|undefined};
+type Store={get<T>(key:string):T|undefined;set?(key:string,value:unknown):void;delete?(key:string):void};
 /** Separate additive document: no changes to recorded Apps or UI action tasks. */
 export const McpToolOperations=defineDoc<{operations:Record<string,{status:'started'|'done';serverId:string;tool:string;arguments:JsonValue;result?:JsonValue}>}>({kind:'bob.mcp-tools',version:1,scope:'conversation',history:'latest',fork:'initial',initial:()=>({operations:{}}),checkpointWhen:()=>true});
 const json=(value:unknown):JsonValue=>JSON.parse(JSON.stringify(value));
@@ -23,8 +24,8 @@ export function createMcpTool(state:Store,testTransport?:(id:string)=>Promise<Tr
    if(prior)throw Error('Prior MCP call outcome unknown. Do not retry without explicit user authorization.');
   }
   const client=new Client({name:'Bob',version:'0.3.0'});
-  const credential=state.get<string>(`mcpKey:${args.serverId}`);
-  const transport=testTransport?await testTransport(args.serverId):new StreamableHTTPClientTransport(validateMcpEndpoint(configured.endpoint),{requestInit:{redirect:'error'},...(credential?{authProvider:{token:async()=>credential}}:{})});
+  const authProvider=createMcpAuthProvider(state,args.serverId,configured.endpoint);
+  const transport=testTransport?await testTransport(args.serverId):new StreamableHTTPClientTransport(validateMcpEndpoint(configured.endpoint),{requestInit:{redirect:'error'},...(authProvider?{authProvider}:{})});
   const cancel=()=>{void client.close();};
   try{
    context.abortSignal?.throwIfAborted();context.abortSignal?.addEventListener('abort',cancel,{once:true});

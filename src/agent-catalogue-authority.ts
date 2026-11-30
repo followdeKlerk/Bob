@@ -1,4 +1,4 @@
-import {LiveDoc,type ConversationId,type SubmissionId,type TaskId,type Tx} from '@earendil-works/pi-durable';
+import {LiveDoc,NestedCallDoc,type ConversationId,type SubmissionId,type TaskId,type Tx} from '@earendil-works/pi-durable';
 import type {CatalogueAuthorization} from './agent-catalogue.js';
 import {retiredInTransaction} from './retired-chat-profile.js';
 
@@ -39,12 +39,23 @@ export function ownerRootCatalogueAuthority(admission:OwnerAdmissionProof):Catal
   const live=await tx.doc(LiveDoc,conversationId),run=live.run;
   if(!run||run.afterRun||!run.inputs.length||new Set(run.inputs).size!==run.inputs.length)return denied();
   const task=await tx.task(taskId),generation=await tx.task(run.taskId);
-  if(!task||task.kind!=='pi.tool'||task.conversationId!==conversationId||task.owner!==run.taskId||task.abortRequested||task.abortReason||task.state.status!=='running')return denied();
+  if(!task||task.kind!=='pi.tool'||task.conversationId!==conversationId||task.abortRequested||task.abortReason||task.state.status!=='running')return denied();
   if(!generation||generation.kind!=='pi.generation'||generation.conversationId!==conversationId||generation.owner!==undefined||generation.background||generation.abortRequested||generation.abortReason||generation.state.status!=='waiting')return denied();
-  const input=task.input as {kind?:unknown;assistant?:unknown;callId?:unknown};
+  const child=task.input as {kind?:unknown;parent?:TaskId;parentCallId?:unknown;key?:unknown;call?:{name?:unknown}};
+  let outer=task;
+  if(child.kind==='nested'){
+   if(!child.parent||typeof child.key!=='string'||!/^c[1-9][0-9]*$/.test(child.key)||child.call?.name!=='agent_catalogue'||task.owner!==child.parent)return denied();
+   const parent=await tx.task(child.parent);
+   if(!parent||parent.kind!=='pi.tool'||parent.conversationId!==conversationId||parent.abortRequested||parent.abortReason||parent.state.status!=='running')return denied();
+   if((await tx.doc(NestedCallDoc,child.parent,child.key,null)).taskId!==taskId)return denied();
+   outer=parent;
+  }
+  if(outer.owner!==run.taskId)return denied();
+  const input=outer.input as {kind?:unknown;assistant?:unknown;callId?:unknown};
   const checkpoint=generation.state.checkpoint as {phase?:unknown;assistant?:unknown;tools?:unknown};
-  if(input?.kind!=='model'||checkpoint?.phase!=='tools'||checkpoint.assistant!==input.assistant||!Array.isArray(checkpoint.tools)||!checkpoint.tools.includes(taskId))return denied();
-  if(!live.tools?.some(slot=>slot.taskId===taskId&&slot.name==='agent_catalogue'&&slot.callId===input.callId&&!slot.unoffered))return denied();
+  if(input?.kind!=='model'||typeof input.callId!=='string'||checkpoint?.phase!=='tools'||checkpoint.assistant!==input.assistant||!Array.isArray(checkpoint.tools)||!checkpoint.tools.includes(outer.id))return denied();
+  if(child.kind==='nested'&&child.parentCallId!==input.callId)return denied();
+  if(!live.tools?.some(slot=>slot.taskId===outer.id&&slot.name===(child.kind==='nested'?'codemode':'agent_catalogue')&&slot.callId===input.callId&&!slot.unoffered))return denied();
   for(const id of run.inputs){
    const submission=await tx.submission(id);
    if(!submission||submission.conversationId!==conversationId||submission.type!=='input'||submission.status!=='placed'||!submission.requestId)return denied();
@@ -55,5 +66,6 @@ export function ownerRootCatalogueAuthority(admission:OwnerAdmissionProof):Catal
    const deviceId=submission.requestId.slice(prefix.length,-suffix.length);
    if(!deviceId||!await admission(tx,{conversationId,submissionId:id,requestId:submission.requestId,clientRequestId:data.requestId,deviceId}))return denied();
   }
+  if(child.kind==='nested')return {call:input.callId,inputs:run.inputs.join(',')};
  };
 }

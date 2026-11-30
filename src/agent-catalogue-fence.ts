@@ -7,6 +7,10 @@ import {hash,type State} from './state.js';
 import type {AgentCatalogueEntry} from './agent-profiles.js';
 
 const marker='bob.catalogue.sealed.v1.';
+const nestedMarker='bob.catalogue.ref.v1.';
+const nestedPattern=()=>/bob\.catalogue\.ref\.v1\.[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
+export function hasNestedCatalogue(message:Extract<Message,{role:'toolResult'}>){return message.toolName==='codemode'&&message.content.some(block=>block.type==='text'&&block.text.includes(nestedMarker));}
+export function redactNestedCatalogue(text:string){return text.replace(nestedPattern(),'[Agent catalogue result protected]');}
 const unavailable='[Agent catalogue result unavailable; call agent_catalogue again.]';
 const originalProvider=Symbol('catalogue-original-provider');
 export type CatalogueWitness={deviceId:string;pairing:string};
@@ -16,38 +20,50 @@ export type CatalogueWitness={deviceId:string;pairing:string};
  * in plaintext. Only a canonical tool-result is hydrated at adapter handoff. */
 export function createCatalogueHandoffFence(state?:State){
  const key=randomBytes(32),checks=new WeakMap<AbortSignal,()=>void>();
- const grants=new WeakMap<object,{session:string;digest:string;witnesses:{deviceId:string;pairing:string}[]}>();
+ const grants=new WeakMap<object,{session:string;digest:string;witnesses:CatalogueWitness[];inputs?:string}>();
+ // The script gets a short reference, not ciphertext large enough to make
+ // Codemode spill its output. Protect the backing payload with the same AEAD.
+ const references=new Map<string,string>();
  function hydrate(context:TranscriptContext,sessionId:string|undefined,signal?:AbortSignal):TranscriptContext{
   const digest=hash(JSON.stringify(context.messages));
+  const expanded=new Set<string>();
   return {...context,messages:context.messages.map(message=>{
-   if(message.role!=='toolResult'||message.toolName!=='agent_catalogue')return message;
+   if(message.role!=='toolResult'||(message.toolName!=='agent_catalogue'&&!hasNestedCatalogue(message)))return message;
    const grant=grants.get(message);grants.delete(message);
-   return {...message,content:message.content.map(block=>{
-    if(block.type!=='text')return block;
-    if(!block.text.startsWith(marker))return {...block,text:unavailable};
+   const nested=message.toolName==='codemode',callId=message.toolCallId;
+   function reveal(envelope:string|undefined){
     try{
-     const parts=block.text.slice(marker.length).split('.');if(parts.length!==3)throw Error();
+     if(!envelope?.startsWith(marker)||signal?.aborted||!state||!sessionId||!grant||grant.session!==sessionId||grant.digest!==digest)return unavailable;
+     const parts=envelope.slice(marker.length).split('.');if(parts.length!==3)return unavailable;
      const [iv,tag,data]=parts.map(x=>Buffer.from(x!,'base64url'));
-     if(iv!.length!==12||tag!.length!==16)throw Error();
+     if(iv!.length!==12||tag!.length!==16)return unavailable;
      const decipher=createDecipheriv('aes-256-gcm',key,iv!);decipher.setAuthTag(tag!);
-     const payload=JSON.parse(Buffer.concat([decipher.update(data!),decipher.final()]).toString()) as {session:string;call:string;task:string;witnesses:{deviceId:string;pairing:string}[];agents:AgentCatalogueEntry[]};
-     if(signal?.aborted||!state||!sessionId||!grant||grant.session!==sessionId||grant.digest!==digest||payload.session!==sessionId||payload.call!==message.toolCallId||!payload.task||!Array.isArray(payload.witnesses)||!payload.witnesses.length||!Array.isArray(payload.agents))throw Error();
-     for(const witness of [...payload.witnesses,...grant.witnesses]){const row=state.db.prepare('SELECT hash FROM devices WHERE id=? AND revoked=0').get(witness.deviceId);if(!row||hash(String(row.hash))!==witness.pairing)throw Error();}
-     return {...block,text:JSON.stringify({agents:payload.agents})};
-    }catch{return {...block,text:unavailable};}
-   })};
+     const payload=JSON.parse(Buffer.concat([decipher.update(data!),decipher.final()]).toString()) as {session:string;call:string;task:string;witnesses:CatalogueWitness[];agents:AgentCatalogueEntry[];outer?:{call:string;inputs:string}};
+     if(payload.session!==sessionId||!payload.task||!Array.isArray(payload.witnesses)||!payload.witnesses.length||!Array.isArray(payload.agents))return unavailable;
+     if(nested?(!payload.outer||payload.outer.call!==callId||payload.outer.inputs!==grant.inputs):(payload.outer||payload.call!==callId))return unavailable;
+     for(const witness of [...payload.witnesses,...grant.witnesses]){const row=state.db.prepare('SELECT hash FROM devices WHERE id=? AND revoked=0').get(witness.deviceId);if(!row||hash(String(row.hash))!==witness.pairing)return unavailable;}
+     return JSON.stringify({agents:payload.agents});
+    }catch{return unavailable;}
+   }
+   return {...message,content:message.content.map(block=>block.type!=='text'?block:{...block,text:nested?block.text.replace(nestedPattern(),ref=>{
+    if(expanded.has(ref)||expanded.size>=4)return unavailable;
+    const result=reveal(references.get(ref));
+    if(result!==unavailable)expanded.add(ref);
+    return result;
+   }):reveal(block.text)})};
   })};
  }
+
  return {
   bind(signal:AbortSignal,check:()=>void){checks.set(signal,check);},
   /** One-shot object-identity ticket: the native generation hook verifies the
    * current run, and the exact unchanged transcript must reach the adapter. */
-  authorize(messages:readonly Message[],session:string,witnesses:{deviceId:string;pairing:string}[]){
+  authorize(messages:readonly Message[],session:string,witnesses:CatalogueWitness[],inputs?:string){
    if(!witnesses.length)throw Error('Catalogue owner authority not proven');
    const digest=hash(JSON.stringify(messages));
-   for(const message of messages)if(message.role==='toolResult'&&message.toolName==='agent_catalogue')grants.set(message,{session,digest,witnesses});
+   for(const message of messages)if(message.role==='toolResult'&&(message.toolName==='agent_catalogue'||hasNestedCatalogue(message)))grants.set(message,{session,digest,witnesses,inputs});
   },
-  async seal(tx:Tx,source:ConversationId,task:TaskId,call:string,agents:AgentCatalogueEntry[],verifiedWitnesses?:CatalogueWitness[]){
+  async seal(tx:Tx,source:ConversationId,task:TaskId,call:string,agents:AgentCatalogueEntry[],verifiedWitnesses?:CatalogueWitness[],outer?:{call:string;inputs:string}){
    if(!state)throw Error('Catalogue seal requires control state');
    const live=await tx.doc(LiveDoc,source),session=(await tx.doc(ProviderDoc,source)).sessionId;
    if(!live.run?.inputs.length)throw Error('Catalogue owner authority not proven');
@@ -57,8 +73,13 @@ export function createCatalogueHandoffFence(state?:State){
    })();
    if(!witnesses.length)throw Error('Catalogue owner authority not proven');
    const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
-   const data=Buffer.concat([cipher.update(JSON.stringify({session,call,task:String(task),witnesses,agents})),cipher.final()]);
-   return marker+[iv,cipher.getAuthTag(),data].map(x=>x.toString('base64url')).join('.');
+   const data=Buffer.concat([cipher.update(JSON.stringify({session,call,task:String(task),witnesses,agents,...(outer?{outer:{call:outer.call,inputs:outer.inputs}}:{})})),cipher.final()]);
+   const envelope=marker+[iv,cipher.getAuthTag(),data].map(x=>x.toString('base64url')).join('.');
+   if(!outer)return envelope;
+   const reference=nestedMarker+randomBytes(24).toString('base64url');
+   if(references.size>=256)references.delete(references.keys().next().value!);
+   references.set(reference,envelope);
+   return reference;
   },
   wrap<T extends Provider>(provider:T):T{
    // A test catalog can outlive a runtime; replace its old ephemeral fence rather

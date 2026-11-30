@@ -1,8 +1,10 @@
-import {createInteractive as createRecordedInteractive} from '@bob-local/interactive';
+import {createInteractive as createRecordedInteractive,McpConnection,validateMcpEndpoint,type McpConnectionConfig} from '@bob-local/interactive';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/client';
 import {defineExtension,type ConversationId,type Harness,type Conversation} from '@earendil-works/pi-durable';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {AgentRunOrigin} from './agent-run-ledger.js';
 import {isRetired} from './retired-chat-profile.js';
+import {createMcpAuthProvider} from './mcp-oauth.js';
 
 /** Give the owner a link to the real child surface. Never copy the app, its
  * allowlist, or a capability to another conversation. The existing open/call
@@ -43,7 +45,18 @@ export * from '@bob-local/interactive';
 /** Add the data channel at the host boundary. The original surface document and
  * native MCP tasks stay byte-for-byte compatible with existing releases. */
 export function createInteractive(...args:Parameters<typeof createRecordedInteractive>){
- const recorded=createRecordedInteractive(...args);
+ const [state,testTransport]=args;
+ const oauthAwareTransport=testTransport??(async(id:string)=>{
+  const found=(state.get<McpConnectionConfig[]>('mcpConnections')??[]).find(c=>c.id===id&&c.enabled);
+  if(!found)throw Error('MCP connection is not explicitly enabled');
+  const configured=McpConnection.parse(found);
+  const authProvider=createMcpAuthProvider(state,id,configured.endpoint);
+  return new StreamableHTTPClientTransport(validateMcpEndpoint(configured.endpoint),{
+   requestInit:{redirect:'error'},
+   ...(authProvider?{authProvider}:{}),
+  });
+ });
+ const recorded=createRecordedInteractive(state,oauthAwareTransport);
  const extension=defineExtension({...recorded.extension,tools:(recorded.extension.tools??[]).map(tool=>tool.name==='render_visual'?withVisualActions(tool):tool)});
  return {...recorded,
   async list(h:Harness,chat:Conversation){

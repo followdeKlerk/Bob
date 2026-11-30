@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
-import {StyleSheet,View} from 'react-native';
+import {AppState,StyleSheet,View} from 'react-native';
 import {Boxes,Code,BookOpen,Users,Globe,PanelsTopLeft,Network,Brain,Plug,ChevronDown,type LucideIcon} from 'lucide-react-native';
 import {ModuleInfo,McpConnection} from '../../../src/contracts';
 import {Text,TextInput} from './app-text';
@@ -22,6 +22,7 @@ export type ToolsScreenProps={
  scopeKey:string;active:boolean;readOnly:boolean;
  request:(path:string,method?:string,body?:unknown,signal?:AbortSignal)=>Promise<unknown>;
  onAskBob?:()=>void;
+ onOpenSkills?:()=>void;
 };
 const descriptions:Record<string,{title:string;description:string;icon:LucideIcon}>={
  coding:{title:'Coding',description:'Read, edit and run code.',icon:Code},
@@ -32,13 +33,14 @@ const descriptions:Record<string,{title:string;description:string;icon:LucideIco
  peers:{title:'Peers',description:'Collaborate with connected Bob workstations.',icon:Network},
  memory:{title:'Memory',description:'Keep useful context across conversations.',icon:Brain},
 };
+export const TOOLS_REFRESH_MS=30000;
 function customTitle(value:string){
  const name=value.trim();
  if(/\s/.test(name)&&!/[._/@:-]/.test(name))return name;
  const words=name.replace(/([a-z0-9])([A-Z])/g,'$1 $2').replace(/[._/@:-]+/g,' ').trim();
- return words?words[0].toLocaleUpperCase()+words.slice(1):'Custom tools';
+ return words?words[0].toLocaleUpperCase()+words.slice(1):'Custom extension';
 }
-const presentation=(item:Module)=>Object.prototype.hasOwnProperty.call(descriptions,item.id)?descriptions[item.id]:{title:customTitle(item.name||item.id),description:'Custom tools for this workstation.',icon:Boxes};
+const presentation=(item:Module)=>Object.prototype.hasOwnProperty.call(descriptions,item.id)?descriptions[item.id]:{title:customTitle(item.name||item.id),description:'Custom extension for this workstation.',icon:Boxes};
 const errorText=(error:unknown)=>error instanceof Error?error.message:'Request failed. Please refresh.';
 const sameIds=(a:string[],b:string[])=>a.length===b.length&&a.every(id=>b.includes(id));
 function timed<T>(promise:Promise<T>,milliseconds:number,onTimeout?:()=>void,signal?:AbortSignal):Promise<T>{
@@ -53,20 +55,20 @@ function timed<T>(promise:Promise<T>,milliseconds:number,onTimeout?:()=>void,sig
 }
 function parseModules(value:unknown,chat:boolean){
  const items=ModuleInfo.array().parse(value);
- if(new Set(items.map(item=>item.id)).size!==items.length||chat&&items.some(item=>typeof item.selected!=='boolean'))throw Error('Module status response is incomplete.');
+ if(new Set(items.map(item=>item.id)).size!==items.length||chat&&items.some(item=>typeof item.selected!=='boolean'))throw Error('Extension status response is incomplete.');
  return items;
 }
 function parseConnections(value:unknown){
  const items=McpConnection.array().parse(value);
- if(new Set(items.map(item=>item.id)).size!==items.length)throw Error('Connection response contains duplicate IDs.');
+ if(new Set(items.map(item=>item.id)).size!==items.length)throw Error('MCP server response contains duplicate IDs.');
  return items;
 }
 function endpointSummary(endpoint:string){try{const url=new URL(endpoint);return {address:`${url.host}${url.pathname==='/'?'':url.pathname}`,protocol:url.protocol.replace(':','').toUpperCase()};}catch{return {address:'Endpoint unavailable',protocol:undefined};}}
 function validateConnection(draft:Draft,entries:Connection[]):Connection{
  const id=draft.id.trim(),endpoint=draft.endpoint.trim(),allowedTools=draft.tools.split(/[\n,]/).map(value=>value.trim()).filter(Boolean);
  if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))throw Error('Use a lowercase ID with letters, numbers or hyphens (up to 64 characters).');
- if(draft.original&&id!==draft.original.id)throw Error('Connection IDs cannot be renamed. Add a separate connection instead.');
- if(!draft.original&&entries.some(item=>item.id===id))throw Error('That connection ID already exists. Edit it instead.');
+ if(draft.original&&id!==draft.original.id)throw Error('MCP server IDs cannot be renamed. Add a separate MCP server instead.');
+ if(!draft.original&&entries.some(item=>item.id===id))throw Error('That MCP server ID already exists. Edit it instead.');
  let url:URL;try{url=new URL(endpoint);}catch{throw Error('Enter an absolute HTTPS endpoint.');}
  if(url.protocol!=='https:'||!url.hostname||url.username||url.password||url.search||url.hash||/[?#]/.test(endpoint))throw Error('Use HTTPS without embedded credentials, a query or a fragment.');
  // MCP tool names are exact names, never patterns. This conservative UI accepts
@@ -92,27 +94,31 @@ function useResource<T>(path:string,parse:(value:unknown)=>T[],request:ToolsScre
  const [state,setState]=useState<Resource<T>>(()=>{try{return {loading:true,items:cached.has(path)?parse(cached.get(path)):undefined};}catch{return {loading:true};}});
  const observer=useRef<{controller:AbortController;generation:number}|undefined>(undefined);
  const generation=useRef(0);
- const load=async(verify?:(items:T[])=>boolean)=>{
+ const load=async(verify?:(items:T[])=>boolean,passive=false)=>{
   if(!alive.current)return undefined;
+  if(passive&&(observer.current||owner.getSnapshot().phase!=='idle'))return undefined;
   observer.current?.controller.abort();const controller=new AbortController(),ticket=++generation.current;observer.current={controller,generation:ticket};
   // A post-write verification is not a presentation refresh: clear the old
   // pre-write rows so uncertain/mismatched outcomes cannot look committed.
   if(verify)cached.delete(path);
-  setState(previous=>({items:verify?undefined:previous.items,loading:true}));const readTicket=owner.beginRead();
+  if(!passive)setState(previous=>({items:verify?undefined:previous.items,loading:true}));
+  const readTicket=owner.beginRead();
   try{
    const items=parse(await timed(request(path,'GET',undefined,controller.signal),15000,()=>controller.abort(),controller.signal));
    if(!alive.current||ticket!==generation.current||controller.signal.aborted)return undefined;
    if(verify&&!verify(items))throw Error('Readback did not verify the requested change.');
    const fresh=owner.acceptRead(readTicket);
+   if(passive&&!fresh)return undefined;
    if(fresh)cached.set(path,items);
    setState({items,loading:false,revision:fresh?readTicket.revision:undefined});return {items,fresh};
-  }catch(error){if(alive.current&&ticket===generation.current)setState(previous=>({items:previous.items,loading:false,error:errorText(error)}));return undefined;}
+  }catch(error){if(!passive&&alive.current&&ticket===generation.current)setState(previous=>({items:previous.items,loading:false,error:errorText(error)}));return undefined;}
+  finally{if(observer.current?.generation===ticket)observer.current=undefined;}
  };
  useEffect(()=>{void load();return()=>{++generation.current;observer.current?.controller.abort();};},[]); // Scoped owner + latest transport; never keyed by callback identity.
  return {...state,load};
 }
 type Confirmation={anchor:string;title:string;message:string;run:()=>void};
-function ToolsContent({backendId,workstationName,conversationId,conversationTitle,readOnly,request,onAskBob,cached}:ToolsScreenProps&{cached:Map<string,unknown>}){
+function ToolsContent({backendId,workstationName,conversationId,conversationTitle,readOnly,request,onAskBob,onOpenSkills,cached}:ToolsScreenProps&{cached:Map<string,unknown>}){
  const s=useThemedValue(styles),{colors}=useTheme();
  const alive=useRef(true);
  useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;confirmationRef.current=undefined;};},[]);
@@ -134,13 +140,37 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
  const currentVisit=()=>alive.current&&visit===pageVisit.current;
  const canAct=()=>currentVisit()&&!readOnly&&!confirmationRef.current;
  const cancel=()=>{confirmationRef.current=undefined;if(alive.current)setConfirmation(undefined);};
- const selectPage=(next:'modules'|'connections')=>{if(!currentVisit()||next===page)return;++pageVisit.current;cancel();setPage(next);};
+ const selectPage=(next:'modules'|'connections'|'skills')=>{if(!currentVisit())return;if(next==='skills'){if(!readOnly&&onOpenSkills){cancel();onOpenSkills();}return;}if(next===page)return;++pageVisit.current;cancel();setPage(next);};
  const confirm=(anchor:string,title:string,message:string,run:()=>void)=>{if(!canAct())return;const next={anchor,title,message,run};confirmationRef.current=next;setConfirmation(next);};
  const refresh=async(kind:'modules'|'connections')=>{
   if(!alive.current||busyRef.current.has(kind)||confirmationRef.current)return;
   const result=await (kind==='modules'?modules.load():connections.load());
   if(result?.fresh&&alive.current){setMessages(old=>({...old,[kind]:undefined}));if(kind==='connections'){setDraft(undefined);setFormError('');}}
  };
+ const passiveRefresh=useRef<()=>void>(()=>{});
+ passiveRefresh.current=()=>{
+  if(!alive.current||confirmationRef.current)return;
+  if(!busyRef.current.has('modules')&&moduleOwner.getSnapshot().phase==='idle')void modules.load(undefined,true);
+  if(!busyRef.current.has('connections')&&!draft?.original&&connectionOwner.getSnapshot().phase==='idle')void connections.load(undefined,true);
+ };
+ // Detect newly activated backend extensions and configured MCP servers while
+ // Tools remains open or returns to the foreground, without writing or probing
+ // external MCP endpoints, and without bypassing pending-write reconciliation.
+ useEffect(()=>{
+  let timer:ReturnType<typeof setInterval>|undefined;
+  const foreground=()=>AppState.currentState!=='background'&&AppState.currentState!=='inactive';
+  let wasForeground=foreground();
+  const stop=()=>{if(timer!==undefined){clearInterval(timer);timer=undefined;}};
+  const start=()=>{stop();timer=setInterval(()=>passiveRefresh.current(),TOOLS_REFRESH_MS);};
+  if(wasForeground)start();
+  const subscription=AppState.addEventListener('change',next=>{
+   const now=next!=='background'&&next!=='inactive';
+   if(now&&!wasForeground){passiveRefresh.current();start();}
+   else if(!now){stop();}
+   wasForeground=now;
+  });
+  return()=>{stop();subscription?.remove?.();};
+ },[]);
  const mutate=async<T extends Module|Connection>(kind:'modules'|'connections',method:string,body:unknown,verify:(items:T[])=>boolean,beforeWrite?:()=>Promise<void>)=>{
   if(!canAct()||blocked(kind)||busyRef.current.has(kind))return;
   const owner=owners[kind],reservation=owner.reserve((kind==='modules'?modules:connections).revision!);
@@ -159,7 +189,7 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
    const result=kind==='modules'?await modules.load(items=>verify(items as T[])):await connections.load(items=>verify(items as T[]));
    if(!alive.current)return;
    if(!result?.fresh)throw Error('Readback did not verify the requested change.');
-   setMessages(old=>({...old,[kind]:kind==='modules'?'Chat selection saved.':'Connection change saved.'}));
+   setMessages(old=>({...old,[kind]:kind==='modules'?'Chat selection saved.':'MCP server saved.'}));
    if(kind==='connections'){setDraft(undefined);setFormError('');}
   }catch(error){
    if(alive.current)setMessages(old=>({...old,[kind]:sent?`${errorText(error)} Not confirmed saved. Refresh to reconcile after the request settles; do not assume the change failed.`:`${errorText(error)} No change was sent. Refresh before reviewing again.`}));
@@ -172,7 +202,7 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
   if(!canAct()||conversationId===undefined||blocked('modules')||!modules.items)return;
   const selected=modules.items.filter(entry=>entry.selected).map(entry=>entry.id),ids=item.selected?selected.filter(id=>id!==item.id):[...selected,item.id];
   const missing=modules.items.filter(entry=>ids.includes(entry.id)).flatMap(entry=>entry.requires.filter(id=>!ids.includes(id)));
-  if(missing.length){setMessages(old=>({...old,modules:`Required modules: ${[...new Set(missing)].join(', ')}. Change these explicitly first; dependencies are never changed automatically.`}));return;}
+  if(missing.length){setMessages(old=>({...old,modules:`Required extensions: ${[...new Set(missing)].join(', ')}. Change these explicitly first; dependencies are never changed automatically.`}));return;}
   if(!item.selected&&(!item.installed||!item.registered||!item.available))return;
   const catalogIds=modules.items.map(entry=>entry.id);
   confirm(`module:${item.id}`,`${item.selected?'Turn off':'Turn on'} ${presentation(item).title}?`,'Changes only this chat. Bob requires this conversation and its background work to be settled; nothing will be stopped automatically.',()=>void mutate<Module>('modules','PUT',{ids},items=>catalogIds.every(id=>items.some(entry=>entry.id===id))&&sameIds(items.filter(entry=>entry.selected).map(entry=>entry.id),ids)));
@@ -184,16 +214,16 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
   const onlyDisabling=original&&original.enabled&&!next.enabled&&next.endpoint===original.endpoint&&sameIds(next.allowedTools,original.allowedTools);
   try{if(!onlyDisabling)validateConnection({id:next.id,endpoint:next.endpoint,tools:next.allowedTools.join('\n'),enabled:next.enabled,original},connections.items??[]);}
   catch(error){setMessages(old=>({...old,connections:errorText(error)}));return;}
-  const warnings=[!original?'Add this connection to the workstation?':`Save ${next.id} on this workstation?`];
+  const warnings=[!original?'Add this MCP server to the workstation?':`Save ${next.id} on this workstation?`];
   if(next.enabled&&!original?.enabled)warnings.push('Enabling permits the listed tools to be used. This does not test credentials or service availability.');
   if(next.allowedTools.some(name=>!original?.allowedTools.includes(name)))warnings.push(`Allow only these exact tools: ${next.allowedTools.join(', ')}.`);
   if(original&&next.endpoint!==original.endpoint)warnings.push('Changing the endpoint clears the stored credential. Configure it again using the backend CLI.');
-  confirm(anchor,'Save connection?',warnings.join('\n\n'),()=>void mutate<Connection>('connections','PUT',next,items=>items.some(item=>item.id===next.id&&item.endpoint===next.endpoint&&item.enabled===next.enabled&&sameIds(item.allowedTools,next.allowedTools)),!original?async()=>{
+  confirm(anchor,'Save MCP server?',warnings.join('\n\n'),()=>void mutate<Connection>('connections','PUT',next,items=>items.some(item=>item.id===next.id&&item.endpoint===next.endpoint&&item.enabled===next.enabled&&sameIds(item.allowedTools,next.allowedTools)),!original?async()=>{
    // PUT is an upsert. Check again at the explicit submit boundary so a new
    // draft cannot knowingly overwrite an ID added since the list was loaded.
    const current=(await connections.load())?.items;
-   if(!current)throw Error('Could not check connection IDs; no write was sent.');
-   if(current.some(item=>item.id===next.id))throw Error('That connection ID now exists; no write was sent. Refresh and edit it instead.');
+   if(!current)throw Error('Could not check MCP server IDs; no write was sent.');
+   if(current.some(item=>item.id===next.id))throw Error('That MCP server ID now exists; no write was sent. Refresh and edit it instead.');
   }:undefined));
  };
  const openEditor=(item?:Connection)=>{
@@ -209,7 +239,7 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
  };
  const action=(label:string,onPress:()=>void,disabled=false,text=label)=><SectionAction label={label} text={text} onPress={()=>{if(currentVisit()&&!disabled)onPress();}} disabled={disabled}/>;
  const interactive=modules.items?.find(item=>item.id==='interactive');
- const connectionNote=conversationId===undefined||!modules.items?undefined:!interactive||!interactive.available||!interactive.installed||!interactive.registered?'Interactive tools are unavailable in this chat. You can still manage workstation connections.':!interactive.selected?'Interactive tools are off in this chat. Select them in Modules to use connections here.':undefined;
+ const connectionNote=conversationId===undefined||!modules.items?undefined:!interactive||!interactive.available||!interactive.installed||!interactive.registered?'Interactive tools are unavailable in this chat. You can still manage workstation MCP servers.':!interactive.selected?'Interactive tools are off in this chat. Select them in Extensions to use MCP servers here.':undefined;
  const confirmationPanel=(anchor:string)=>confirmation?.anchor===anchor?<View testID="tools-confirmation" style={s.editor}>
   <Text typography="ui" accessibilityRole="header" style={s.title}>{confirmation.title}</Text><Text typography="ui" style={s.caption}>{confirmation.message}</Text>
   <View style={s.actions}>{action('Cancel tool change',cancel,false,'Cancel')}{action('Confirm tool change',()=>{if(!alive.current||confirmationRef.current!==confirmation)return;cancel();confirmation.run();},false,'Confirm')}</View>
@@ -217,15 +247,15 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
  return <View testID="tools-screen" style={s.screen}>
   <View style={s.section}>
    <Text typography="ui" style={s.caption}>Workstation · {workstationName}</Text>
-   <SectionSegments label="Tools sections" options={[{value:'modules',label:'Modules'},{value:'connections',label:'Connections'}]} value={page} onChange={selectPage}/>
+   <SectionSegments label="Tools sections" options={onOpenSkills&&!readOnly?[{value:'modules',label:'Extensions'},{value:'connections',label:'MCP'},{value:'skills',label:'Skills'}]:[{value:'modules',label:'Extensions'},{value:'connections',label:'MCP'}]} value={page} onChange={selectPage}/>
   </View>
   {page==='modules'&&<View testID="tools-modules" style={s.section}>
-   <View style={s.scope}><Text typography="ui" style={s.scopeTitle}>{conversationId===undefined?'Workstation catalog':`This chat · ${conversationTitle||`Chat ${conversationId}`}`}{readOnly?' · View only':''}</Text><Text typography="ui" style={s.caption}>{conversationId===undefined?'Choose a chat to change its tools.':'Selections affect this chat, not workstation defaults.'}</Text></View>
-   {modules.items&&modules.revision===undefined&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Last loaded modules · {modules.loading?'refreshing…':'refresh to verify.'}</Text>}
-   {modules.loading&&!modules.items&&<Text typography="ui" style={s.caption}>Loading modules…</Text>}
-   {!!modules.error&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Modules could not be loaded. {modules.error}</Text>}
-   {modules.items?.length===0&&<Text typography="ui" style={s.caption}>No modules in this workstation catalog.</Text>}
-   {!!modules.items?.length&&<View style={s.listHeading}><Text typography="ui" accessibilityRole="header" style={s.sectionTitle}>Modules</Text><Text typography="ui" style={s.caption}>{modules.items.length}{conversationId===undefined?'':` · ${modules.items.filter(item=>item.selected).length} on`}</Text></View>}
+   <View style={s.scope}><Text typography="ui" style={s.scopeTitle}>{conversationId===undefined?'Workstation catalog':`This chat · ${conversationTitle||`Chat ${conversationId}`}`}{readOnly?' · View only':''}</Text><Text typography="ui" style={s.caption}>{conversationId===undefined?'Choose a chat to change its extensions.':'Selections affect this chat, not workstation defaults.'}</Text></View>
+   {modules.items&&modules.revision===undefined&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Last loaded extensions · {modules.loading?'refreshing…':'refresh to verify.'}</Text>}
+   {modules.loading&&!modules.items&&<Text typography="ui" style={s.caption}>Loading extensions…</Text>}
+   {!!modules.error&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Extensions could not be loaded. {modules.error}</Text>}
+   {modules.items?.length===0&&<Text typography="ui" style={s.caption}>No extensions in this workstation catalog.</Text>}
+   {!!modules.items?.length&&<View style={s.listHeading}><Text typography="ui" accessibilityRole="header" style={s.sectionTitle}>Extensions</Text><Text typography="ui" style={s.caption}>{modules.items.length}{conversationId===undefined?'':` · ${modules.items.filter(item=>item.selected).length} on`}</Text></View>}
    <View testID="tools-module-list" style={s.list}>{modules.items?.map((item,index)=>{const info=presentation(item),Icon=info.icon,expanded=openModule===item.id;return <View key={item.id} style={s.card}>
     <TouchTarget accessibilityRole="button" accessibilityLabel={`Details for ${info.title}`} accessibilityState={{expanded}} onPress={()=>{if(currentVisit()&&!confirmationRef.current)setOpenModule(expanded?undefined:item.id);}} style={s.cardTarget}>
      <Icon size={22} color={colors.foreground}/><View style={s.cardText}><Text typography="ui" style={s.title}>{info.title}</Text><Text typography="ui" numberOfLines={2} style={s.caption}>{info.description}</Text><Text typography="ui" style={[s.status,item.selected&&s.activeStatus]}>{conversationId===undefined?(item.installed?'Installed':'Not installed'):(item.selected?'On in this chat':'Off in this chat')}{conversationId!==undefined&&!item.installed?' · Not installed':''}{!item.registered?' · Not registered':''}{!item.available?' · Unavailable':''}</Text></View><ChevronDown size={18} color={colors.muted} style={expanded?s.expanded:undefined}/>
@@ -233,25 +263,25 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
     {expanded&&<View style={s.details}>
      <Text typography="ui" style={s.caption}>{`ID: ${item.id}\nExtension: ${item.name}\nPackage: ${item.packageName} · ${item.version}\nDurable: ${item.durable}\nInstalled: ${item.installed?'Yes':'No'} · Registered: ${item.registered?'Yes':'No'}\nDefault for new chats: ${item.defaultSelected?'On':'Off'}\nRequires: ${item.requires.join(', ')||'None'}\nPackage dependencies: ${Object.entries(item.dependencies).map(([name,version])=>`${name} ${version}`).join(', ')||'None'}`}</Text>
      <Text typography="ui" style={s.caption}>Workstation installation and defaults are managed separately by the owner. Chat selections do not change those defaults.</Text>
-     <Text typography="ui" style={s.caption}>Modules run trusted backend code, not sandboxed plugins. Installed or registered does not prove credentials or services work.</Text>
+     <Text typography="ui" style={s.caption}>Extensions run trusted backend code, not sandboxed plugins. Installed or registered does not prove credentials or services work.</Text>
      {conversationId!==undefined&&!readOnly&&action(`${item.selected?'Turn off':'Turn on'} ${info.title}`,()=>changeModule(item),controlsOff||!!uncertain.modules||!item.selected&&(!item.installed||!item.registered||!item.available))}
      {confirmationPanel(`module:${item.id}`)}
     </View>}
     {index<(modules.items?.length??0)-1&&<View testID="tools-row-separator" pointerEvents="none" style={s.separator}/>}
    </View>;})}</View>
    {notice('modules')}
-   <View style={s.actions}>{action(modules.error?'Retry modules':'Refresh modules',()=>void refresh('modules'),!!busy.modules||modules.loading||!!confirmation)}</View>
+   <View style={s.actions}>{action(modules.error?'Retry extensions':'Refresh extensions',()=>void refresh('modules'),!!busy.modules||modules.loading||!!confirmation)}</View>
   </View>}
   {page==='connections'&&<View testID="tools-connections" style={s.section}>
-   <View style={s.scope}><Text typography="ui" style={s.scopeTitle}>Shared across chats{readOnly?' · View only':''}</Text><Text typography="ui" style={s.caption}>Workstation configuration · availability is not tested here.</Text></View>
+   <View style={s.scope}><Text typography="ui" style={s.scopeTitle}>Shared across chats{readOnly?' · View only':''}</Text><Text typography="ui" style={s.caption}>Workstation MCP configuration · availability is not tested here.</Text></View>
    {!!connectionNote&&<Text typography="ui" style={s.caption}>{connectionNote}</Text>}
-   {connections.items&&connections.revision===undefined&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Last loaded connections · {connections.loading?'refreshing…':'refresh to verify.'}</Text>}
-   {connections.loading&&!connections.items&&<Text typography="ui" style={s.caption}>Loading connections…</Text>}
-   {!!connections.error&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Connections could not be loaded. {connections.error}</Text>}
-   {connections.items?.length===0&&<Text typography="ui" style={s.caption}>No connections yet.</Text>}
-   {!!connections.items?.length&&<View style={s.listHeading}><Text typography="ui" accessibilityRole="header" style={s.sectionTitle}>Servers</Text><Text typography="ui" style={s.caption}>{connections.items.length} · {connections.items.filter(item=>item.enabled).length} enabled</Text></View>}
+   {connections.items&&connections.revision===undefined&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>Last loaded MCP servers · {connections.loading?'refreshing…':'refresh to verify.'}</Text>}
+   {connections.loading&&!connections.items&&<Text typography="ui" style={s.caption}>Loading MCP servers…</Text>}
+   {!!connections.error&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>MCP servers could not be loaded. {connections.error}</Text>}
+   {connections.items?.length===0&&<Text typography="ui" style={s.caption}>No MCP servers yet.</Text>}
+   {!!connections.items?.length&&<View style={s.listHeading}><Text typography="ui" accessibilityRole="header" style={s.sectionTitle}>MCP servers</Text><Text typography="ui" style={s.caption}>{connections.items.length} · {connections.items.filter(item=>item.enabled).length} enabled</Text></View>}
    <View testID="tools-connection-list" style={s.list}>{connections.items?.map((item,index)=>{const expanded=openConnection===item.id,endpoint=endpointSummary(item.endpoint);return <View key={item.id} style={s.card}>
-    <TouchTarget accessibilityRole="button" accessibilityLabel={`Details for connection ${item.id}`} accessibilityState={{expanded}} onPress={()=>{if(currentVisit()&&!confirmationRef.current)setOpenConnection(expanded?undefined:item.id);}} style={s.cardTarget}>
+    <TouchTarget accessibilityRole="button" accessibilityLabel={`Details for MCP server ${item.id}`} accessibilityState={{expanded}} onPress={()=>{if(currentVisit()&&!confirmationRef.current)setOpenConnection(expanded?undefined:item.id);}} style={s.cardTarget}>
      <Plug size={22} color={colors.foreground}/><View style={s.cardText}><View style={s.connectionHeading}><Text typography="ui" style={s.title}>{item.id}</Text>{!!endpoint.protocol&&<Text typography="ui" style={s.protocol}>{endpoint.protocol}</Text>}</View><Text typography="ui" numberOfLines={2} style={s.caption}>{endpoint.address}</Text><Text typography="ui" style={[s.status,item.enabled&&s.activeStatus]}>{item.enabled?'Enabled':'Disabled'} · {item.allowedTools.length} allowed {item.allowedTools.length===1?'tool':'tools'}</Text></View><ChevronDown size={18} color={colors.muted} style={expanded?s.expanded:undefined}/>
     </TouchTarget>
     {expanded&&<View style={s.details}>
@@ -260,28 +290,28 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
      {!readOnly&&<View style={s.actions}>
       {action(`Edit ${item.id}`,()=>openEditor(item),controlsOff||!!uncertain.connections,'Edit')}
       {action(`${item.enabled?'Disable':'Enable'} ${item.id}`,()=>saveConnection({...item,enabled:!item.enabled},item),controlsOff||!!uncertain.connections,item.enabled?'Disable':'Enable')}
-      {action(`Remove ${item.id}`,()=>confirm(`connection:${item.id}`,'Remove connection?',`Remove ${item.id} and its stored credential from this workstation? This affects all chats.`,()=>void mutate<Connection>('connections','DELETE',{id:item.id},items=>!items.some(entry=>entry.id===item.id))),controlsOff||!!uncertain.connections,'Remove')}
+      {action(`Remove ${item.id}`,()=>confirm(`connection:${item.id}`,'Remove MCP server?',`Remove ${item.id} and its stored credential from this workstation? This affects all chats.`,()=>void mutate<Connection>('connections','DELETE',{id:item.id},items=>!items.some(entry=>entry.id===item.id))),controlsOff||!!uncertain.connections,'Remove')}
      </View>}
      {confirmationPanel(`connection:${item.id}`)}
     </View>}
     {index<(connections.items?.length??0)-1&&<View testID="tools-row-separator" pointerEvents="none" style={s.separator}/>}
    </View>;})}</View>
    {notice('connections')}
-   <View style={s.actions}>{action(connections.error?'Retry connections':'Refresh connections',()=>void refresh('connections'),!!busy.connections||connections.loading||!!confirmation)}{!readOnly&&action('Add connection',()=>openEditor(),controlsOff||!connections.items||!!uncertain.connections)}</View>
+   <View style={s.actions}>{action(connections.error?'Retry MCP':'Refresh MCP',()=>void refresh('connections'),!!busy.connections||connections.loading||!!confirmation)}{!readOnly&&action('Add MCP server',()=>openEditor(),controlsOff||!connections.items||!!uncertain.connections)}</View>
    {!!draft&&<View style={s.editor}>
-    <Text typography="ui" accessibilityRole="header" style={s.title}>{draft.original?'Edit connection':'Add connection'}</Text>
-    <Text typography="ui" style={s.caption}>Workstation configuration only. New connections start disabled. No credentials belong in these fields.</Text>
-    <TextInput typography="ui" accessibilityLabel="Connection ID" placeholder="Connection ID" value={draft.id} editable={!draft.original&&!controlsOff&&!uncertain.connections} autoCapitalize="none" autoCorrect={false} multiline style={s.input} onChangeText={id=>{if(canAct())setDraft({...draft,id});}}/>
-    <TextInput typography="ui" accessibilityLabel="HTTPS endpoint" placeholder="https://example.com/mcp" value={draft.endpoint} editable={!controlsOff&&!uncertain.connections} autoCapitalize="none" autoCorrect={false} multiline style={s.input} onChangeText={endpoint=>{if(canAct())setDraft({...draft,endpoint});}}/>
-    <TextInput typography="ui" accessibilityLabel="Exact allowed tool names" placeholder="Exact tool names, one per line" value={draft.tools} editable={!controlsOff&&!uncertain.connections} autoCapitalize="none" autoCorrect={false} multiline style={s.input} onChangeText={tools=>{if(canAct())setDraft({...draft,tools});}}/>
+    <Text typography="ui" accessibilityRole="header" style={s.title}>{draft.original?'Edit MCP server':'Add MCP server'}</Text>
+    <Text typography="ui" style={s.caption}>Workstation configuration only. New MCP servers start disabled. No credentials belong in these fields.</Text>
+    <View style={s.field}><Text typography="ui" style={s.fieldLabel}>Server ID</Text><TextInput typography="ui" accessibilityLabel="MCP server ID" placeholder="MCP server ID" placeholderTextColor={colors.muted} value={draft.id} editable={!draft.original&&!controlsOff&&!uncertain.connections} autoCapitalize="none" autoCorrect={false} style={s.input} onChangeText={id=>{if(canAct())setDraft({...draft,id});}}/></View>
+    <View style={s.field}><Text typography="ui" style={s.fieldLabel}>HTTPS endpoint</Text><TextInput typography="ui" accessibilityLabel="HTTPS endpoint" placeholder="https://example.com/mcp" placeholderTextColor={colors.muted} value={draft.endpoint} editable={!controlsOff&&!uncertain.connections} autoCapitalize="none" autoCorrect={false} multiline textAlignVertical="top" style={s.input} onChangeText={endpoint=>{if(canAct())setDraft({...draft,endpoint});}}/></View>
+    <View style={s.field}><Text typography="ui" style={s.fieldLabel}>Allowed tool names (one per line)</Text><TextInput typography="ui" accessibilityLabel="Exact allowed tool names" placeholder="Exact tool names, one per line" placeholderTextColor={colors.muted} value={draft.tools} editable={!controlsOff&&!uncertain.connections} autoCapitalize="none" autoCorrect={false} multiline textAlignVertical="top" style={[s.input,s.multilineInput]} onChangeText={tools=>{if(canAct())setDraft({...draft,tools});}}/></View>
     {!!formError&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>{formError}</Text>}
-    <View style={s.actions}>{action('Cancel connection editing',()=>{if(canAct()){setDraft(undefined);setFormError('');}},controlsOff,'Cancel')}{action('Review connection',()=>{if(!canAct())return;try{saveConnection(validateConnection(draft,connections.items??[]),draft.original,'editor');setFormError('');}catch(error){setFormError(errorText(error));}},controlsOff||!!uncertain.connections,'Review')}</View>
+    <View style={s.actions}>{action('Cancel MCP editing',()=>{if(canAct()){setDraft(undefined);setFormError('');}},controlsOff,'Cancel')}{action('Review MCP server',()=>{if(!canAct())return;try{saveConnection(validateConnection(draft,connections.items??[]),draft.original,'editor');setFormError('');}catch(error){setFormError(errorText(error));}},controlsOff||!!uncertain.connections,'Review')}</View>
     {confirmationPanel('editor')}
    </View>}
   </View>}
   <View style={s.section}>
    <View style={s.actions}>{action(help?'Close adding tools help':'Adding tools',()=>{if(alive.current)setHelp(!help);},!!confirmation)}</View>
-   {help&&<View style={s.details}><Text typography="ui" style={s.caption}>MCP connects an external service using an HTTPS endpoint and exact tool permissions. Trusted custom modules add backend code and require owner-managed installation; they are not sandboxed. Neither option is installed or enabled by opening a setup draft.</Text>{onAskBob&&!readOnly&&action('Ask Bob about adding tools',()=>{if(canAct())onAskBob();},controlsOff)}</View>}
+   {help&&<View style={s.details}><Text typography="ui" style={s.caption}>MCP connects an external service using an HTTPS endpoint and exact tool permissions. Trusted custom extensions add backend code and require owner-managed installation; they are not sandboxed. Neither option is installed or enabled by opening a setup draft.</Text>{onAskBob&&!readOnly&&action('Ask Bob about adding tools',()=>{if(canAct())onAskBob();},controlsOff)}</View>}
   </View>
  </View>;
 }
@@ -304,5 +334,7 @@ const styles=themed(({colors,menuChrome})=>StyleSheet.create({
  separator:{height:StyleSheet.hairlineWidth,backgroundColor:colors.border,marginHorizontal:16},
  details:{paddingHorizontal:16,paddingBottom:16,gap:12,minWidth:0},actions:{flexDirection:'row',flexWrap:'wrap',gap:8,minWidth:0},
  editor:{padding:16,gap:12,borderRadius:20,minWidth:0,backgroundColor:colors.surface},
- input:{...menuChrome.input,minHeight:48,padding:12,fontSize:16,lineHeight:24,color:colors.foreground,textAlignVertical:'top'},
+ field:{gap:6,minWidth:0},fieldLabel:{fontSize:13,lineHeight:20,fontWeight:'600',color:colors.muted},
+ input:{...menuChrome.input,minHeight:48,padding:12,fontSize:16,lineHeight:24,color:colors.foreground},
+ multilineInput:{minHeight:128,textAlignVertical:'top'},
 }));
