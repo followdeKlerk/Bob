@@ -1,7 +1,8 @@
 import {readSoul} from '@bob-local/resources';
 import {isRetired} from './retired-chat-profile.js';
 import {DelegationBudget,authorizeDelegation,checkDelegationDispatch,recordDelegationDispatch,restoreDelegationBudget,stopDelegationHelper} from './delegation-budget.js';
-import {DelegationChildTools,DelegationToolProvisioning,provisionLegacyDelegationTools,applyDelegationTools,enforceDelegationTools,snapshotDelegationTools,COORDINATOR_POLICY,readDelegationBehavior,behaviorRevision} from './delegation-behavior.js';
+import {DelegationChildTools,DelegationToolProvisioning,provisionLegacyDelegationTools,applyDelegationTools,enforceDelegationTools,snapshotDelegationTools,readDelegationBehavior,behaviorRevision} from './delegation-behavior.js';
+import {buildCoordinatorPrompt} from './delegation-prompt.js';
 import {type ModelThinkingLevel} from '@earendil-works/pi-ai';
 import * as schema from '@earendil-works/pi-schema';
 import {getSupportedThinkingLevels,type Models,type Provider} from '@earendil-works/pi-ai/models';
@@ -87,7 +88,7 @@ export function createDelegation(state:State,baseModels:Models,registry:Registry
  registry.install(childExtension);
  function installSnapshot(config:DelegationConfig){
   const name=delegationSnapshotName(config);let extension=registry.snapshot().extension(name);
-  if(!extension){extension=defineExtension({name,wraps:[wrapTool(native,tool=>({...tool,description:tool.description+(hasCustomDelegation(config)?' Custom specialists: action=models lists configured supported model/effort choices; spawn with profile=custom and custom settings while retaining an existing base profile’s permissions.':''),parameters:delegationSchema(config)}))]});registry.install(extension);}
+  if(!extension){extension=defineExtension({name,wraps:[wrapTool(native,tool=>({...tool,description:'Default to direct tools for trivial, explicit, single-file, known-location, or sequential tasks; spawn a helper only for genuinely separable parallel work, broad multi-angle research, or specialist review, and reuse existing helpers with action=send for follow-ups. '+tool.description+(hasCustomDelegation(config)?' Custom specialists: action=models lists configured supported model/effort choices; spawn with profile=custom and custom settings while retaining an existing base profile’s permissions.':''),parameters:delegationSchema(config)}))]});registry.install(extension);}
   return extension;
  }
  async function installChild(child:Readonly<ChildState>){if(child.route)providerRoutes.install(child.route);}
@@ -168,7 +169,7 @@ export function createDelegation(state:State,baseModels:Models,registry:Registry
   if(!Object.keys(observations).length)return result;
   return {...result,output:[...result.output??[],{type:'text',text:Object.entries(observations).map(([name,route])=>`${name} — route ${formatDelegationRoute(route)}`).join('\n')}],details:{...(result.details as Record<string,any>??{}),routes:observations}};
  }};
- const extension=defineExtension({...SubagentTools,tools:[tool],sections:[section('bob-adaptive-delegation',async(input,context)=>{const behavior=readDelegationBehavior(state);if(!behavior.enabled)return;const budget=await input.read.snapshot(DelegationBudget,input.conversationId,context);if(!budget?.owner?.adaptive||!budget.owner.allow||budget.revoked||budget.owner.revision!==behaviorRevision(state)||budget.owner.fingerprint!==fingerprint(behavior))return 'Adaptive delegation is enabled globally, but this chat has no current authorized owner scope. Do not spawn or send helpers; status/stop remain available. A fresh authenticated owner instruction is required.';return `${COORDINATOR_POLICY}\nNative limits: ${behavior.maxActive} active helpers and ${behavior.maxDispatches} spawn/send dispatches per newest authorized owner task. Ordinary newer owner messages supersede earlier report authority, without cancelling helpers. /delegation auto status preserves scope and uses no inference or dispatch budget.`;})]});
+ const extension=defineExtension({...SubagentTools,tools:[tool],sections:[section('bob-adaptive-delegation',async(input,context)=>{const behavior=readDelegationBehavior(state);if(!behavior.enabled)return;const budget=await input.read.snapshot(DelegationBudget,input.conversationId,context);if(!budget?.owner?.adaptive||!budget.owner.allow||budget.revoked||budget.owner.revision!==behaviorRevision(state)||budget.owner.fingerprint!==fingerprint(behavior))return 'Adaptive delegation is enabled globally, but this chat has no current authorized owner scope. Do not spawn or send helpers; status/stop remain available. A fresh authenticated owner instruction is required.';const session=await input.read.snapshot(DelegationSession,input.conversationId,context);return buildCoordinatorPrompt(session?.config??readDelegationConfig(state),behavior);})]});
  async function selectSnapshot(tx:Tx,id:ConversationId,config:DelegationConfig){
   const snapshot=installSnapshot(config),agent=await tx.doc(AgentDoc,id);
   // Native configure replaces selections: preserve the CURRENT transaction's full array/modifier,

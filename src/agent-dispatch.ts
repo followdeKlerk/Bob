@@ -55,7 +55,7 @@ export function createAgentDispatch({state,models,getHarness,getLibraryId}:{stat
   return [{deviceId:receipt.deviceId,pairing:receipt.pairing}];
  }
  const reporterTask=createAgentRunReporter(proof);
- const tool=defineTool({name:'agent_dispatch',description:'Delegate to a locally saved Agent profile by ID. Use agent_catalogue to find profiles. Requires current owner approval. Saved Agents may delegate one more level; all work shares the owner task budget.',parameters:schema.obj({profileId:schema.str({format:'uuid'}),message:schema.str({minLength:1,maxLength:20000})},{open:false}),replay:'unsafe',executionMode:'sequential',execute:async(args,api,context)=>{
+ const tool=defineTool({name:'agent_dispatch',description:'Handle simple, localized, or sequential tasks directly; delegate to a locally saved Agent profile by ID only when that specialist clearly adds value. Use agent_catalogue to find profiles. Requires current owner approval. Saved Agents may delegate one more level; all work shares the owner task budget.',parameters:schema.obj({profileId:schema.str({format:'uuid'}),message:schema.str({minLength:1,maxLength:20000})},{open:false}),replay:'unsafe',executionMode:'sequential',execute:async(args,api,context)=>{
   const profileId=z.string().uuid().parse(args.profileId),message=z.string().trim().min(1).max(20000).parse(args.message),h=getHarness(),library=getLibraryId();
   const snapshot=await h.commit(async tx=>{const p=(await tx.doc(AgentProfiles,library)).profiles[profileId];if(!p||p.archived)throw Error('Agent profile unavailable');return JSON.parse(JSON.stringify(p)) as AgentProfile;},context);
   const routeProof=await validateAgentProfileRoute(snapshot,models);

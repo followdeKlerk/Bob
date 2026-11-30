@@ -22,6 +22,7 @@ import {DelegationConfig,saveDelegationConfig,readDelegationConfig,fingerprint} 
 import {DelegationChild,DelegationSession} from '../src/delegation.js';
 import {createDelegationModels} from '../src/delegation-providers.js';
 import {COORDINATOR_POLICY,DelegationBehavior,DelegationChildTools,DelegationToolProvisioning,readDelegationBehavior,saveDelegationBehavior,behaviorRevision} from '../src/delegation-behavior.js';
+import {buildCoordinatorPrompt,buildDelegationSelectionTable} from '../src/delegation-prompt.js';
 import {DelegationBudget,registerDelegationOwner,revokeDelegation} from '../src/delegation-budget.js';
 import {handleDelegationCommand} from '../src/delegation-command.js';
 import {DelegationBehaviorCommands} from '../src/delegation-behavior-command.js';
@@ -50,12 +51,27 @@ async function ledger(rt:Runtime,id:ConversationId){return (await rt.harness.sna
 async function results(chat:Conversation){return (await chat.entries({order:'ascending'},100,undefined,ctx)).items.flatMap(entry=>entry.model??[]).filter(message=>message.role==='toolResult') as any[];}
 async function registry(rt:Runtime,chat:Conversation){return (await rt.harness.snapshot(Subagents,chat.id,ctx))??{agents:{},reporters:{}};}
 
-test('coordinator guidance asks a lightweight usefulness question without imposing a helper quota',()=>{
- assert.match(COORDINATOR_POLICY,/While I advance the main task, could a helper independently shorten completion or resolve an important uncertainty/);
- assert.match(COORDINATOR_POLICY,/zero helpers is a valid answer/);
- assert.match(COORDINATOR_POLICY,/multiple helpers of the same profile when useful/);
+test('coordinator guidance enforces Direct-First Intent Gate, Anti-Duplication, 6-section prompts, and dynamic route selection',()=>{
+ assert.match(COORDINATOR_POLICY,/Phase 0 - Intent Gate/);
+ assert.match(COORDINATOR_POLICY,/Default Bias: DO IT YOURSELF/);
+ assert.match(COORDINATOR_POLICY,/Zero helpers is the default/);
+ assert.match(COORDINATOR_POLICY,/Trivial.*DO NOT delegate/);
+ assert.match(COORDINATOR_POLICY,/Use Direct Tools when \(DO NOT delegate\)/);
+ assert.match(COORDINATOR_POLICY,/<Anti_Duplication>/);
+ assert.match(COORDINATOR_POLICY,/Delegation Prompt Structure \(MANDATORY - ALL 6 sections\)/);
+ assert.match(COORDINATOR_POLICY,/Session Continuity \(MANDATORY\)/);
  assert.match(COORDINATOR_POLICY,/quick judgment, not a separate planning workflow/);
- assert.match(COORDINATOR_POLICY,/Current-input denial, stop\/revoke and deterministic active\/dispatch bounds override/);
+ assert.match(COORDINATOR_POLICY,/Current-input denial, stop\/revoke, and deterministic active\/dispatch bounds override/);
+ const f=fixture();try{
+  const modelMapTable=buildDelegationSelectionTable(f.config());
+  assert.match(modelMapTable,/Direct tools .*FREE \(Default\)/);
+  assert.match(modelMapTable,/subagent\(option="quick"\).*Bounded child/);
+  const profilePrompt=buildCoordinatorPrompt({...f.config(),mode:'profile_routes'},DelegationBehavior.parse({enabled:true,maxActive:3,maxDispatches:9}));
+  assert.match(profilePrompt,/subagent\(profile="researcher"\).*Research/);
+  assert.match(profilePrompt,/subagent\(profile="worker"\).*mode default/);
+  assert.match(profilePrompt,/subagent\(profile="custom", custom=\.\.\.\)/);
+  assert.match(profilePrompt,/Native limits: 3 active helpers and 9 spawn\/send dispatches/);
+ }finally{f.close();}
 });
 
 test('adaptive config is off by default, bounded, independently versioned, profile-fingerprint bound, and partial updates preserve policy',async()=>{
@@ -386,4 +402,49 @@ for(const scenario of ['delayed','restart','malformed-alias','wrong-child-alias'
   const later=await reports();assert.equal(later.inputs.length,originalFailure.inputs.length+1,'same provider error on a later distinct run must still report');assert.equal(later.displays.length,later.inputs.length);
   assert.equal(f.child.state.callCount,4,'no implicit retries');assert.ok((await results(chat)).every(result=>!result.isError));
  }finally{release.resolve();releaseSecond.resolve();await rt.close();f.close();}
+});
+
+test('superseded epoch helper report rejects follow-up send while current-epoch report and renewed owner succeed',{timeout:25000},async()=>{
+ const f=fixture(),helperAEntered=Promise.withResolvers<void>(),releaseHelperA=Promise.withResolvers<void>();
+ const gate=defineTool({name:'epoch_gate',description:'Deterministic helper hold',parameters:schema.obj({},{open:true}),replay:'unsafe',execute:async()=>{helperAEntered.resolve();await releaseHelperA.promise;return {output:[{type:'text' as const,text:'released'}]};}}),extension=defineExtension({name:'epoch-gate',tools:[gate]});
+ let helperACalls=0,helperBSent=false,helperASent=false;
+ f.child.setResponses(Array.from({length:10},()=>async()=>{
+  if(helperACalls++===0)return fauxAssistantMessage(fauxToolCall('epoch_gate',{}),{stopReason:'toolUse'});
+  return fauxAssistantMessage('Helper completed bounded task');
+ }));
+ f.setReport(text=>{
+  if(text.startsWith('[subagent helper-b ')&&!helperBSent){helperBSent=true;return dispatch([{action:'send',name:'helper-b',message:'current-epoch follow-up'}]);}
+  if(text.startsWith('[subagent helper-a ')&&!helperASent){helperASent=true;return dispatch([{action:'send',name:'helper-a',message:'superseded-epoch follow-up'}]);}
+  return fauxAssistantMessage('Observed report');
+ });
+ const {rt,chat}=await setup(f,{enabled:true,maxActive:4,maxDispatches:12});
+ rt.registry.install(extension);await chat.configure({extensions:[...(await chat.agent(ctx)).extensions,extension]},ctx);
+ try{
+  // Epoch 1: spawn helper-a (held open before reporting).
+  await (await owner(f,chat,'call:'+JSON.stringify([spawn('helper-a')]))).wait(ctx);
+  await helperAEntered.promise;
+  // Epoch 2: intervening newer owner message supersedes Epoch 1 and spawns helper-b.
+  await (await owner(f,chat,'call:'+JSON.stringify([spawn('helper-b')]))).wait(ctx);
+  await until(async()=>(await results(chat)).filter(r=>!r.isError).length>=3); // spawn A, spawn B, current-epoch send B
+  assert.equal((await results(chat)).filter(r=>r.isError).length,0,'current-epoch report legitimately authorizes follow-up send');
+  // Release helper-a from superseded Epoch 1; its late report must NOT authorize a send in Epoch 2.
+  releaseHelperA.resolve();
+  await settled(rt);
+  const afterSuperseded=await results(chat);
+  const supersededErrors=afterSuperseded.filter(r=>r.isError);
+  assert.equal(supersededErrors.length,1,'late report from superseded epoch must be rejected');
+  assert.match(JSON.stringify(supersededErrors[0].content),/superseded/i);
+  // Epoch 3: renewed authenticated owner request authorizes follow-up send to helper-a.
+  await (await owner(f,chat,'call:'+JSON.stringify([{action:'send',name:'helper-a',message:'renewed owner follow-up'}]))).wait(ctx);
+  await settled(rt);
+  const afterRenewed=await results(chat);
+  assert.equal(afterRenewed.filter(r=>r.isError).length,1,'renewed owner follow-up send succeeds');
+  // Revocation blocks subsequent dispatch with distinct revoked error.
+  await chat.commit(tx=>revokeDelegation(tx,chat.id,'owner revoked'),ctx);
+  const deniedByRevoke=await chat.submit({type:'input',requestId:'device:fixture-owner:unregistered-after-revoke',content:'call:'+JSON.stringify([{action:'send',name:'helper-a',message:'after revoke'}]),entry:{kind:'bob.user',data:{allowSubagents:true}}},ctx);
+  await deniedByRevoke.wait(ctx);await settled(rt);
+  const afterRevoke=await results(chat);
+  assert.equal(afterRevoke.filter(r=>r.isError).length,2);
+  assert.match(JSON.stringify(afterRevoke.at(-1)!.content),/revoked/i);
+ }finally{releaseHelperA.resolve();await rt.close();f.close();}
 });
