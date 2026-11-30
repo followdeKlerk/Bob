@@ -356,6 +356,14 @@ export function createTerminalManager(state:TerminalState,options:TerminalOption
       if(book.attempts.length>=MAX_ATTEMPTS)throw failure('attempt_limit',429,'Terminal lifetime attempt limit reached; operator review is required');
       if(s&&s.requests.length>=MAX_REQUESTS)throw failure('request_limit',409,'Terminal reconnect limit reached; End this session before starting another');
       if(!s){
+        if(book.sessions.length>=maxSessions){
+          // Reap stale sessions whose tmux server/session died (e.g. after a host reboot)
+          // before refusing new terminals on maxSessions.
+          for(const other of [...book.sessions]){
+            const alive=await guarded(deviceId,tmuxCommand(['has-session','-t',`=${other.name}`]));
+            if(alive.code!==0)await guarded(deviceId,end(other));
+          }
+        }
         if(book.sessions.length>=maxSessions)throw failure('session_limit',429,'Terminal session limit reached; End an existing session first');
         s={id:randomUUID(),deviceId,conversationId,name:prefix+randomUUID().replaceAll('-',''),cwd:resolved,requests:[]};
         book.sessions.push(s);

@@ -524,3 +524,16 @@ test('explicit local Tailscale transport binds Mosh and receipts to the phone-re
   assert.equal(command.args[command.args.indexOf('-i')+1],'100.64.1.10');
  }finally{await f.manager.close();}
 });
+
+test('dead tmux sessions from a prior boot are automatically reaped when maxSessions is reached',async()=>{
+ const f=fixture({maxSessions:2,portStart:60020,portEnd:60021});
+ try{
+  await f.manager.connect('owner','c1','/tmp',randomUUID());
+  await f.manager.connect('owner','c2','/tmp',randomUUID());
+  // Simulate host reboot: tmux sessions disappear while metadata remains in control.sqlite.
+  f.sessions.clear();
+  const receipt=await f.manager.connect('owner','c3','/tmp',randomUUID());
+  assert.equal(receipt.port,60020);
+  assert.equal(f.sessions.size,1);
+ }finally{await f.manager.close();}
+});

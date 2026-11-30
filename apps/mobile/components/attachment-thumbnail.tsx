@@ -48,8 +48,8 @@ export function AttachmentThumbnail({name,mime,size,source,onOpen,openLabel,onRe
    {type.kind==='image'&&source&&!failed?<Image source={source} resizeMode="cover" resizeMethod="resize" style={styles.image} onError={()=>setFailed(true)}/>:<View style={styles.fallback}><TypeIcon size={26} color={colors.foreground}/><Text style={styles.badge}>{type.badge}</Text>{!hideFilename&&<Text numberOfLines={2} style={styles.label}>{name}</Text>}</View>}
   </Pressable>
   {(onDetails||onSave)&&(plain?<View style={styles.overlayActions} testID="attachment-actions">
-   {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} disabled={disabled} accessibilityState={{disabled}} hitSlop={8} style={styles.overlayButton}><Info size={14} color="#FFFFFF"/></Pressable>}
-   {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} disabled={disabled} accessibilityState={{disabled}} hitSlop={8} style={styles.overlayButton}><Download size={14} color="#FFFFFF"/></Pressable>}
+   {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} disabled={disabled} accessibilityState={{disabled}} hitSlop={8} style={styles.overlayButton}><Info size={14} color={colors.foreground}/></Pressable>}
+   {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} disabled={disabled} accessibilityState={{disabled}} hitSlop={8} style={styles.overlayButton}><Download size={14} color={colors.foreground}/></Pressable>}
   </View>:<View style={styles.actions} testID="attachment-actions">
    {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} disabled={disabled} accessibilityState={{disabled}} style={styles.details}><Info size={15} color={colors.muted}/></Pressable>}
    {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} disabled={disabled} accessibilityState={{disabled}} style={styles.details}><Download size={15} color={colors.muted}/></Pressable>}
@@ -86,7 +86,7 @@ const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  fileSubtitle:{fontSize:11,lineHeight:16,color:colors.muted},
  actions:{flexDirection:'row',alignItems:'center',justifyContent:'center'},
  overlayActions:{position:'absolute',top:6,right:6,flexDirection:'row',alignItems:'center',gap:6},
- overlayButton:{width:28,height:28,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:'rgba(0,0,0,0.52)',borderWidth:StyleSheet.hairlineWidth,borderColor:'rgba(255,255,255,0.22)'},
+ overlayButton:{width:28,height:28,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,opacity:0.92},
  preview:{...menuChrome.card,width:96,height:112,overflow:'hidden',backgroundColor:colors.surface},
  plainPreview:{width:96,height:112,borderRadius:14,overflow:'hidden',borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface},
  singlePreview:{width:220,height:176,maxWidth:'100%',borderRadius:14,overflow:'hidden',borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface},

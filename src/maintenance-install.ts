@@ -146,7 +146,7 @@ async function compileSource({sourceRoot,directory,node}:{sourceRoot:string;dire
  for(const file of ['src','package.json','package-lock.json','tsconfig.json'])copy(file);
  // Carry only the package's declared non-generated assets into the private
  // build. Packaging this snapshot excludes stale checkout dist leftovers.
- for(const file of json<{files:string[]}>(join(sourceRoot,'package.json')).files??[]){if(file.startsWith('dist/'))continue;if(isAbsolute(file)||file.split('/').includes('..')||file.includes('*'))throw Error('Unsupported package asset path');if(existsSync(join(sourceRoot,file)))copy(file);}
+ for(const file of json<{files:string[]}>(join(sourceRoot,'package.json')).files??[]){if(file.startsWith('dist/')||file.startsWith('!'))continue;if(isAbsolute(file)||file.split('/').includes('..')||file.includes('*'))throw Error('Unsupported package asset path');if(existsSync(join(sourceRoot,file)))copy(file);}
  const packages=workspaces(sourceRoot);
  for(const row of packages){
   for(const path of ['src','package.json','tsconfig.json'])copy(join(row.path,path));

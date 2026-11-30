@@ -71,7 +71,7 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
    if(!current(ticket,captured))return;
    const code=(cause as {httpStatus?:number}|undefined)?.httpStatus;
    if(typeof code==='number'&&code>=400&&code<500&&code!==408&&code!==429)pending.current=undefined;
-   setPhase('failed');setMessage('Could not open terminal. Tap Reconnect to try again.');
+   setPhase('failed');setMessage(code===429?'All terminal slots are in use. End an existing terminal session to open a new one.':'Could not open terminal. Tap Reconnect to try again.');
   }finally{clearTimeout(timer);if(busy.current===ticket)busy.current=undefined;}
  }
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;invalidate();};},[]);
