@@ -1,10 +1,12 @@
 import React,{useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
-import {ActivityIndicator,AppState,NativeModules,Pressable,StyleSheet,View} from 'react-native';
+import {Animated,AppState,Easing,NativeModules,Pressable,StyleSheet,View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
 import {v4 as uuid} from 'uuid';
-import {Check,Download,AlertCircle} from 'lucide-react-native';
+import {AlertCircle,ArrowDownToLine,Check,RefreshCw,Sparkles} from 'lucide-react-native';
 import {activeBuild,type BuildBackend,type BuildState,type BuildJob} from '../use-build-status';
+import {useAppMotion} from '../app-motion';
+import {selectionHaptic} from '../haptics';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {Text} from './app-text';
 import {UpdatePopover} from './update-popover';
@@ -178,7 +180,8 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  // Dismissal belongs to the terminal receipt, not to a later explicit attempt.
  useEffect(()=>{if(working&&dismissed){setDismissed('');void AsyncStorage.removeItem(`build-dismissed:${backend.backendId}`).catch(()=>{});}},[working,dismissed,backend.backendId]);
  const restoringDismissedArtifact=!working&&downloadState==='checking'&&dismissed.startsWith(`${artifactScope}:`);
- const visible=active&&loaded&&!restoringDismissedArtifact&&(working||!!focus||((!!unavailable||newer||success||!!failed||versionUnavailable)&&dismissed!==identity));
+ const hasUpdateContext=working||newer||success||!!failed||versionUnavailable;
+ const visible=active&&loaded&&!restoringDismissedArtifact&&(working||!!focus||(hasUpdateContext&&dismissed!==identity));
  const close=()=>{setOpen(false);onDismiss();};
  const dismiss=()=>{if(working)return;setDismissed(identity);void AsyncStorage.setItem(`build-dismissed:${backend.backendId}`,identity).catch(()=>{});if(installedNotice)void AsyncStorage.removeItem(`pending-install:${backend.backendId}`).catch(()=>{});close();};
  function action(label:string,onPress:()=>void,disabled=false,primary=false,caption=label){return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[s.action,primary&&s.primary,disabled&&s.disabled]}><Text style={[s.text,primary&&s.primaryText]}>{caption}</Text></Pressable>;}
@@ -187,6 +190,7 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const phase=(value:string)=>value.toLowerCase().replace(/\b(?:app|update)\b/g,'').replace(/[^a-z0-9]/g,'');
  const stage=job?.stage.trim(),stageDetail=stage&&phase(stage)!==phase(status)?stage:undefined;
  const attention=!!unavailable||versionUnavailable||!!failed||downloadState==='failed'||downloadState==='unknown'||!!request;
+ const popoverMode=working?'working':installedNotice?'installed':attention?'attention':newer?'available':undefined;
  const openDetails=useCallback(()=>setOpen(true),[]);
  const indicator=useMemo<UpdateIndicatorState>(()=>({visible,working,installed:!!installedNotice,attention,status,expanded:popoverVisible,onOpen:openDetails}),[visible,working,installedNotice,attention,status,popoverVisible,openDetails]);
  // The app-wide controller retains all update ownership. Only its presentation
@@ -194,7 +198,7 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  useLayoutEffect(()=>{onIndicatorChange?.(indicator);},[indicator,onIndicatorChange]);
  useLayoutEffect(()=>()=>onIndicatorChange?.(undefined),[onIndicatorChange]);
  return <>
-  <UpdatePopover visible={popoverVisible} status={status} onClose={close} keyboardInset={keyboardInset} acknowledge={!working&&terminal&&identity?{label:installedNotice?'Acknowledge update':'Dismiss update',onPress:dismiss}:undefined}>
+  <UpdatePopover visible={popoverVisible} status={status} mode={popoverMode} onClose={close} keyboardInset={keyboardInset} acknowledge={!working&&terminal&&identity?{label:installedNotice?'Acknowledge update':'Dismiss update',onPress:dismiss}:undefined}>
    {!!unavailable&&<Text style={s.text}>{state?.enabled===false?'Set up supervised updates on the backend with bob updates install --help.':state?.supervisorOnline===false&&!error?'Check the backend update service. Build and install are paused.':'Last known status may be stale. Check again before building or installing.'}</Text>}
    {!unavailable&&versionUnavailable&&<Text style={s.text}>Fully close and reopen Bob to read the installed app version. Installation is paused.</Text>}
    {!unavailable&&!!stageDetail&&<Text style={s.text}>{stageDetail}</Text>}
@@ -213,15 +217,172 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
   </UpdatePopover>
  </>;
 }
-/** Inline menu target, deliberately not a floating chat overlay. */
+function pillLabel(state:UpdateIndicatorState):string{
+ const lower=state.status.toLowerCase();
+ if(state.working){
+  if(lower.includes('download'))return 'Downloading';
+  if(lower.includes('verif'))return 'Verifying';
+  if(lower.includes('activat'))return 'Activating';
+  if(lower.includes('queue'))return 'Queued';
+  return 'Building';
+ }
+ if(state.installed)return 'Updated';
+ if(state.attention)return 'Update issue';
+ if(lower.includes('ready to install'))return 'Install ready';
+ return 'Update ready';
+}
+/** Inline bottom-bar kinetic pill, deliberately not a floating chat overlay. */
 export function BuildUpdateIndicator({state}:{state?:UpdateIndicatorState}){
- const {colors}=useTheme(),s=useThemedValue(styles);
+ const {colors}=useTheme(),s=useThemedValue(styles),motion=useAppMotion();
+ const enter=useRef(new Animated.Value(motion?0:1)).current;
+ const pressScale=useRef(new Animated.Value(1)).current;
+ const shimmer=useRef(new Animated.Value(0)).current;
+ const pulse=useRef(new Animated.Value(0)).current;
+ const spin=useRef(new Animated.Value(0)).current;
+ const bob=useRef(new Animated.Value(0)).current;
+ const progress=useRef(new Animated.Value(0)).current;
+ const visible=!!state?.visible;
+ const mode=state?.working?'working':state?.installed?'installed':state?.attention?'attention':'available';
+
+ useEffect(()=>{
+  if(!visible)return;
+  if(!motion){enter.setValue(1);return;}
+  enter.setValue(0);
+  const anim=Animated.spring(enter,{toValue:1,tension:180,friction:16,useNativeDriver:true});
+  anim.start();
+  return()=>anim.stop();
+ },[visible,mode,motion,enter]);
+
+ useEffect(()=>{
+  if(!visible||!motion){
+   shimmer.setValue(0);pulse.setValue(0);spin.setValue(0);bob.setValue(0);progress.setValue(0);
+   return;
+  }
+  const loops:Animated.CompositeAnimation[]=[];
+  if(mode==='available'||mode==='working'){
+   const sheen=Animated.loop(Animated.sequence([
+    Animated.delay(mode==='working'?1400:2400),
+    Animated.timing(shimmer,{toValue:1,duration:950,easing:Easing.inOut(Easing.cubic),useNativeDriver:true}),
+    Animated.timing(shimmer,{toValue:0,duration:0,useNativeDriver:true}),
+   ]));
+   loops.push(sheen);sheen.start();
+  }
+  if(mode==='working'){
+   const rotate=Animated.loop(Animated.timing(spin,{toValue:1,duration:1500,easing:Easing.linear,useNativeDriver:true}));
+   const bar=Animated.loop(Animated.sequence([
+    Animated.timing(progress,{toValue:1,duration:1350,easing:Easing.inOut(Easing.ease),useNativeDriver:true}),
+    Animated.timing(progress,{toValue:0,duration:0,useNativeDriver:true}),
+   ]));
+   loops.push(rotate,bar);rotate.start();bar.start();
+  }else if(mode==='available'){
+   const halo=Animated.loop(Animated.sequence([
+    Animated.timing(pulse,{toValue:1,duration:1300,easing:Easing.inOut(Easing.sin),useNativeDriver:true}),
+    Animated.timing(pulse,{toValue:0,duration:1300,easing:Easing.inOut(Easing.sin),useNativeDriver:true}),
+   ]));
+   const bounce=Animated.loop(Animated.sequence([
+    Animated.delay(1400),
+    Animated.timing(bob,{toValue:1,duration:220,easing:Easing.out(Easing.quad),useNativeDriver:true}),
+    Animated.timing(bob,{toValue:0,duration:280,easing:Easing.bounce,useNativeDriver:true}),
+    Animated.delay(900),
+   ]));
+   loops.push(halo,bounce);halo.start();bounce.start();
+  }else if(mode==='installed'){
+   pulse.setValue(0);
+   const ripple=Animated.timing(pulse,{toValue:1,duration:900,easing:Easing.out(Easing.cubic),useNativeDriver:true});
+   loops.push(ripple);ripple.start();
+  }else if(mode==='attention'){
+   const beacon=Animated.loop(Animated.sequence([
+    Animated.timing(pulse,{toValue:1,duration:900,easing:Easing.inOut(Easing.sin),useNativeDriver:true}),
+    Animated.timing(pulse,{toValue:0,duration:900,easing:Easing.inOut(Easing.sin),useNativeDriver:true}),
+   ]));
+   loops.push(beacon);beacon.start();
+  }
+  return()=>loops.forEach(a=>a.stop());
+ },[visible,mode,motion,shimmer,pulse,spin,bob,progress]);
+
  if(!state?.visible)return null;
- return <Pressable accessibilityRole="button" accessibilityLabel="App update status" accessibilityHint="Open update details" accessibilityValue={{text:state.status}} accessibilityState={{expanded:state.expanded}} onPress={state.onOpen} style={s.hitTarget}><View accessible={false} importantForAccessibility="no-hide-descendants" style={s.circle}>{state.working?<ActivityIndicator size="small" color={colors.accent}/>:state.installed?<Check size={14} color={colors.accent}/>:state.attention?<AlertCircle size={14} color={colors.foreground}/>:<Download size={14} color={colors.foreground}/>}</View></Pressable>;
+ const label=pillLabel(state);
+ const accentTint=mode==='attention'?'#F59E0B':colors.accent;
+ const pillBorder=mode==='attention'?'#F59E0B66':mode==='installed'?`${colors.accent}55`:`${colors.accent}88`;
+ const badgeBg=mode==='attention'?'#F59E0B24':`${colors.accent}22`;
+ const enterY=enter.interpolate({inputRange:[0,1],outputRange:[7,0]});
+ const enterScale=enter.interpolate({inputRange:[0,1],outputRange:[0.9,1]});
+ const sheenX=shimmer.interpolate({inputRange:[0,1],outputRange:[-90,190]});
+ const spinDeg=spin.interpolate({inputRange:[0,1],outputRange:['0deg','360deg']});
+ const bobY=bob.interpolate({inputRange:[0,1],outputRange:[0,2.5]});
+ const haloScale=pulse.interpolate({inputRange:[0,1],outputRange:[1,mode==='installed'?1.85:1.5]});
+ const haloOpacity=pulse.interpolate({inputRange:[0,1],outputRange:[mode==='installed'?0.55:0.45,0]});
+ const barX=progress.interpolate({inputRange:[0,1],outputRange:[-80,150]});
+ const handlePressIn=()=>{if(motion)Animated.spring(pressScale,{toValue:0.94,tension:260,friction:18,useNativeDriver:true}).start();};
+ const handlePressOut=()=>{if(motion)Animated.spring(pressScale,{toValue:1,tension:220,friction:16,useNativeDriver:true}).start();};
+
+ return <Pressable
+  accessibilityRole="button"
+  accessibilityLabel="App update status"
+  accessibilityHint="Open update details"
+  accessibilityValue={{text:state.status}}
+  accessibilityState={{expanded:state.expanded}}
+  onPress={()=>{selectionHaptic();state.onOpen();}}
+  onPressIn={handlePressIn}
+  onPressOut={handlePressOut}
+  style={s.hitTarget}
+ >
+  <Animated.View
+   testID="update-pill"
+   accessible={false}
+   importantForAccessibility="no-hide-descendants"
+   style={[
+    s.pill,
+    {borderColor:pillBorder,opacity:enter,transform:[{translateY:enterY},{scale:Animated.multiply(enterScale,pressScale)}]},
+   ]}
+  >
+   {(mode==='available'||mode==='working')&&(
+    <Animated.View
+     pointerEvents="none"
+     style={[s.sheen,{backgroundColor:colors.foreground,transform:[{translateX:sheenX},{rotate:'-18deg'}]}]}
+    />
+   )}
+   <View style={[s.badge,{backgroundColor:badgeBg}]}>
+    {(mode==='available'||mode==='installed'||mode==='attention')&&(
+     <Animated.View
+      pointerEvents="none"
+      style={[s.halo,{borderColor:accentTint,opacity:haloOpacity,transform:[{scale:haloScale}]}]}
+     />
+    )}
+    {mode==='working'?(
+     <Animated.View style={{transform:[{rotate:spinDeg}]}}>
+      <RefreshCw size={12} color={accentTint} strokeWidth={2.4}/>
+     </Animated.View>
+    ):mode==='installed'?(
+     <Check size={12} color={accentTint} strokeWidth={2.6}/>
+    ):mode==='attention'?(
+     <AlertCircle size={12} color={accentTint} strokeWidth={2.4}/>
+    ):(
+     <Animated.View style={{transform:[{translateY:bobY}]}}>
+      <ArrowDownToLine size={12} color={accentTint} strokeWidth={2.4}/>
+     </Animated.View>
+    )}
+   </View>
+   <Text typography="ui" numberOfLines={1} style={[s.pillText,mode==='available'&&{color:colors.foreground}]}>{label}</Text>
+   {mode==='available'&&<Sparkles size={11} color={accentTint} strokeWidth={2.2} style={s.sparkle}/>}
+   {mode==='working'&&(
+    <View pointerEvents="none" style={s.progressTrack}>
+     <Animated.View style={[s.progressBar,{backgroundColor:accentTint,transform:[{translateX:barX}]}]}/>
+    </View>
+   )}
+  </Animated.View>
+ </Pressable>;
 }
 const styles=themed(({colors})=>StyleSheet.create({
- hitTarget:{width:48,height:48,alignItems:'center',justifyContent:'center'},
- circle:{width:26,height:26,borderRadius:13,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,alignItems:'center',justifyContent:'center'},
+ hitTarget:{minWidth:48,minHeight:48,paddingHorizontal:4,alignItems:'center',justifyContent:'center'},
+ pill:{position:'relative',height:34,maxWidth:176,borderRadius:999,borderWidth:1,backgroundColor:colors.surface,paddingLeft:7,paddingRight:12,flexDirection:'row',alignItems:'center',gap:7,overflow:'hidden'},
+ badge:{width:20,height:20,borderRadius:10,alignItems:'center',justifyContent:'center'},
+ halo:{position:'absolute',width:20,height:20,borderRadius:10,borderWidth:1.5},
+ sheen:{position:'absolute',top:-12,bottom:-12,width:28,opacity:0.09},
+ pillText:{fontSize:12.5,lineHeight:17,fontWeight:'600',letterSpacing:-0.1,color:colors.foreground,flexShrink:1},
+ sparkle:{marginLeft:-2,opacity:0.85},
+ progressTrack:{position:'absolute',left:10,right:10,bottom:0,height:2,overflow:'hidden',borderRadius:1},
+ progressBar:{width:46,height:2,borderRadius:1,opacity:0.9},
  text:{fontSize:14,lineHeight:22,color:colors.body},action:{minHeight:48,paddingHorizontal:12,paddingVertical:12,borderRadius:14,borderWidth:1,borderColor:colors.border,alignItems:'center',justifyContent:'center'},
  primary:{backgroundColor:colors.accent,borderColor:colors.accent},primaryText:{color:colors.onAccent,fontWeight:'600'},disabled:{opacity:0.5},
 }));

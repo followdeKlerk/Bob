@@ -5,6 +5,7 @@ import {Text} from '../components/app-text';
 import {UpdatePopover} from '../components/update-popover';
 import {ThemeContext,tokens} from '../theme-context';
 jest.mock('react-native-safe-area-context',()=>({useSafeAreaInsets:()=>({top:24,bottom:16,left:4,right:4})}));
+jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 afterEach(()=>jest.restoreAllMocks());
 test.each([
  [337,731,0,1],[361,754,280,1],[337,400,180,2],[361,240,140,3],
@@ -64,5 +65,17 @@ test('terminal acknowledgement replaces the duplicate Close action without chang
   expect(tree.root.findAllByType(NativeText).filter(node=>node.props.children==='Done')).toHaveLength(1);
   act(()=>tree.root.findByType(Modal).props.onRequestClose());expect(close).toHaveBeenCalledTimes(1);expect(acknowledge).not.toHaveBeenCalled();
   act(()=>tree.root.findByProps({accessibilityLabel:'Acknowledge update'}).props.onPress());expect(acknowledge).toHaveBeenCalledTimes(1);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('popover anchors to the bottom center and renders kinetic building chrome when mode is working',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<UpdatePopover visible status="Building update…" mode="working" onClose={()=>{}}><Text>Running Android tests</Text></UpdatePopover>);});
+ try{
+  const viewport=tree.root.findByProps({testID:'update-popover-viewport'});
+  expect(StyleSheet.flatten(viewport.props.style)).toMatchObject({justifyContent:'flex-end',alignItems:'center'});
+  expect(tree.root.findByProps({testID:'update-popover-badge'})).toBeDefined();
+  expect(tree.root.findByProps({testID:'update-popover-progress'})).toBeDefined();
+  expect(tree.root.findByProps({testID:'update-popover-sheen'})).toBeDefined();
  }finally{await act(async()=>tree.unmount());}
 });

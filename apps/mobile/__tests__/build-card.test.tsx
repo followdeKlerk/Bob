@@ -30,7 +30,8 @@ test('menu hosts one inline 48dp update target, no floating chat anchor or unsol
  await mount(ready,false,false);
  expect((text().match(/App update status/g)??[])).toHaveLength(1);
  expect(popup().props.visible).toBe(false);expect(text()).not.toContain(backend.name);expect(text()).not.toContain('Build options');
- expect(StyleSheet.flatten(button('App update status').props.style)).toMatchObject({width:48,height:48});
+ expect(StyleSheet.flatten(button('App update status').props.style)).toMatchObject({minWidth:48,minHeight:48});
+ expect(tree!.root.findByProps({testID:'update-pill'})).toBeDefined();
  expect(tree!.root.findAllByProps({testID:'update-indicator-anchor'})).toHaveLength(0);
  expect(StyleSheet.flatten(button('App update status').props.style).position).toBeUndefined();
  expect(button('App update status').props.accessibilityValue.text).toBe('App 2.0 available');
@@ -330,3 +331,21 @@ test('old nonterminal exact receipt stays reconcilable until completion, without
  expect(tree!.root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
  expect(popup().props.visible).toBe(false);expect(native().installUpdate).not.toHaveBeenCalled();
  });
+
+test.each([
+ ['initial checking',undefined,undefined],
+ ['offline disconnect',{enabled:true,supervisorOnline:true,jobs:[]},'Network request failed'],
+ ['supervisor offline',{enabled:true,supervisorOnline:false,jobs:[]},undefined],
+ ['not configured',{enabled:false,jobs:[]},undefined],
+] as const)('passive pill stays hidden on %s when no update is queued or available',async(_name,status,error)=>{
+ await act(async()=>{tree=Renderer.create(<MenuOwner backend={backend} state={status as BuildState|undefined} focus={false} error={error} onRefresh={refresh} onDismiss={dismiss}/>);});
+ expect(tree!.root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
+ expect(popup().props.visible).toBe(false);
+});
+
+test('active build keeps the pill visible on disconnect and passes working mode to UpdatePopover',async()=>{
+ const activeState:BuildState={enabled:true,supervisorOnline:true,jobs:[{id:'job-1',status:'building',stage:'Compiling Android'}]};
+ await act(async()=>{tree=Renderer.create(<MenuOwner backend={backend} state={activeState} focus={false} error="Network request failed" onRefresh={refresh} onDismiss={dismiss}/>);});
+ expect(tree!.root.findByProps({testID:'update-pill'})).toBeDefined();
+ expect(popup().props.mode).toBe('working');
+});

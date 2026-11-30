@@ -893,8 +893,8 @@ test('pending connection saves remain owned across two retained chats on the sam
   const first=host(app.tree,a),firstList=list(first),firstEditor=first.findByType(DraftInput),firstStream=app.latest(a);
   await act(async()=>draft(first).props.onChangeText('Keep first draft'));
   await navigateTo(app.tree,'Tools');
-  await act(async()=>button(first,'Connections').props.onPress());
-  await act(async()=>button(first,'Details for connection example-service').props.onPress());
+  await act(async()=>button(first,'MCP').props.onPress());
+  await act(async()=>button(first,'Details for MCP server example-service').props.onPress());
   await act(async()=>button(first,'Enable example-service').props.onPress());
   await act(async()=>button(first,'Confirm tool change').props.onPress());
   expect(writes).toBe(1);expect(releaseWrite).toBeDefined();
@@ -902,8 +902,8 @@ test('pending connection saves remain owned across two retained chats on the sam
   const second=host(app.tree,a,8);
   await act(async()=>draft(second).props.onChangeText('Keep second draft'));
   await navigateTo(app.tree,'Tools');
-  await act(async()=>button(second,'Connections').props.onPress());
-  await act(async()=>button(second,'Details for connection example-service').props.onPress());
+  await act(async()=>button(second,'MCP').props.onPress());
+  await act(async()=>button(second,'Details for MCP server example-service').props.onPress());
   const heldEnable=button(second,'Enable example-service');
   expect(heldEnable.props.disabled??heldEnable.props.accessibilityState?.disabled).toBe(true);
   await act(async()=>heldEnable.props.onPress());expect(writes).toBe(1);
@@ -911,7 +911,7 @@ test('pending connection saves remain owned across two retained chats on the sam
   // An earlier GET cannot reconcile a later-completing write. Only a fresh
   // post-settlement read may enable another explicitly confirmed change.
   expect(button(second,'Enable example-service').props.disabled??button(second,'Enable example-service').props.accessibilityState?.disabled).toBe(true);
-  await act(async()=>button(second,'Refresh connections').props.onPress());
+  await act(async()=>button(second,'Refresh MCP').props.onPress());
   const disable=button(second,'Disable example-service');
   expect(disable.props.disabled??disable.props.accessibilityState?.disabled).toBe(false);
   await act(async()=>disable.props.onPress());await act(async()=>button(second,'Confirm tool change').props.onPress());
@@ -985,8 +985,9 @@ test('one update owner survives empty/live and retained-chat switches without re
   expect(app.tree.root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
   await navigateTo(app.tree,'Agents');
   const controls=activeHost(app.tree).findByProps({testID:'sessions-status-controls'});
-  expect(button(controls,'Codex usage limits')).toBeDefined();expect(button(controls,'App update status')).toBeDefined();
-  await act(async()=>button(controls,'App update status').props.onPress());
+  const bottomBar=activeHost(app.tree).findByProps({testID:'sessions-bottom-bar'});
+  expect(button(controls,'Codex usage limits')).toBeDefined();expect(button(bottomBar,'App update status')).toBeDefined();
+  await act(async()=>button(bottomBar,'App update status').props.onPress());
   expect(popup().props.visible).toBe(true);
   act(()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');
   await openNotification(a,chat);
@@ -1026,6 +1027,8 @@ test('Skills reopen reuses one library read; mutation and explicit refresh each 
   await navigateTo(app.tree,'Settings');
   expect(root.findAllByType(SettingsHome)).toHaveLength(1);expect(root.findAllByProps({testID:'update-indicator-anchor'})).toHaveLength(0);
   expect(root.findAllByProps({accessibilityLabel:'App update status'})).toHaveLength(0);
+  expect(root.findAllByProps({accessibilityLabel:'Skills'})).toHaveLength(0);
+  await navigateTo(app.tree,'Tools');
   await act(async()=>button(root,'Skills').props.onPress());
   expect(root.findByProps({accessibilityLabel:'Search installed skills'})).toBeDefined();
   await act(async()=>button(root,'Back to previous menu').props.onPress());
@@ -1082,16 +1085,16 @@ test('library in-flight dedup survives route races, offline retry and backend sw
     return new Promise<Response>(resolve=>{release=resolve;});
    }return fetch(input,init);
   });
-  const first=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(first,'Skills').props.onPress());
+  const first=activeHost(app.tree);await navigateTo(app.tree,'Tools');await act(async()=>button(first,'Skills').props.onPress());
   expect(reads.a).toBe(1);expect(button(first,'Retry loading')).toBeDefined();offline=false;
   await act(async()=>button(first,'Retry loading').props.onPress());expect(reads.a).toBe(2);
   expect(first.findAllByProps({testID:'section-loading-overlay'}).length).toBeGreaterThan(0);
   await act(async()=>button(first,'Back to previous menu').props.onPress());await act(async()=>button(first,'Skills').props.onPress());expect(reads.a).toBe(2);
-  await switchBackend(app.tree,b);const second=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(second,'Skills').props.onPress());
+  await switchBackend(app.tree,b);const second=activeHost(app.tree);await navigateTo(app.tree,'Tools');await act(async()=>button(second,'Skills').props.onPress());
   expect(reads.b).toBe(1);expect(button(second,'Edit skill B skill')).toBeDefined();
   await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'A only',templates:{},skills:{'A skill':{description:'A',markdown:'A',enabled:true}}})} as Response));release=undefined;
   expect(activeHost(app.tree)).toBe(second);expect(button(second,'Edit skill B skill')).toBeDefined();
-  await switchBackend(app.tree,a);await navigateTo(app.tree,'Settings');await act(async()=>button(first,'Skills').props.onPress());
+  await switchBackend(app.tree,a);await navigateTo(app.tree,'Tools');await act(async()=>button(first,'Skills').props.onPress());
   expect(reads.a).toBe(2);expect(button(first,'Edit skill A skill')).toBeDefined();
  }finally{if(release)await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'cleanup',templates:{},skills:{}})} as Response));await app.close();}
 });
@@ -1160,7 +1163,7 @@ test('update indicator and management revoke native capture; late finals cannot 
  }),addListener:jest.fn(),removeListeners:jest.fn()};
  NativeModules.BobVoiceInput=native;delete NativeModules.BobSpeech;
  jest.spyOn(PermissionsAndroid,'request').mockResolvedValue(PermissionsAndroid.RESULTS.GRANTED);
- const app=await mount({updates:{enabled:false}});
+ const app=await mount({updates:{enabled:true,jobs:[],apk:{releaseId:'example-release',sha256:'a'.repeat(64),size:1000,versionCode:2,versionName:'2.0'}}});
  const popup=()=>app.tree.root.findByType(UpdatePopover);
  const listen=async()=>{await act(async()=>button(activeHost(app.tree),'Dictate message').props.onPress());const id=native.start.mock.calls.at(-1)![0];act(()=>DeviceEventEmitter.emit('BobVoiceInputState',{id,state:'listening'}));return id;};
  const final=async(id:string,text='Old final must be ignored')=>act(async()=>DeviceEventEmitter.emit('BobVoiceInputState',{id,state:'final',text}));
@@ -1294,7 +1297,7 @@ test('skill save and archive use exact reviewed values; failed readback preserve
    }
    return original(input,init);
   });
-  const root=activeHost(app.tree);await navigateTo(app.tree,'Settings');await act(async()=>button(root,'Skills').props.onPress());
+  const root=activeHost(app.tree);await navigateTo(app.tree,'Tools');await act(async()=>button(root,'Skills').props.onPress());
   await act(async()=>button(root,'Edit skill example').props.onPress());await act(async()=>root.findByProps({accessibilityLabel:'Skill Markdown'}).props.onChangeText('Edited skill'));
   failRead=true;await act(async()=>button(root,'Save skill').props.onPress());
   expect(writes).toEqual([{field:'skill',name:'example',expected:before,value:{...before,markdown:'Edited skill'}}]);
@@ -1376,15 +1379,18 @@ test('persisted Codex limits show both rings and details during refresh; an expl
  }finally{await app.close();}
 });
 
-test('Sessions opens saved Agents, Back returns to its tree, and a direct start opens the targeted chat',async()=>{
+test('Sessions opens the carousel editor, Back retains its tree, and a direct start opens the targeted chat',async()=>{
  const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
  const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles?photos=1'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return Promise.resolve({ok:true,status:200,json:async()=>({conversationId:42})} as Response);return previous(url,options);});}});
  try{
   let root=activeHost(app.tree);expect(root.findByType(AgentsScreen).props.visible).toBe(true);
-  await act(async()=>button(root,'Agents').props.onPress());expect(activeHost(app.tree).findByProps({testID:'agent-profiles-screen'})).toBeDefined();
-  await act(async()=>button(activeHost(app.tree),'Back').props.onPress());expect(activeHost(app.tree).findByType(AgentsScreen).props.visible).toBe(true);
-  await act(async()=>button(activeHost(app.tree),'Agents').props.onPress());
-  await act(async()=>button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress());
+  const sessionList=root.findByProps({testID:'session-list'});
+  await act(async()=>button(root,'Start new session with Code reviewer').props.onLongPress());expect(app.tree.root.findByProps({testID:'agent-profiles-screen'})).toBeDefined();
+  const discard=jest.spyOn(require('react-native').Alert,'alert').mockImplementation((_title:any,_message:any,buttons:any)=>buttons[1].onPress());
+  try{await act(async()=>button(app.tree.root,'Cancel').props.onPress());}finally{discard.mockRestore();}
+  expect(activeHost(app.tree).findByType(AgentsScreen).props.visible).toBe(true);
+  expect(activeHost(app.tree).findByProps({testID:'session-list'})).toBe(sessionList);
+  await act(async()=>button(activeHost(app.tree),'Start new session with Code reviewer').props.onPress());
   expect(activeHost(app.tree).props.testID).toBe(`session-host:${a.backendId}:42`);
   const starts=app.fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/v1/agent-profiles/saved-agent/start'));expect(starts).toHaveLength(1);expect(JSON.parse(String(starts[0][1]?.body)).requestId).toMatch(/^[0-9a-f-]{36}$/);
  }finally{await app.close();}
@@ -1394,9 +1400,8 @@ test('a departed workstation cannot be redirected by a late agent start',async()
  let finish!:(response:Response)=>void;const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
  const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles?photos=1'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return new Promise<Response>(resolve=>{finish=resolve;});return previous(url,options);});}});
  try{
-  await act(async()=>button(activeHost(app.tree),'Agents').props.onPress());await act(async()=>{button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress();await Promise.resolve();});expect(finish).toBeDefined();
-  // Hardware back is intentionally available while a start is pending.
-  await act(async()=>DeviceEventEmitter.emit('hardwareBackPress'));
+  await act(async()=>{button(activeHost(app.tree),'Start new session with Code reviewer').props.onPress();await Promise.resolve();});expect(finish).toBeDefined();
+  // Workstation navigation remains available while the carousel start is pending.
   await switchBackend(app.tree,b);expect(activeHost(app.tree).props.testID).toBe(`session-host:${b.backendId}:7`);
   await act(async()=>finish({ok:true,status:200,json:async()=>({conversationId:42})} as Response));expect(activeHost(app.tree).props.testID).toBe(`session-host:${b.backendId}:7`);
  }finally{await app.close();}

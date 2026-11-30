@@ -137,3 +137,24 @@ test('duplicate active events do not duplicate a pending read and cleanup aborts
  await act(async()=>{pending.reject(Error('Aborted'));jest.advanceTimersByTime(60000);});
  expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+test('idle transport failures back off exponentially up to 60s and reset after recovery',async()=>{
+ const fetch=jest.spyOn(globalThis,'fetch')
+  .mockRejectedValueOnce(Error('offline 1'))
+  .mockRejectedValueOnce(Error('offline 2'))
+  .mockRejectedValueOnce(Error('offline 3'))
+  .mockResolvedValue(response({enabled:true,supervisorOnline:true,jobs:[]}));
+ await mount();expect(fetch).toHaveBeenCalledTimes(1);
+ // 1st failure -> 15s backoff
+ await act(async()=>jest.advanceTimersByTime(14999));expect(fetch).toHaveBeenCalledTimes(1);
+ await act(async()=>jest.advanceTimersByTime(1));expect(fetch).toHaveBeenCalledTimes(2);
+ // 2nd failure -> 30s backoff
+ await act(async()=>jest.advanceTimersByTime(29999));expect(fetch).toHaveBeenCalledTimes(2);
+ await act(async()=>jest.advanceTimersByTime(1));expect(fetch).toHaveBeenCalledTimes(3);
+ // 3rd failure -> 60s backoff, then recovers
+ await act(async()=>jest.advanceTimersByTime(59999));expect(fetch).toHaveBeenCalledTimes(3);
+ await act(async()=>jest.advanceTimersByTime(1));expect(fetch).toHaveBeenCalledTimes(4);
+ expect(value.error).toBe('');
+ // After recovery, cadence resets to 15s
+ await act(async()=>jest.advanceTimersByTime(15000));expect(fetch).toHaveBeenCalledTimes(5);
+});

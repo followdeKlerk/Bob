@@ -12,9 +12,14 @@ export function useBuildStatus(backend?:BuildBackend){
   if(!backend)return;
   const source=backend;
   type Attempt={controller:AbortController;timeout?:ReturnType<typeof setTimeout>;credential?:ReturnType<typeof readBackendCredential>};
-  let stopped=false,foreground=AppState.currentState==='active',timer:ReturnType<typeof setTimeout>|undefined,attempt:Attempt|undefined;
+  let stopped=false,foreground=AppState.currentState==='active',timer:ReturnType<typeof setTimeout>|undefined,attempt:Attempt|undefined,failures=0;
   json.current='';
   const current=(owned:Attempt)=>!stopped&&foreground&&attempt===owned;
+  const nextDelay=(working:boolean,failed:boolean)=>{
+   if(!failed)return working?3000:15000;
+   if(working)return 6000;
+   return Math.min(60000,15000*Math.pow(2,Math.max(0,failures-1)));
+  };
   function retire(){
    const old=attempt;attempt=undefined;
    if(old){clearTimeout(old.timeout);old.controller.abort();if(old.credential)retireBackendCredentialRead(source.backendId,old.credential);}
@@ -27,10 +32,11 @@ export function useBuildStatus(backend?:BuildBackend){
    // silent and releases ownership immediately, even if native fetch settles late.
    owned.timeout=setTimeout(()=>{
     if(!current(owned))return;
+    failures++;
     setFailure({backendId:source.backendId,endpoint:source.endpoint,message:'Build status request timed out'});
-    retire();schedule(15000);
+    retire();schedule(nextDelay(false,true));
    },12000);
-   let working=false;
+   let working=false,failed=false;
    try{
     owned.credential=readBackendCredential(source.backendId);
     const c=await owned.credential;if(!current(owned))return;
@@ -39,11 +45,11 @@ export function useBuildStatus(backend?:BuildBackend){
     if(!current(owned))return;
     if(!response.ok)throw Error(`Build status unavailable (${response.status})`);
     const state=await response.json() as BuildState;if(!current(owned))return;
-    working=!!activeBuild(state);const raw=JSON.stringify(state);if(raw!==json.current){json.current=raw;setValue({backendId:source.backendId,endpoint:source.endpoint,state});}setFailure(undefined);
-   }catch(e){if(current(owned))setFailure({backendId:source.backendId,endpoint:source.endpoint,message:String((e as Error).message??e)});}
+    failures=0;working=!!activeBuild(state);const raw=JSON.stringify(state);if(raw!==json.current){json.current=raw;setValue({backendId:source.backendId,endpoint:source.endpoint,state});}setFailure(undefined);
+   }catch(e){if(current(owned)){failed=true;failures++;setFailure({backendId:source.backendId,endpoint:source.endpoint,message:String((e as Error).message??e)});}}
    finally{
     clearTimeout(owned.timeout);
-    if(attempt===owned){attempt=undefined;schedule(working?3000:15000);}
+    if(attempt===owned){attempt=undefined;schedule(nextDelay(working,failed));}
    }
   }
   void poll();
