@@ -63,7 +63,7 @@ function BtwSheetContent({visible,active,conversationId,initial,request,onClose}
     <SectionBody footer={<View style={{paddingHorizontal:12,paddingTop:7,paddingBottom:8,gap:7}}>
      {!!state.error&&<Text testID="btw-error" accessibilityLiveRegion="polite" style={{fontSize:13,lineHeight:19,color:colors.foreground}}>{state.error}</Text>}
      <View style={{flexDirection:'row',alignItems:'flex-end',gap:8,borderWidth:1,borderColor:colors.border,borderRadius:22,padding:8,backgroundColor:colors.composer}}>
-      <TextInput testID="btw-draft" accessibilityLabel="Side question" multiline maxLength={4000} value={draft} onChangeText={setDraft} editable={!state.busy&&!state.uncertain} placeholder="Ask a side question…" style={{flex:1,minWidth:0,fontSize:15,lineHeight:21,minHeight:39,maxHeight:120,paddingHorizontal:5,paddingVertical:7}}/>
+      <TextInput testID="btw-draft" accessibilityLabel="Side question" multiline maxLength={4000} value={draft} onChangeText={setDraft} editable={!state.busy&&!state.uncertain} placeholder="Ask a side question…" placeholderTextColor={colors.muted} style={{flex:1,minWidth:0,fontSize:15,lineHeight:21,minHeight:39,maxHeight:120,paddingHorizontal:5,paddingVertical:7}}/>
       <RoundAction icon={ArrowUp} label="Send side question" disabled={!thread||state.busy||state.uncertain||running||!draft.trim()} onPress={send}/>
      </View>
      <SectionActions overlay leading={<RoundAction icon={X} label="Close side chat" onPress={close}/>}>

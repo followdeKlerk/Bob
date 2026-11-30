@@ -3,9 +3,11 @@ import {Text} from './app-text';
 import React,{memo,useMemo,useState} from 'react';
 import {Linking,ScrollView,StyleSheet,View,useWindowDimensions} from 'react-native';
 import Markdown,{type ASTNode,type RenderRules} from 'react-native-markdown-display';
-import {themed,useThemedValue} from '../theme';
+import {WrapText} from 'lucide-react-native';
+import {themed,useTheme,useThemedValue} from '../theme';
 import {markdownTableWidths,markdownCodeLanguage} from '../markdown-layout';
-import {CopyAction} from './message-actions';
+import {ActionIcon,CopyAction} from './message-actions';
+import {codePalettes,tokenizeCode} from '../code-highlight';
 
 import {createStreamingMarkdownParser} from '../streaming-markdown';
 import {markdownLinks,safeHttpDestination} from '../markdown-links';
@@ -18,14 +20,38 @@ function openLink(url:string){
  return false;
 }
 function CodeBlock({content,info}:{content:string;info?:unknown}) {
+ const {scheme}=useTheme();
  const layout=useThemedValue(layoutTheme);
+ const [wrapped,setWrapped]=useState(false);
+ const language=markdownCodeLanguage(info);
+ const trimmed=content.replace(/\n$/,'');
+ const tokens=useMemo(()=>tokenizeCode(trimmed,language==='Code'?undefined:language),[trimmed,language]);
+ const palette=codePalettes[scheme];
+ const rendered=tokens.length===1&&tokens[0]!.kind==='plain'
+  ?trimmed
+  :tokens.map((token,index)=>token.kind==='plain'?token.text:<Text key={index} typography="mono" style={{color:palette[token.kind]}}>{token.text}</Text>);
 
  return <View testID="markdown-code-block" style={layout.codeBlock}>
-  <View style={layout.codeHeader}><Text style={layout.codeLabel}>{markdownCodeLanguage(info)}</Text><CopyAction text={content} label="Copy code"/></View>
-  <ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator style={layout.horizontal} contentContainerStyle={layout.codeContent}>
-   <Text typography="mono" selectable style={layout.codeText}>{content.replace(/\n$/,'')}</Text>
-  </ScrollView>
+  <View style={layout.codeHeader}>
+   <Text style={layout.codeLabel}>{language}</Text>
+   <View style={layout.codeActions}>
+    <ActionIcon icon={WrapText} label={wrapped?'Disable line wrap':'Wrap code lines'} selected={wrapped} onPress={()=>setWrapped(value=>!value)}/>
+    <CopyAction text={content} label="Copy code"/>
+   </View>
+  </View>
+  {wrapped
+   ?<View style={layout.codeContent}><Text typography="mono" selectable style={[layout.codeText,layout.codeTextWrapped]}>{rendered}</Text></View>
+   :<ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator style={layout.horizontal} contentContainerStyle={layout.codeContent}>
+    <Text typography="mono" selectable style={layout.codeText}>{rendered}</Text>
+   </ScrollView>}
  </View>;
+}
+function astHasTable(nodes:readonly ASTNode[]):boolean{
+ for(const node of nodes){
+  if(node.type==='table')return true;
+  if(node.children?.length&&astHasTable(node.children))return true;
+ }
+ return false;
 }
 // Native rendering only: never execute code/HTML or load remote images.
 export const ChatMarkdown=memo(function ChatMarkdown({text,linkPreviews=false}:{text:string;streaming?:boolean;linkPreviews?:boolean}) {
@@ -33,14 +59,16 @@ export const ChatMarkdown=memo(function ChatMarkdown({text,linkPreviews=false}:{
  const styles=useThemedValue(stylesTheme);
  const [parser]=useState(createStreamingMarkdownParser);
  const ast=useMemo(()=>parser.parse(text),[parser,text]);
+ const hasTable=useMemo(()=>astHasTable(ast),[ast]);
  const links=useMemo(()=>linkPreviews?markdownLinks(ast):[],[ast,linkPreviews]);
  const window=useWindowDimensions(),[measured,setMeasured]=useState(0);
- const width=measured||Math.max(1,window.width-48);
+ const width=hasTable?(measured||Math.max(1,window.width-48)):0;
+ const fontScale=hasTable?window.fontScale:1;
  const rules=useMemo<RenderRules>(()=>{
   const columns=new WeakMap<ASTNode,number[]>();
   const widths=(table:ASTNode)=>{
    let value=columns.get(table);
-   if(!value){value=markdownTableWidths(table,Math.max(1,width-2),window.fontScale);columns.set(table,value);}
+   if(!value){value=markdownTableWidths(table,Math.max(1,width-2),fontScale);columns.set(table,value);}
    return value;
   };
   const cell=(node:ASTNode,children:React.ReactNode[],parents:ASTNode[],header:boolean)=>{
@@ -79,8 +107,8 @@ export const ChatMarkdown=memo(function ChatMarkdown({text,linkPreviews=false}:{
    th:(node,children,parents)=>cell(node,children,parents,true),
    td:(node,children,parents)=>cell(node,children,parents,false),
   };
- },[width,window.fontScale,layout,styles]);
- return <View testID="markdown-content" style={layout.root} onLayout={event=>{const next=event.nativeEvent.layout.width;if(Number.isFinite(next)&&next>0)setMeasured(previous=>Math.abs(previous-next)>.5?next:previous);}}>
+ },[width,fontScale,layout,styles]);
+ return <View testID="markdown-content" style={layout.root} onLayout={hasTable?event=>{const next=event.nativeEvent.layout.width;if(Number.isFinite(next)&&next>0)setMeasured(previous=>Math.abs(previous-next)>.5?next:previous);}:undefined}>
   <Markdown markdownit={parser.markdownit} style={styles} mergeStyle rules={rules} onLinkPress={openLink}>{ast as any}</Markdown>
   {linkPreviews&&<LinkPreviewFooter links={links}/>}
  </View>;
@@ -98,9 +126,11 @@ const layoutTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  headerCell:{backgroundColor:colors.surface},
  codeBlock:{width:'100%',minWidth:0,marginVertical:10,borderRadius:10,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,overflow:'hidden'},
  codeHeader:{minHeight:44,paddingLeft:12,paddingRight:4,flexDirection:'row',alignItems:'center',justifyContent:'space-between',borderBottomWidth:1,borderColor:colors.border},
+ codeActions:{flexDirection:'row',alignItems:'center'},
  codeLabel:{color:colors.muted,fontSize:11,lineHeight:18,flexShrink:1},
  codeContent:{padding:12},
  codeText:{fontFamily:APP_MONO_FONT_FAMILY,fontSize:13,lineHeight:22,color:colors.foreground,flexShrink:0},
+ codeTextWrapped:{flexShrink:1},
 }));
 const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  body:{fontFamily:APP_FONT_FAMILY,color:colors.body,fontSize:15,lineHeight:25,minWidth:0,width:'100%'},

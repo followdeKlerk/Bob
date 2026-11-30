@@ -11,6 +11,6 @@ export function PageSearch({label,hint,placeholder,value,onChangeText,editable=t
  return <View testID="page-search" style={s.frame}><Search size={20} color={colors.muted}/><TextInput typography="ui" accessibilityLabel={label} accessibilityHint={hint} placeholder={placeholder} placeholderTextColor={colors.muted} value={value} onChangeText={onChangeText} editable={editable} onFocus={onFocus} onBlur={onBlur} autoCapitalize="none" autoCorrect={false} returnKeyType="search" style={s.input}/></View>;
 }
 const sTheme=themed(({colors})=>StyleSheet.create({
- frame:{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:16,borderRadius:999,backgroundColor:colors.surface},
+ frame:{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:16,borderRadius:999,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface},
  input:{flex:1,minWidth:0,minHeight:52,paddingVertical:14,color:colors.foreground,fontSize:16,lineHeight:24,textAlignVertical:'center',includeFontPadding:false},
 }));

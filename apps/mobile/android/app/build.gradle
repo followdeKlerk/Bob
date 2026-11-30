@@ -118,8 +118,8 @@ android {
         resValue "string", "project_id", firebaseConfigured ? firebaseConfig.project_info.project_id : ""
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 243
-        versionName "0.3.240"
+        versionCode 273
+        versionName "0.3.270"
     }
     signingConfigs {
         release {
@@ -149,7 +149,29 @@ android {
     }
 }
 
+def sherpaOnnxVersion = "2.0.3"
+def sherpaOnnxSha256 = "7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4"
+def sherpaOnnxDir = new File("${System.getProperty('user.home')}/.cache/bob-android")
+def sherpaOnnxAar = new File(sherpaOnnxDir, "sherpa-onnx-static-link-onnxruntime-${sherpaOnnxVersion}.aar")
+if (!sherpaOnnxAar.isFile()) {
+    sherpaOnnxDir.mkdirs()
+    def tmp = new File(sherpaOnnxDir, "sherpa-onnx-${sherpaOnnxVersion}.aar.tmp")
+    def url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${sherpaOnnxVersion}/sherpa-onnx-static-link-onnxruntime-${sherpaOnnxVersion}.aar"
+    logger.lifecycle("Downloading Sherpa-ONNX Android AAR ${sherpaOnnxVersion}...")
+    new URL(url).withInputStream { input -> tmp.withOutputStream { it << input } }
+    def md = java.security.MessageDigest.getInstance("SHA-256")
+    tmp.withInputStream { s -> byte[] buf = new byte[65536]; int n; while ((n = s.read(buf)) != -1) md.update(buf, 0, n) }
+    def actual = md.digest().encodeHex().toString()
+    if (actual != sherpaOnnxSha256) {
+        tmp.delete()
+        throw new GradleException("Sherpa-ONNX AAR SHA-256 mismatch: expected ${sherpaOnnxSha256}, got ${actual}")
+    }
+    tmp.renameTo(sherpaOnnxAar)
+}
+
 dependencies {
+    implementation(files(sherpaOnnxAar))
+    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation(platform("com.google.firebase:firebase-bom:35.1.0"))
     implementation("com.google.firebase:firebase-messaging")
     testImplementation("junit:junit:4.13.2")

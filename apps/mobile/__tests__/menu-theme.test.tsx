@@ -1,5 +1,7 @@
 // Native wisp motion is exercised by pebble-bob/agents-screen focused tests.
 jest.mock('../components/pebble-bob',()=>({PebbleBob:()=>null}));
+// ModelPicker imports the native keyboard host; this suite renders menu colors, not IME motion.
+jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View}}));
 import React,{memo,useEffect,useState} from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {NativeModules,ScrollView,StyleSheet,View} from 'react-native';
@@ -56,7 +58,7 @@ test('nested menus follow the resolved scheme while preserving tokens, preferenc
  }finally{await act(async()=>tree.unmount());}
 });
 
-test.each(['dark','light'] as const)('nested nativewind controls and fades use local menu variables under %s chat',async scheme=>{
+test.each(['dark','light'] as const)('nested UI controls and fades use local menu palette under %s chat',async scheme=>{
  const style={minHeight:48};let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens[scheme]}><MenuTheme>
   <Button variant="outline" style={style}><ControlText>Readable control</ControlText></Button>
@@ -64,11 +66,12 @@ test.each(['dark','light'] as const)('nested nativewind controls and fades use l
   <EdgeFade edge="bottom" height={72}/>
  </MenuTheme></ThemeContext.Provider>);});
  try{
-  expect(tree.root.findByType(TouchTarget).props.style).toEqual([menuVariables[scheme],style]);
+  const expected=menuThemes[scheme].colors;
+  expect(StyleSheet.flatten(tree.root.findByType(TouchTarget).props.style)).toMatchObject({backgroundColor:expected.background,borderColor:expected.border,minHeight:48});
   const control=tree.root.findAllByType(Text).find(node=>node.props.children==='Readable control')!;
-  expect(control.props.style[0]).toBe(menuVariables[scheme]);
-  const tabHost=tree.root.findByType(Tabs).children[0] as Renderer.ReactTestInstance;
-  expect(tabHost.props.style[0]).toBe(menuVariables[scheme]);
+  expect(StyleSheet.flatten(control.props.style).color).toBe(expected.foreground);
+  const tabList=tree.root.findByType(TabsList);
+  expect(StyleSheet.flatten(tabList.children[0] && (tabList.children[0] as Renderer.ReactTestInstance).props.style).backgroundColor).toBe(expected.surface);
   for(const stop of tree.root.findAllByType('Stop' as any))expect(stop.props.stopColor).toBe(tokens[scheme].colors.background);
  }finally{await act(async()=>tree.unmount());}
 });

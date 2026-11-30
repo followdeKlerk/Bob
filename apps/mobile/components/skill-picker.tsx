@@ -1,3 +1,4 @@
+import {MotionSurface} from './motion-surface';
 import {withMenuTheme} from '../menu-theme';
 import {menuButtonChrome} from '../menu-button-style';
 import {Text} from './app-text';
@@ -20,7 +21,7 @@ function SkillPickerContent({scope,query,loadLibrary,bottom,maxHeight,onSelect,o
  },[scope,retry]);
  const current=state.scope===scope?state:{scope};
  const rows=filterSkills(current.entries??[],query);
- return <View testID="skill-picker" accessibilityLabel="Command and skill suggestions" style={[s.popup,{bottom,maxHeight}]}>
+ return <MotionSurface transitionKey={scope} testID="skill-picker" accessibilityLabel="Command and skill suggestions" style={[s.popup,{bottom,maxHeight}]}>
   <View testID="skill-picker-heading" style={s.heading}><Text typography="ui" accessibilityRole="header" style={s.title}>Commands &amp; skills</Text></View>
   <SectionBody surfaceColor={colors.background} style={s.body} footer={<SectionActions overlay leading={<SectionAction label="Dismiss command suggestions" text="Cancel" onPress={onDismiss}/>}/>}>{clearance=>
   <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator style={s.scroll} contentContainerStyle={[s.content,{paddingBottom:clearance+8}]}>
@@ -30,7 +31,7 @@ function SkillPickerContent({scope,query,loadLibrary,bottom,maxHeight,onSelect,o
    {rows.map((entry,index)=><View key={entry.name}><Pressable accessibilityRole="button" accessibilityLabel={`${entry.kind==='command'?'Insert command':'Use skill'} ${entry.name}${entry.enabled?'':' (disabled)'}`} accessibilityHint={entry.description} accessibilityState={{disabled:!entry.enabled}} disabled={!entry.enabled} onPress={()=>onSelect(entry)} style={[s.row,!entry.enabled&&s.disabled]}><Text typography="ui" style={s.name}>/{entry.name}{entry.enabled?'':' · disabled'}</Text><Text typography="ui" numberOfLines={3} style={s.description}>{entry.description}</Text></Pressable>{index<rows.length-1&&<View testID="skill-picker-separator" pointerEvents="none" style={s.separator}/>}</View>)}
   </ScrollView>
   }</SectionBody>
- </View>;
+ </MotionSurface>;
 }
 const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  popup:{...shadows.popup,backgroundColor:colors.background,borderRadius:24,position:'absolute',left:12,right:12,zIndex:24,overflow:'hidden'},

@@ -1,111 +1,85 @@
-import {useMenuVariables} from '../../menu-theme';
-// React Native Reusables (MIT), pinned 385834c2196f8a303cbc9057d1ac768f3bde0a3b; imports adapted for Bob.
-import { TextClassContext } from './text';
-import { cn } from '../../lib/utils';
-import { cva, type VariantProps } from 'class-variance-authority';
-import { Platform, Pressable } from 'react-native';
+import React from 'react';
+import {Pressable, StyleSheet, type TextStyle} from 'react-native';
+import {themed, useThemedValue} from '../../theme';
 import {TouchTarget} from '../touch-target';
+import {TextStyleContext} from './text-style-context';
 
-const buttonVariants = cva(
-  cn(
-    'group shrink-0 flex-row items-center justify-center gap-2 rounded-full shadow-none',
-    Platform.select({
-      web: "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive whitespace-nowrap outline-none transition-all focus-visible:ring-[3px] disabled:pointer-events-none [&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
-    })
-  ),
-  {
-    variants: {
-      variant: {
-        default: cn(
-          'bg-primary active:bg-primary/90 shadow-sm shadow-black/5',
-          Platform.select({ web: 'hover:bg-primary/90' })
-        ),
-        destructive: cn(
-          'bg-destructive active:bg-destructive/90 dark:bg-destructive/60 shadow-sm shadow-black/5',
-          Platform.select({
-            web: 'hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40',
-          })
-        ),
-        outline: cn(
-          'border-border bg-background active:bg-accent dark:bg-input/30 dark:border-input dark:active:bg-input/50 border shadow-sm shadow-black/5',
-          Platform.select({
-            web: 'hover:bg-accent dark:hover:bg-input/50',
-          })
-        ),
-        secondary: cn(
-          'bg-secondary active:bg-secondary/80 shadow-sm shadow-black/5',
-          Platform.select({ web: 'hover:bg-secondary/80' })
-        ),
-        ghost: cn(
-          'active:bg-accent dark:active:bg-accent/50',
-          Platform.select({ web: 'hover:bg-accent dark:hover:bg-accent/50' })
-        ),
-        link: '',
-      },
-      size: {
-        default: cn('min-h-12 px-4 py-2', Platform.select({ web: 'has-[>svg]:px-3' })),
-        sm: cn('min-h-12 gap-1.5 px-3 py-2', Platform.select({ web: 'has-[>svg]:px-2.5' })),
-        lg: cn('min-h-12 px-6 py-3', Platform.select({ web: 'has-[>svg]:px-4' })),
-        icon: 'h-12 w-12 min-h-12 min-w-12',
-      },
+type Variant = 'default' | 'destructive' | 'outline' | 'secondary' | 'ghost' | 'link';
+type Size = 'default' | 'sm' | 'lg' | 'icon';
+
+type ButtonProps = React.ComponentProps<typeof Pressable> &
+  React.RefAttributes<typeof Pressable> & {
+    variant?: Variant;
+    size?: Size;
+    className?: string;
+  };
+
+const buttonStylesTheme = themed(({colors}) =>
+  StyleSheet.create({
+    base: {
+      flexShrink: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      borderRadius: 999,
     },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
+    disabled: {opacity: 0.5},
+    variant_default: {backgroundColor: colors.accent},
+    variant_destructive: {backgroundColor: colors.destructive},
+    variant_outline: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.background,
     },
-  }
+    variant_secondary: {backgroundColor: colors.surface},
+    variant_ghost: {},
+    variant_link: {},
+    size_default: {minHeight: 48, paddingHorizontal: 14, paddingVertical: 7},
+    size_sm: {minHeight: 48, gap: 6, paddingHorizontal: 11, paddingVertical: 7},
+    size_lg: {minHeight: 48, paddingHorizontal: 21, paddingVertical: 11},
+    size_icon: {height: 48, width: 48, minHeight: 48, minWidth: 48},
+  }),
 );
 
-const buttonTextVariants = cva(
-  cn(
-    'text-foreground text-sm font-medium',
-    Platform.select({ web: 'pointer-events-none transition-colors' })
-  ),
-  {
-    variants: {
-      variant: {
-        default: 'text-primary-foreground',
-        destructive: 'text-foreground',
-        outline: cn(
-          'group-active:text-accent-foreground',
-          Platform.select({ web: 'group-hover:text-accent-foreground' })
-        ),
-        secondary: 'text-secondary-foreground',
-        ghost: 'group-active:text-accent-foreground',
-        link: cn(
-          'text-primary group-active:underline',
-          Platform.select({ web: 'underline-offset-4 hover:underline group-hover:underline' })
-        ),
-      },
-      size: {
-        default: '',
-        sm: '',
-        lg: '',
-        icon: '',
-      },
-    },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
-    },
-  }
-);
+const buttonTextTheme = themed(({colors}): Record<Variant, TextStyle> => ({
+  default: {color: colors.onAccent, fontSize: 13, lineHeight: 20, fontWeight: '500'},
+  destructive: {color: colors.foreground, fontSize: 13, lineHeight: 20, fontWeight: '500'},
+  outline: {color: colors.foreground, fontSize: 13, lineHeight: 20, fontWeight: '500'},
+  secondary: {color: colors.foreground, fontSize: 13, lineHeight: 20, fontWeight: '500'},
+  ghost: {color: colors.foreground, fontSize: 13, lineHeight: 20, fontWeight: '500'},
+  link: {color: colors.accent, fontSize: 13, lineHeight: 20, fontWeight: '500'},
+}));
 
-type ButtonProps = React.ComponentProps<typeof Pressable> & React.RefAttributes<typeof Pressable> & VariantProps<typeof buttonVariants>;
-
-function Button({ className, variant, size, ...props }: ButtonProps) {
-  const variables=useMenuVariables(),style=props.style;
+function Button({
+  className: _className,
+  variant = 'default',
+  size = 'default',
+  style,
+  ...props
+}: ButtonProps) {
+  const styles = useThemedValue(buttonStylesTheme);
+  const textStyles = useThemedValue(buttonTextTheme);
+  const baseStyle = [
+    styles.base,
+    styles[`variant_${variant}`],
+    styles[`size_${size}`],
+    props.disabled && styles.disabled,
+  ];
   return (
-    <TextClassContext.Provider value={buttonTextVariants({ variant, size })}>
+    <TextStyleContext.Provider value={textStyles[variant]}>
       <TouchTarget
-        className={cn(props.disabled && 'opacity-50', buttonVariants({ variant, size }), className)}
         role="button"
         {...props}
-        style={variables?(typeof style==='function'?state=>[variables,style(state)]:[variables,style]):style}
+        style={
+          typeof style === 'function'
+            ? state => [...baseStyle, style(state)]
+            : [...baseStyle, style]
+        }
       />
-    </TextClassContext.Provider>
+    </TextStyleContext.Provider>
   );
 }
 
-export { Button, buttonTextVariants, buttonVariants };
-export type { ButtonProps };
+export {Button};
+export type {ButtonProps};

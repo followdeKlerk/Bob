@@ -15,6 +15,8 @@ import Renderer,{act} from 'react-test-renderer';
 import {Animated,StyleSheet} from 'react-native';
 import {PebblePresence} from '../components/pebble-presence';
 import {PebbleBob} from '../components/pebble-bob';
+import {AgentAvatar} from '../components/agent-avatar';
+import {helperPortraits} from '../components/helper-satellites';
 import {WISP_FAMILIES} from '../components/wisp-geometry';
 import {composerActivity} from '../composer-activity';
 import {MotionSurface} from '../components/motion-surface';
@@ -148,4 +150,100 @@ test('real observed activities drive ribbon families, including silent idle and 
   if(phase!=='idle')factual(tree,observed.text);
  }
  await act(async()=>tree.unmount());
+});
+
+const helpers=Array.from({length:6},(_,index)=>({name:`Helper ${index+1}`,conversationId:index+8,status:index===1?'stopping' as const:'working' as const}));
+const minis=(tree:Renderer.ReactTestRenderer)=>tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-mini-avatar');
+
+test.each([1,2,3,4])('%i circular helper portraits have a compact stable footprint, no touch targets and no motion',async count=>{
+ const element=(items=helpers.slice(0,count),active=true)=><PebblePresence active={active} scope="fan" activity={activity('idle','')} helpers={items}/>;
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(element());});
+ const portrait=tree.root.findByProps({testID:'pebble-bob'});
+ const fan=tree.root.findByProps({testID:'helper-satellites'});
+ expect(fan.props).toMatchObject({pointerEvents:'none',accessible:true,accessibilityRole:'text'});
+ expect(fan.props.accessibilityLabel).toContain('Helper 1, helper, working');
+ if(count>1)expect(fan.props.accessibilityLabel).toContain('Helper 2, helper, stopping');
+ const slots=minis(tree).map(mini=>StyleSheet.flatten(mini.props.style));
+ expect(slots).toHaveLength(count);
+ for(const slot of slots){
+  expect(slot.width).toBe(24);expect(slot.height).toBe(24);
+  expect(slot.left).toBeGreaterThanOrEqual(0);expect(slot.left+24).toBeLessThanOrEqual(91);
+  expect(slot.top).toBeGreaterThanOrEqual(0);expect(slot.top+24).toBeLessThanOrEqual(69);
+  const mainGap=Math.hypot(slot.left+12-39,slot.top+12-57)-36;
+  expect(mainGap).toBeGreaterThanOrEqual(3);expect(mainGap).toBeLessThanOrEqual(4);
+  for(const other of slots.filter(other=>other!==slot))expect(Math.hypot(slot.left-other.left,slot.top-other.top)).toBeGreaterThan(24);
+ }
+ for(const mini of minis(tree)){
+  expect(mini.props.onPress).toBeUndefined();expect(mini.props.accessible).toBe(false);
+  expect(mini.findByType(AgentAvatar).props).toMatchObject({size:24});
+  expect(StyleSheet.flatten(mini.findByProps({testID:'agent-avatar'}).props.style)).toMatchObject({width:24,height:24,borderRadius:12,overflow:'hidden'});
+ }
+ expect(StyleSheet.flatten(tree.root.findByProps({testID:'pebble-presence'}).props.style)).toMatchObject({height:98,paddingTop:25,paddingBottom:9});
+ expect(tree.root.findAllByProps({testID:'pebble-speech'})).toHaveLength(0);
+ expect(Animated.loop).not.toHaveBeenCalled();expect(jest.getTimerCount()).toBe(0);
+ await act(async()=>tree.update(element([])));
+ expect(tree.root.findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
+ expect(tree.root.findByProps({testID:'pebble-bob'})).toBe(portrait);
+ expect(StyleSheet.flatten(tree.root.findByProps({testID:'pebble-presence'}).props.style)).toMatchObject({height:76,paddingTop:3,paddingBottom:9});
+ await act(async()=>tree.update(element(helpers.slice(0,count),false)));
+ expect(tree.root.findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
+ await act(async()=>tree.unmount());
+});
+
+test('static portraits survive motion denial, scope replacement and removal without timers or independent bouncing',async()=>{
+ const element=(scope='one',active=true)=><PebblePresence active={active} scope={scope} activity={activity('idle','')} helpers={helpers.slice(0,1)}/>;
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(element());});
+ const old=minis(tree)[0];
+ jest.mocked(useAppMotion).mockReturnValue(false);
+ await act(async()=>tree.update(element()));expect(minis(tree)[0]).toBe(old);
+ await act(async()=>tree.update(element('two')));expect(minis(tree)[0]).not.toBe(old);
+ await act(async()=>tree.update(element('two',false)));expect(minis(tree)).toHaveLength(0);
+ expect(Animated.loop).not.toHaveBeenCalled();expect(Animated.timing).not.toHaveBeenCalled();
+ await act(async()=>tree.unmount());expect(jest.getTimerCount()).toBe(0);
+});
+
+test('uploaded photos use AgentAvatar validation, neutral fallbacks, image error recovery, no letter/overflow tiles',async()=>{
+ const photo='data:image/png;base64,iVBORw0KGgo=';
+ const items=[{...helpers[0],photo},{...helpers[1],photo:'https://bad.test/photo.png'},{...helpers[2],photo:'file:///private.png'},helpers[3],helpers[4]];
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<PebblePresence active scope="photos" activity={activity('idle','')} helpers={items}/>);});
+ const slots=minis(tree);expect(slots).toHaveLength(4);
+ expect(slots[0].findByProps({testID:'agent-picture'}).props.source).toEqual({uri:photo});
+ for(const slot of slots.slice(1))expect(slot.findByProps({testID:'agent-picture-fallback'})).toBeDefined();
+ await act(async()=>slots[0].findByProps({testID:'agent-picture'}).props.onError());
+ expect(slots[0].findByProps({testID:'agent-picture-fallback'})).toBeDefined();
+ expect(flatten(tree.toJSON())).toBe('');
+ expect(tree.root.findByProps({testID:'helper-satellites'}).props.accessibilityLabel).not.toContain('Helper 5');
+ await act(async()=>tree.unmount());
+});
+
+test('one to four helpers keep the main portrait, original slots, footprint, normal HUD ink and narrow-screen text budget',async()=>{
+ const identity={builtin:false,agentName:'Saved main',photo:'saved-photo-value'};
+ let tree!:Renderer.ReactTestRenderer;
+ const element=(count:number,scheme:'light'|'dark'='light')=><ThemeContext.Provider value={tokens[scheme]}><PebblePresence active scope="stable" identity={identity} activity={activity('working','Running tools…')} helpers={helpers.slice(0,count)}/></ThemeContext.Provider>;
+ await act(async()=>{tree=Renderer.create(element(1));});
+ const portrait=tree.root.findByProps({testID:'pebble-bob'});
+ let previous:any[]=[];
+ for(const scheme of ['light','dark'] as const)for(const count of [1,2,3,4]){
+  await act(async()=>tree.update(element(count,scheme)));
+  const slots=minis(tree).map(node=>{const {left,top}=StyleSheet.flatten(node.props.style);return {left,top};});
+  if(count>1)expect(slots.slice(0,count-1)).toEqual(previous);
+  previous=slots;
+  expect(tree.root.findByProps({testID:'pebble-bob'})).toBe(portrait);
+  expect(tree.root.findByType(PebbleBob).props).toMatchObject({photo:identity.photo,bob:false});
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'pebble-presence'}).props.style)).toMatchObject({height:98,paddingTop:25,paddingBottom:9});
+  const speech=StyleSheet.flatten(tree.root.findByType(MotionSurface).props.style);
+  expect(speech).toMatchObject({left:94,right:3,bottom:18});expect(speech.height).toBeUndefined();
+  // 320dp screen minus 24dp side insets, 48dp back control, 8dp gap, 4dp heading padding, status offsets
+  // and text padding still leaves 115dp; no truncation or disabled font scaling.
+  expect(320-24-48-8-4-speech.left-speech.right-24).toBe(115);
+  expect(label(tree).props.numberOfLines).toBeUndefined();expect(label(tree).props.allowFontScaling).not.toBe(false);
+  expect(StyleSheet.flatten(label(tree).props.style)).toMatchObject({fontSize:13,lineHeight:19,color:tokens[scheme].colors.foreground});
+ }
+ await act(async()=>tree.unmount());
+});
+
+test('portrait contract rejects unsupported/malformed/terminal entries and caps unique active IDs at four',()=>{
+ expect(helperPortraits(undefined)).toEqual([]);expect(helperPortraits({agents:helpers})).toEqual([]);
+ expect(helperPortraits([null,{}, {...helpers[0],status:'idle'},{...helpers[0],status:'finished'}, {...helpers[0],conversationId:-1},{...helpers[0],name:''}])).toEqual([]);
+ expect(helperPortraits([helpers[0],helpers[0],...helpers.slice(1)])).toEqual(helpers.slice(0,4));
 });

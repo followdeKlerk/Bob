@@ -4,7 +4,7 @@ import {useScopedSnapshot} from './use-scoped-snapshot';
 // Legacy wire identifier: retained only to recognize stored history, never a route.
 const REMOVED_LOCAL_PROFILE='restricted-local';
 export type ChatProfile={id:string;label?:string;restricted?:boolean;immutable?:boolean;configured?:boolean;retired?:boolean;readOnly?:boolean};
-export type ProfileRecord={profile?:ChatProfile};
+export type ProfileRecord={profile?:ChatProfile;model?:{provider:string;modelId:string};thinkingLevel?:string};
 export const LOCAL_CHAT_REMOVED='This local-model integration was removed. History is read-only. Start a new Bob conversation.';
 const UNKNOWN_PROFILE='This conversation’s profile is unavailable or unsupported. History is read-only. Start a new Bob conversation.';
 
@@ -39,11 +39,11 @@ export function useConversationProfile(scope:string,known:ProfileRecord|undefine
   void load().then(value=>{
    if(active){
     if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Invalid conversation metadata');
-    setRead({profile:value.profile});
+    setRead({profile:value.profile,model:value.model,thinkingLevel:value.thinkingLevel});
    }
   }).catch(()=>{if(active)setRead({error:'Conversation capabilities unavailable. History is read-only until metadata can be restored.'});});
   return()=>{active=false;};
  },[scope,!!known]);
  const resolved=retired.current.record??result;
- return {profile:resolved?.profile,known:!!retired.current.record||!!known||!!read&&!read.error,error:known?undefined:read?.error};
+ return {profile:resolved?.profile,model:read?.model??known?.model,thinkingLevel:read?.thinkingLevel??known?.thinkingLevel,known:!!retired.current.record||!!known||!!read&&!read.error,error:known?undefined:read?.error};
 }

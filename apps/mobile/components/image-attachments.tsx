@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {View} from 'react-native';
-import * as Keychain from 'react-native-keychain';
+import {readBackendCredential} from '../backend-credential';
 import {ImageAttachmentStack,type ImageStackItem} from './image-attachment-stack';
 import {ImageAttachmentStrip} from './image-attachment-strip';
 import {AttachmentDetails} from './attachment-details';
@@ -20,7 +20,7 @@ export function ImageAttachments({backend,artifacts,fromBob,active=true,onOpen,o
  useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
  useEffect(()=>{
   let alive=true;setAuth(undefined);
-  if(conversation!==undefined)void Keychain.getGenericPassword({service:`bob.${backend.backendId}`}).then(value=>{
+  if(conversation!==undefined)void readBackendCredential(backend.backendId).then(value=>{
    if(alive&&value)setAuth({scope,password:value.password});
   }).catch(()=>{});
   return ()=>{alive=false;};

@@ -36,6 +36,7 @@ import {SideDrawer} from '../components/side-drawer';
 import {AgentsScreen} from '../components/agents-screen';
 import {ToolsScreen} from '../components/tools-screen';
 import {DrawingEditor} from '../components/drawing-editor';
+import {ManagedAgyControls} from '../components/managed-agy-card';
 import App from '../App';
 // Native platform boundaries only; exercise Main's real hooks and navigation tree.
 jest.mock('react-native-get-random-values',()=>({}));
@@ -332,7 +333,7 @@ test('actual App Tools reopen keeps catalog visible while revalidation is held a
   await navigateTo(tree,'Tools');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Details for Coding'}).length).toBeGreaterThan(0);
   await navigateTo(tree,'Chat');hold=true;await navigateTo(tree,'Tools');
   const tools=activeRoot(tree).findByType(ToolsScreen);expect(tools.findAllByProps({accessibilityLabel:'Details for Coding'}).length).toBeGreaterThan(0);
-  expect(tools.findAllByType(Text).some(node=>React.Children.toArray(node.props.children).includes('Last loaded modules · '))).toBe(true);
+  expect(tools.findAllByType(Text).some(node=>React.Children.toArray(node.props.children).includes('Last loaded extensions · '))).toBe(true);
   await navigateTo(tree,'Chat');expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Keep Tools draft');
   expect(fetcher.mock.calls.filter(([,init])=>init?.method==='PUT')).toHaveLength(0);
  }finally{if(release)await act(async()=>release!({ok:true,status:200,json:async()=>[module]}));if(tree)await act(async()=>tree.unmount());}
@@ -450,7 +451,7 @@ test.each([true,false])('menus and background/foreground preserve the native lis
    expect((globalThis.fetch as jest.Mock).mock.calls.filter(([url,options])=>String(url).endsWith('/configure')&&options?.method==='GET')).toHaveLength(configurationReadsBefore);
    expect(activeRoot(tree).findAllByProps({testID:'section-loading-overlay'})).toHaveLength(0);
    expect(activeRoot(tree).findAllByProps({testID:'conversation-settings-loading'})).toHaveLength(0);
-   expect(activeRoot(tree).findAllByType(SettingsGroup).map(group=>group.props.title)).toEqual(['Preferences','Conversation & tools','Knowledge','App & workstation']);
+   expect(activeRoot(tree).findAllByType(SettingsGroup).map(group=>group.props.title)).toEqual(['Preferences','Conversation & tools','App & workstation']);
    expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Conversation instructions'})).toHaveLength(0);
    expect(activeRoot(tree).findByProps({testID:'section-overlay'}).findAllByProps({accessibilityLabel:'Model & thinking'})).toHaveLength(0);
    const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
@@ -645,22 +646,35 @@ test('a rejected message is marked Not sent and remains between the same chat en
 });
 
 test('agent reports are collapsible non-owner rows; active indicator clears on idle while agent history remains',async()=>{
+ jest.replaceProperty(Platform,'OS','android');
+ jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width:320,height:640,scale:1,fontScale:1});
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};
  const report='[subagent Audit helper answered, no reply needed] Fixture report.';
  const entries=[{id:1,kind:'bob.user',data:{text:report}},{id:2,kind:'pi.user',model:[{role:'user',content:report}]},{id:3,kind:'bob.subagent-report',data:{name:'Audit helper',conversationId:8},model:[{role:'user',content:report}]}];
- const EventSource=require('react-native-sse');const snapshots=new Map<string,(value:any)=>void>();const closes=new Map<string,jest.Mock>();
- EventSource.mockImplementation((url:string)=>{const close=jest.fn();closes.set(url,close);return{addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshots.set(url,callback);}),close};});
+ const EventSource=require('react-native-sse');const snapshots=new Map<string,(value:any)=>void>();const closes=new Map<string,jest.Mock>(),errors=new Map<string,(value:any)=>void>();
+ EventSource.mockImplementation((url:string)=>{const close=jest.fn();closes.set(url,close);return{addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshots.set(url,callback);if(event==='error')errors.set(url,callback);}),close};});
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{
   const url=String(input);return {ok:true,status:200,json:async()=>url.includes('/agent-overview')?{backendId:backend.backendId,sessions:[{conversationId:7,title:'Test chat',status:'working',agents:[{name:'Audit helper',conversationId:8,status:'working'},{name:'Second helper',conversationId:9,status:'idle'}]}]}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:entries}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test chat'}}]}:url.endsWith('/updates')?{enabled:false}:url.endsWith('/peers')?{inbound:[],outbound:[]}:[]} as Response;
  });
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
- const publish=async(status:string)=>act(async()=>{snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'app.subagents':{agents:{'Audit helper':{conversationId:8,status},'Second helper':{conversationId:9,status:'idle'}}}},work:[]}})});});
+ const publish=async(status:string)=>act(async()=>{snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'bob.helper-portraits':['working','stopping'].includes(status)?[{name:'Audit helper',conversationId:8,status}]:[],'app.subagents':{agents:{'Audit helper':{conversationId:8,status},'Second helper':{conversationId:9,status:'idle'}}}},work:[]}})});});
  await publish('working');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Toggle subagents, 1 active agents'})).toHaveLength(0);
+ const portrait=activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')[0];
+ expect(activeRoot(tree).findByProps({testID:'helper-satellites'}).props.accessibilityLabel).toBe('Active helpers: Audit helper, helper, working');
+ // Parent idle is not a reason to hide an independently working helper.
+ expect(activeRoot(tree).findAllByProps({testID:'pebble-status-text'})).toHaveLength(0);
+ for(const lifecycle of ['stopping','idle','finished','stopped']){
+  await publish(lifecycle);
+  expect(activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-satellites')).toHaveLength(lifecycle==='stopping'?1:0);
+ }
+ await publish('working');
+ expect(activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')[0]).toBe(portrait);
  await navigateTo(tree,'Agents');
+ expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
  expect(activeRoot(tree).findByProps({testID:'chat-menu-agent-badge'})).toBeDefined();
  expect(activeRoot(tree).findByProps({accessibilityLabel:'Menu'}).props.accessibilityValue.text).toBe('1 active agent');
  await publish('stopping');expect(activeRoot(tree).findByProps({testID:'chat-menu-agent-badge'})).toBeDefined();
@@ -745,6 +759,10 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  expect(activeRoot(tree).findAllByProps({testID:'child-history-list'})).toHaveLength(0);
  await navigateTo(tree,'Chat');
  expect(fetch).not.toHaveBeenCalledWith(expect.anything(),expect.objectContaining({method:'POST'}));
+ await publish('working');
+ expect(activeRoot(tree).findByProps({testID:'helper-satellites'})).toBeDefined();
+ await act(async()=>errors.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({xhrStatus:401}));
+ expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0); // stale registry must not imply live work
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -765,6 +783,7 @@ test('flat Sessions hides duplicate-name helpers while retained transcript hando
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),list=activeRoot(tree).findByProps({testID:'chat-history-list'});
   act(()=>draft.props.onChangeText('Unsent message in main session'));
   await act(async()=>snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'app.subagents':{agents:{'Unverified helper':{conversationId:99,status:'working'}}}},work:[]}})}));
+  expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0); // unsupported backend: never fabricate letter portraits
   await navigateTo(tree,'Agents');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Other session'})).toBeDefined();
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Unverified helper'})).toHaveLength(0);
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280}));
@@ -788,6 +807,10 @@ test('flat Sessions hides duplicate-name helpers while retained transcript hando
   expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(false);
   expect(activeRoot(tree).findAllByProps({testID:'agents-screen'})).toHaveLength(0); // unopened list in the new retained session
   expect(snapshots.has(`${backend.endpoint}/v1/chats/20/events?heartbeats=1&patches=1`)).toBe(true);
+  expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
+  expect(tree.root.findAllByProps({testID:'helper-satellites'})).toHaveLength(0); // retained old session stays silent
+  await act(async()=>snapshots.get(`${backend.endpoint}/v1/chats/20/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:20,view:{entries:[],docs:{'bob.helper-portraits':[{name:'Saved helper',conversationId:21,status:'working'}],'bob.saved-agents':[{name:'Saved helper',conversationId:21,status:'working'}]},work:[]}})}));
+  expect(activeRoot(tree).findByProps({testID:'helper-satellites'}).props.accessibilityLabel).toBe('Active helpers: Saved helper, helper, working');
   expect(fetch.mock.calls.some(([,options])=>options&&['POST','PUT','DELETE'].includes(options.method??''))).toBe(false);
  }finally{await act(async()=>tree.unmount());}
 });
@@ -1438,7 +1461,7 @@ test('inline tree controls complete the session lifecycle without a management s
  }finally{if(tree)await act(async()=>tree.unmount());}
 });
 
-test.each(['create','refresh'])('New prevents duplicate creation and stale navigation after workstation switch (%s)',async(stage)=>{
+test.each(['create','refresh'])('carousel Bob prevents duplicate creation and stale navigation after workstation switch (%s)',async(stage)=>{
  const a={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://a.test',name:'A'},b={backendId:'22222222-2222-4222-8222-222222222222',endpoint:'https://b.test',name:'B'};
  await AsyncStorage.setItem('backends',JSON.stringify([a,b]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:a.backendId,chat:7}));(Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'fixture'});NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};
  let finish!:(result:Response)=>void,posted=false,posts=0;const response=(data:unknown)=>({ok:true,status:200,json:async()=>data}) as Response;
@@ -1450,7 +1473,7 @@ test.each(['create','refresh'])('New prevents duplicate creation and stale navig
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Agents');const onPress=activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='New session'&&typeof node.props.onPress==='function')[0].props.onPress;
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Agents');expect(activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='New session'&&typeof node.props.onPress==='function')).toHaveLength(0);const onPress=activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Start new session with Bob'&&typeof node.props.onPress==='function')[0].props.onPress;
   await act(async()=>{onPress();onPress();});expect(posts).toBe(1);expect(finish).toBeDefined();
   await navigateTo(tree,'Workstations');await act(async()=>activeRoot(tree).findByType(SideDrawer).props.workspaces.find((row:any)=>row.id===b.backendId).onPress());expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
   await act(async()=>finish(response(stage==='create'?{id:10}:{items:[]})));expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);expect(activeRoot(tree).findByType(AgentsScreen).props.workstation).toBe('B');expect(posts).toBe(1);
@@ -1557,6 +1580,34 @@ describe('optional chat-list cache and child stream regressions',()=>{
   });
   return{sources,latest:(id:number)=>sources.filter(source=>source.url===`${backend.endpoint}/v1/chats/${id}/events?heartbeats=1&patches=1`).slice(-1)[0]};
  }
+ test('helper portraits require fresh scoped projection, never cached/legacy work, and settle across reconnects',async()=>{
+  jest.useFakeTimers();await paired();
+  const photo='data:image/png;base64,iVBORw0KGgo=';
+  const portrait={name:'Uploaded helper',conversationId:8,status:'working',photo};
+  await require('../history-cache').writeHistoryCache(`history:${backend.backendId}:7`,JSON.stringify({entries:[],docs:{'bob.helper-portraits':[portrait]},work:[]}));
+  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>String(input).endsWith('/chats')?response({items:rows}):fallback(String(input)));
+  const source=streams();let tree!:Renderer.ReactTestRenderer;
+  const fan=()=>activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-satellites');
+  const frame=(docs:any)=>JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs,work:[]}});
+  const publish=async(raw:string)=>act(async()=>source.latest(7).listeners.get('snapshot')!({data:raw}));
+  try{
+   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
+   expect(fan()).toHaveLength(0); // cached projection is not current work
+   const legacy={'app.subagents':{agents:{'Legacy letter':{conversationId:9,status:'working'}}},'bob.saved-agents':[{name:'Saved legacy',conversationId:10,status:'working'}]};
+   await publish(frame(legacy));expect(fan()).toHaveLength(0); // unsupported backend
+   const raw=frame({...legacy,'bob.helper-portraits':[portrait]});
+   await publish(raw);expect(fan()).toHaveLength(1);
+   expect(fan()[0].props.accessibilityLabel).toBe('Active helpers: Uploaded helper, helper, working');
+   const mini=activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-mini-avatar')[0];
+   expect(mini.findByProps({testID:'agent-picture'}).props.source).toEqual({uri:photo});
+   await act(async()=>source.latest(7).listeners.get('error')!({xhrStatus:0}));expect(fan()).toHaveLength(0);
+   await act(async()=>{await jest.advanceTimersByTimeAsync(4000);});expect(fan()).toHaveLength(0);
+   await publish(raw);expect(fan()).toHaveLength(1); // identical fresh snapshot can re-establish authority
+   await publish(frame({...legacy,'bob.helper-portraits':[]}));expect(fan()).toHaveLength(0);
+   await publish(raw);expect(fan()).toHaveLength(1);
+   await publish(frame(legacy));expect(fan()).toHaveLength(0); // document removed, no stale item
+  }finally{if(tree)await act(async()=>tree.unmount());jest.useRealTimers();}
+ });
  test.each([
   ['rejected read',undefined],['malformed JSON','{'],['object','{}'],['null','null'],['string','"cache"'],
   ['null row','[null]'],['invalid id','[{"id":"7"}]'],['nonpositive id','[{"id":0}]'],
@@ -1992,7 +2043,7 @@ test('a delayed skill archive cannot clear a newer editor draft, and returning k
  const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  try{
-  await navigateTo(tree,'Settings');await act(async()=>press('Skills'));
+  await navigateTo(tree,'Tools');await act(async()=>press('Skills'));
   const search=activeRoot(tree).findByProps({accessibilityLabel:'Search installed skills'});
   act(()=>search.props.onChangeText('skill'));
   await act(async()=>press('Edit skill skill-a'));
@@ -2028,7 +2079,7 @@ test('library load failure leaves Skills unavailable until an explicit retry',as
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
  const press=(label:string)=>activeRoot(tree).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();
  try{
-  await navigateTo(tree,'Settings');await act(async()=>press('Skills'));
+  await navigateTo(tree,'Tools');await act(async()=>press('Skills'));
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Retry loading'}).length).toBeGreaterThan(0);
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Save skill'})).toHaveLength(0);
   await act(async()=>press('Retry loading'));
@@ -2312,4 +2363,50 @@ describe('authoritative owner-message image association',()=>{
   }finally{await app.close();}
  });
 
+});
+
+
+test('real App mounts external AGY approval only from its conversation snapshot and routes the exact choice to that backend',async()=>{
+ const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://managed-agy.test.ts.net',name:'AGY workstation'};
+ await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
+ (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'source-phone',password:'paired-source-token'});
+ NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
+ let snapshot:((event:any)=>void)|undefined;
+ require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
+ const posts:any[]=[];
+ jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any,init:any)=>{
+  const url=String(input);if(init?.method==='POST')posts.push({url,body:JSON.parse(init.body),headers:init.headers});
+  const data=url.endsWith('/managed-agy')?{status:'selected'}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'AGY fixture'}}]}:url.endsWith('/updates')?{enabled:false}:[];
+  return {ok:true,status:200,json:async()=>data} as Response;
+ });
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
+  const run={id:'run-fixture',role:'worker',cwd:'/synthetic',prompt:'Synthetic task',status:'running',output:'streamed output',progress:'Waiting for permission',expiresAt:Date.now()+60000,canRespond:true,approval:{id:'approval-fixture',kind:'permission',details:'Untrusted exact operation',status:'pending',expiresAt:Date.now()+60000,options:[{optionId:'opaque-deny',name:'Deny exact edit',kind:'reject_once'}]}};
+  const publish=async(runs:object[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'bob.managed-agy':{runs}}}})}));
+  const historical={...run,id:'historical-run',status:'interrupted'};
+  await publish([historical]);
+  expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({testID:'managed-agy-card'})).toHaveLength(0);
+  // Bob-reviewing state must not flash an owner approval prompt, while keeping cancel reachable.
+  await publish([{...run,approval:{...run.approval,review:{status:'bob'}}}]);
+  expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(1);
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Deny exact edit (reject_once)'})).toHaveLength(0);
+  expect(activeRoot(tree).findByProps({accessibilityLabel:'Cancel external AGY run'})).toBeDefined();
+  // A newer historical row must not hide a still-actionable escalation (with or without review field).
+  await publish([{...run,approval:{...run.approval,review:{status:'owner',reason:'Out-of-scope action requires owner'}}},historical]);
+  expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(1);expect(posts.filter(p=>p.url.endsWith('/managed-agy'))).toHaveLength(0);
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Deny exact edit (reject_once)'}).props.onPress());
+  expect(posts.filter(p=>p.url.endsWith('/managed-agy'))).toEqual([{url:backend.endpoint+'/v1/chats/7/managed-agy',body:{runId:'run-fixture',approvalId:'approval-fixture',action:'choose',optionId:'opaque-deny'},headers:expect.objectContaining({Authorization:'Bearer paired-source-token','x-bob-backend':backend.backendId})}]);
+  // Settled decision hides owner approval buttons while keeping cancel reachable until run ends.
+  await publish([{...run,approval:{...run.approval,status:'selected',review:{status:'decided'},decision:{actor:'owner',optionId:'opaque-deny',reason:'Owner denied',at:Date.now()}}}]);
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Deny exact edit (reject_once)'})).toHaveLength(0);
+  await publish([{...run,approval:undefined}]);
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Deny exact edit (reject_once)'})).toHaveLength(0);
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Cancel external AGY run'}).props.onPress());
+  expect(posts.at(-1)?.body).toEqual({runId:'run-fixture',action:'cancel'});
+  await publish([{...run,status:'completed'}]);
+  expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({testID:'managed-agy-controls'})).toHaveLength(0);
+ }finally{await act(async()=>tree.unmount());}
 });

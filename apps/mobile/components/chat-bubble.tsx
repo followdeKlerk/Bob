@@ -1,12 +1,13 @@
 import React,{useContext} from 'react';
-import {StyleSheet,View,type StyleProp,type ViewStyle} from 'react-native';
+import {Pressable,StyleSheet,View,type StyleProp,type ViewStyle} from 'react-native';
 import {themed,useThemedValue} from '../theme';
 import {ThemeContext} from '../theme-context';
 
 /** Presentation only. Activity and rich surfaces retain the transcript's full width. */
-export function ChatBubble({variant='assistant',wide=false,children,style,testID}:{variant?:'owner'|'assistant'|'activity'|'upload';wide?:boolean;children:React.ReactNode;style?:StyleProp<ViewStyle>;testID?:string}){
+export function ChatBubble({variant='assistant',wide=false,children,style,testID,onLongPress}:{variant?:'owner'|'assistant'|'activity'|'upload';wide?:boolean;children:React.ReactNode;style?:StyleProp<ViewStyle>;testID?:string;onLongPress?:()=>void}){
  const styles=useThemedValue(bubbleTheme),parentTheme=useContext(ThemeContext),contentTheme=useThemedValue(bubbleContentTheme);
- return <ThemeContext.Provider value={variant==='owner'||variant==='assistant'?contentTheme:parentTheme}><View testID={testID??`chat-bubble-${variant}`} style={[styles.base,styles[variant],wide&&variant==='assistant'&&styles.wide,style]}>{children}</View></ThemeContext.Provider>;
+ const resolvedStyle=[styles.base,styles[variant],wide&&variant==='assistant'&&styles.wide,style];
+ return <ThemeContext.Provider value={variant==='owner'||variant==='assistant'?contentTheme:parentTheme}>{onLongPress?<Pressable testID={testID??`chat-bubble-${variant}`} onLongPress={onLongPress} delayLongPress={400} style={resolvedStyle}>{children}</Pressable>:<View testID={testID??`chat-bubble-${variant}`} style={resolvedStyle}>{children}</View>}</ThemeContext.Provider>;
 }
 
 // Stronger secondary ink is scoped to filled bubbles, leaving other UI unchanged.

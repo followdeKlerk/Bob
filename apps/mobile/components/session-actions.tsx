@@ -2,9 +2,10 @@ import {MenuTheme,withMenuTheme} from '../menu-theme';
 import {useOverlayHostAvailable,useRetainableOverlay,useOverlayKeyboardClearance} from './overlay-host';
 import {Archive,ArchiveRestore,Edit3,Pin,PinOff,Trash2,Undo2,type LucideIcon} from 'lucide-react-native';
 import React,{useEffect,useRef,useState} from 'react';
-import {Alert,BackHandler,Keyboard,Platform,Pressable,ScrollView,StyleSheet,View} from 'react-native';
+import {Alert,Animated,BackHandler,Keyboard,Platform,Pressable,ScrollView,StyleSheet,View} from 'react-native';
 import {Text,TextInput} from './app-text';
 import {SectionAction,SectionActions,SectionBody} from './section-ui';
+import {SheetDragHandle,useSheetDrag} from './sheet-drag-handle';
 import {themed,useThemedValue,useTheme} from '../theme';
 import type {AgentSession} from '../use-agent-overview';
 import type {SessionAction} from './side-drawer';
@@ -14,6 +15,7 @@ function SessionActionsContent({session,onClose,onAction,scopeKey='standalone'}:
  const [renaming,setRenaming]=useState(false),[title,setTitle]=useState(session.title),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const lock=useRef(false),mounted=useRef(true),hostAvailable=useOverlayHostAvailable(),overlayKeyboard=useOverlayKeyboardClearance();
  const close=()=>{Keyboard.dismiss();retainExit();onClose();};
+ const sheetDrag=useSheetDrag(()=>{if(!lock.current)close();},!busy&&!renaming);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
  useEffect(()=>{if(hostAvailable)return;const listener=BackHandler.addEventListener('hardwareBackPress',()=>{if(!lock.current)close();return true;});return()=>listener.remove();},[onClose,hostAvailable]);
  async function perform(action:SessionAction,value?:string){
@@ -34,12 +36,12 @@ function SessionActionsContent({session,onClose,onAction,scopeKey='standalone'}:
  }
  const overlay=<MenuTheme><View testID="inline-session-actions" accessibilityViewIsModal onAccessibilityEscape={()=>{if(!busy)close();}} style={s.overlay}>
   <Pressable accessibilityRole="button" accessibilityLabel="Dismiss session controls" disabled={busy} onPress={()=>{close();}} style={StyleSheet.absoluteFill}/>
-  <View testID="session-action-sheet" style={[s.sheet,hostAvailable&&Platform.OS==='android'&&{marginBottom:overlayKeyboard??0}]}><SectionBody surfaceColor={colors.background} style={s.body} footer={<SectionActions overlay leading={<SectionAction label={renaming?'Cancel rename':'Close session controls'} text="Cancel" disabled={busy} onPress={()=>{close();}}/>}>{renaming&&<SectionAction label="Save conversation name" text="Save" primary busy={busy} disabled={busy||!title.trim()} onPress={()=>void perform('rename',title.trim())}/>}</SectionActions>}>{clearance=>
+  <Animated.View testID="session-action-sheet" style={[s.sheet,hostAvailable&&Platform.OS==='android'&&{marginBottom:overlayKeyboard??0},sheetDrag.dragStyle]}><SheetDragHandle panHandlers={sheetDrag.panHandlers}/><SectionBody surfaceColor={colors.background} style={s.body} footer={<SectionActions overlay leading={<SectionAction label={renaming?'Cancel rename':'Close session controls'} text="Cancel" disabled={busy} onPress={()=>{close();}}/>}>{renaming&&<SectionAction label="Save conversation name" text="Save" primary busy={busy} disabled={busy||!title.trim()} onPress={()=>void perform('rename',title.trim())}/>}</SectionActions>}>{clearance=>
    <ScrollView style={s.scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content,{paddingBottom:clearance+16}]}>
    <Text typography="ui" accessibilityRole="header" style={s.title}>{renaming?'Rename conversation':session.title}</Text>
    {renaming?<TextInput typography="ui" autoFocus accessibilityLabel="Conversation name" value={title} onChangeText={setTitle} maxLength={160} editable={!busy} style={s.input} placeholderTextColor={colors.muted}/>:options.map(({icon:Icon,...option},index)=><Pressable key={option.action} accessibilityRole="button" accessibilityLabel={option.label} accessibilityState={{disabled:busy}} disabled={busy} onPress={()=>choose(option.action)} style={[s.option,index>0&&s.divider,busy&&{opacity:0.4}]}><Icon size={22} color={option.action==='delete'?colors.danger:colors.muted}/><Text typography="ui" style={[s.optionText,option.action==='delete'&&{color:colors.danger}]}>{option.label}</Text></Pressable>)}
    {!!error&&<Text typography="ui" accessibilityRole="alert" style={s.error}>{error}</Text>}
-  </ScrollView>}</SectionBody></View>
+  </ScrollView>}</SectionBody></Animated.View>
  </View></MenuTheme>;
  const {hosted,retainExit}=useRetainableOverlay(`session-action:${scopeKey}:${session.conversationId}`,overlay,()=>{if(!lock.current)close();});
  return hosted?null:overlay;

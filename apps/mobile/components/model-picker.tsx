@@ -15,6 +15,7 @@ import {Check,Star} from 'lucide-react-native';
 import {Button} from './ui/button';
 import {menuRadii,themed,useTheme,useThemedValue} from '../theme';
 import {SectionHeading,SectionActions,SectionBody,SectionAction} from './section-ui';
+import {SheetDragHandle,useSheetDrag} from './sheet-drag-handle';
 export type ModelOption={provider:string;modelId:string;name:string;available?:boolean;thinkingLevels?:string[]};
 export type ModelChoice={model?:{provider:string;modelId:string};thinkingLevel?:string};
 const favoriteKey='model-favorites:v1';
@@ -32,6 +33,7 @@ function ModelPickerContent({visible,models,current,onClose,onApply,loading=fals
  const s=useThemedValue(sTheme);
 
  const [query,setQuery]=useState(''),[provider,setProvider]=useState(''),[selected,setSelected]=useState(''),[thinking,setThinking]=useState('medium'),[saving,setSaving]=useState(false),[error,setError]=useState('');
+ const sheetDrag=useSheetDrag(()=>{if(!saving)onClose();},visible&&!saving&&!keyboardOpen);
  const [favorites,setFavorites]=useState<string[]>([]),[favoritesReady,setFavoritesReady]=useState(false),[favoriteSaving,setFavoriteSaving]=useState(false);
  const favoriteBusy=useRef(false),effortStrip=useRef<React.ComponentRef<typeof ScrollView>>(null);
  useEffect(()=>{if(!visible)return;let active=true;setFavoritesReady(false);void AsyncStorage.getItem(favoriteKey).then(raw=>{const parsed:unknown=raw===null?[]:JSON.parse(raw);if(!Array.isArray(parsed)||!parsed.every(v=>typeof v==='string'))throw Error('Invalid favourites');if(active){setFavorites(parsed);setFavoritesReady(true);}}).catch(()=>{if(active)setError('Could not load favourites. Reopen model selection to retry.');});return()=>{active=false;};},[visible]);
@@ -52,7 +54,8 @@ function ModelPickerContent({visible,models,current,onClose,onApply,loading=fals
  const body=<KeyboardAvoidingView pointerEvents={visible?'auto':'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible?'auto':'no-hide-descendants'} style={[s.overlay,hostAvailable&&Platform.OS==='android'&&!nativeAvoidance&&{paddingBottom:overlayKeyboard??0}]} enabled={!(hostAvailable&&Platform.OS==='android')} behavior={Platform.OS==='ios'?'padding':'height'}>
    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000088'},transition.backdrop]}/>
    <Pressable style={StyleSheet.absoluteFill} onPress={()=>{if(!saving)onClose();}} accessibilityLabel="Close model selection"/>
-   <AnimatedSafeAreaView edges={['top','bottom']} style={[s.sheet,keyboardOpen&&{height:'100%'},transition.panel]}>
+   <AnimatedSafeAreaView edges={['top','bottom']} style={[s.sheet,keyboardOpen&&{height:'100%'},transition.panel,sheetDrag.dragStyle]}>
+    {!keyboardOpen&&<SheetDragHandle panHandlers={sheetDrag.panHandlers}/>}
     {!keyboardOpen&&<SectionHeading title="Model & thinking"/>}
     <View testID="model-search-header" style={s.searchHeader}>
      <PageSearch label="Search models" placeholder="Search models" value={query} onChangeText={setQuery} editable={!saving} onFocus={()=>setSearchFocused(true)} onBlur={()=>setSearchFocused(false)}/>

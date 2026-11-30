@@ -67,7 +67,8 @@ test('Settings omits the generic link banner for multiple failed links without c
    expect(text()).not.toContain('link unavailable; both backends');
   };
   expectNoBanner();expect(text()).toContain('Preferences');expect(text()).toContain('App & workstation');
-  for(const label of ['Appearance','Notifications','Voice','Reminders & recurring checks','Phone & location','Skills','Connection','Storage & cache','App & updates'])expect(button(activeRoot(tree),label)).toBeDefined();
+  for(const label of ['Appearance','Notifications','Voice','Reminders & recurring checks','Phone & location','Connection','Storage & cache','App & updates'])expect(button(activeRoot(tree),label)).toBeDefined();
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Skills'})).toHaveLength(0);
   await act(async()=>button(activeRoot(tree),'Connection').props.onPress());
   expect(text()).toContain('Keep connected');expectNoBanner();
   await navigate(tree,'Workstations');

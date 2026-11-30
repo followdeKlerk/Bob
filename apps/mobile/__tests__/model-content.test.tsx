@@ -4,6 +4,7 @@ import {ModelContent} from '../components/model-content';
 import {ChatBubble} from '../components/chat-bubble';
 import {SpeechAction} from '../components/speech-action';
 import {CopyAction} from '../components/message-actions';
+jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 jest.mock('../components/chat-markdown',()=>({ChatMarkdown:({text}:{text:string})=>require('react').createElement(require('react-native').Text,null,text)}));
 jest.mock('../components/tool-content',()=>({ToolContent:({name}:{name:string})=>require('react').createElement(require('react-native').Text,null,`TOOL:${name}`)}));
 jest.mock('../components/message-actions',()=>({ActionRow:require('react-native').View,CopyAction:({text}:{text:string})=>require('react').createElement(require('react-native').Text,null,`COPY:${text}`)}));

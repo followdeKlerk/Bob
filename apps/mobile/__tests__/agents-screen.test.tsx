@@ -30,6 +30,7 @@ import type {AgentSession} from '../use-agent-overview';
 const text=(tree:Renderer.ReactTestRenderer)=>tree.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ');
 const button=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onPress==='function')[0];
 const sessions:AgentSession[]=[{conversationId:7,title:'Build the app',status:'working',agents:[{name:'Worker',conversationId:8,status:'working'},{name:'Reviewer',conversationId:9,status:'idle'}]},{conversationId:20,title:'Research trip',status:'idle',agents:[{name:'Worker',conversationId:21,status:'stopping'}]}];
+const carousel=(onNewBob=jest.fn())=>({scopeKey:'test-workstation',request:jest.fn(async()=>({profiles:[]})),onStart:jest.fn(),onNewBob});
 const props=()=>({sessions,onSelect:jest.fn(),onOpenSession:jest.fn(),onBack:jest.fn(),onHistoryChange:jest.fn(),status:'Connected',workstation:'Work PC'});
 const noHelperToggles=(tree:Renderer.ReactTestRenderer)=>{
  expect(tree.root.findAll(node=>typeof node.props.accessibilityLabel==='string'&&/^(Expand|Collapse) agents/.test(node.props.accessibilityLabel))).toHaveLength(0);
@@ -54,7 +55,8 @@ test('empty, refresh failure, loading, retry and continuation remain actionable'
 });
 test('search stays above the list while the borderless action bar reserves its own space',async()=>{
  const p=props();let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onNew={jest.fn()} onSchedules={jest.fn()} menu={<View testID="agents-menu-control"/>}>{null}</AgentsScreen>);});
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} agentProfiles={carousel()} onSchedules={jest.fn()} menu={<View testID="agents-menu-control"/>}>{null}</AgentsScreen>);});
+ try{
  const footer=tree.root.findByType(SectionActions);expect(footer.props.overlay).not.toBe(true);
  expect(footer.findByProps({testID:'section-footer-menu'}).findByProps({testID:'agents-menu-control'})).toBeDefined();
  expect(footer.findAllByProps({accessibilityLabel:'Search sessions'})).toHaveLength(0);
@@ -63,13 +65,14 @@ test('search stays above the list while the borderless action bar reserves its o
  expect(StyleSheet.flatten(footer.findByProps({testID:'section-footer'}).props.style).backgroundColor).not.toBe('transparent');
  expect(StyleSheet.flatten(footer.findByProps({testID:'section-footer'}).props.style).borderTopWidth).toBe(0);
  const fades=tree.root.findByProps({testID:'sessions-scroll-region'}).findAllByType(EdgeFade);expect(fades.map(node=>[node.props.edge,node.props.height])).toEqual([['top',16],['bottom',24]]);
- expect(tree.root.findAllByProps({testID:'section-footer-overlay'})).toHaveLength(0);expect(button(tree,'New session')).toBeDefined();expect(button(tree,'Agent history')).toBeUndefined();
+ expect(tree.root.findAllByProps({testID:'section-footer-overlay'})).toHaveLength(0);expect(button(tree,'New session')).toBeUndefined();expect(button(tree,'Start new session with Bob')).toBeDefined();expect(footer.findAllByProps({accessibilityLabel:'Start new session with Bob'})).toHaveLength(0);expect(button(tree,'Agent history')).toBeUndefined();
  expect(StyleSheet.flatten(tree.root.findByProps({testID:'session-list'}).props.contentContainerStyle).paddingBottom).toBe(24);
- await act(async()=>tree.unmount());
+ }finally{await act(async()=>tree.unmount());}
 });
 test('session controls are sibling targets in the tree, with inline filters and page actions',async()=>{
  const p=props(),onSessionAction=jest.fn(async()=>{}),onFilterChange=jest.fn(),onNew=jest.fn(),onSchedules=jest.fn();let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onSessionAction={onSessionAction} onFilterChange={onFilterChange} onNew={onNew} onSchedules={onSchedules}>{null}</AgentsScreen>);});
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onSessionAction={onSessionAction} onFilterChange={onFilterChange} agentProfiles={carousel(onNew)} onSchedules={onSchedules}>{null}</AgentsScreen>);});
+ try{
  expect(button(tree,'Manage sessions')).toBeUndefined();
  const root=button(tree,'Open Bob session Build the app'),controls=button(tree,'Session controls for Build the app');
  expect(root.findAllByProps({accessibilityLabel:'Session controls for Build the app'})).toHaveLength(0);
@@ -78,9 +81,9 @@ test('session controls are sibling targets in the tree, with inline filters and 
  await act(async()=>button(tree,'Save conversation name').props.onPress());expect(onSessionAction).toHaveBeenCalledWith('7','rename','A better title');
  expect(tree.root.findAllByProps({testID:'inline-session-actions'})).toHaveLength(0);
  act(()=>root.props.onLongPress());await act(async()=>button(tree,'Pin to top').props.onPress());expect(onSessionAction).toHaveBeenLastCalledWith('7','pin',undefined);
- act(()=>button(tree,'New session').props.onPress());expect(onNew).toHaveBeenCalled();act(()=>button(tree,'Schedules').props.onPress());expect(onSchedules).toHaveBeenCalled();
+ expect(button(tree,'New session')).toBeUndefined();act(()=>button(tree,'Start new session with Bob').props.onPress());expect(onNew).toHaveBeenCalledTimes(1);act(()=>button(tree,'Schedules').props.onPress());expect(onSchedules).toHaveBeenCalled();
  act(()=>button(tree,'Session filter: Active').props.onPress());act(()=>button(tree,'Trash').props.onPress());expect(onFilterChange).toHaveBeenCalledWith('trash');
- await act(async()=>tree.unmount());
+ }finally{await act(async()=>tree.unmount());}
 });
 test('archived and trash rows expose reversal actions; pinned sessions sort first',async()=>{
  const p=props(),onSessionAction=jest.fn(async()=>{});let tree!:Renderer.ReactTestRenderer;
@@ -101,19 +104,19 @@ test('pending session mutations cannot double-submit and errors preserve the cur
 });
 test('zero-helper rows stay compact and unknown execution is not fabricated as waiting or failed',async()=>{
  const p=props(),onFilterChange=jest.fn();let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} sessions={[{conversationId:90,title:'A descriptive conversation title',status:'unknown',agents:[]}]} currentSessionId={90} onFilterChange={onFilterChange} onNew={jest.fn()}>{null}</AgentsScreen>);});
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} sessions={[{conversationId:90,title:'A descriptive conversation title',status:'unknown',agents:[]}]} currentSessionId={90} onFilterChange={onFilterChange} agentProfiles={carousel()}>{null}</AgentsScreen>);});
+ try{
  const row=button(tree,'Open Bob session A descriptive conversation title');expect(row.props.accessibilityState.selected).toBe(true);
  expect(tree.root.findByProps({testID:'session-list'}).props.data).toHaveLength(1);
  expect(tree.root.findByProps({testID:'session-avatar-90'})).toBeDefined();
  expect(tree.root.findAllByProps({testID:'session-tree-stem-90'})).toHaveLength(0);
  expect(tree.root.findAllByProps({testID:'agent-tree-connector'})).toHaveLength(0);
  expect(tree.root.findAll(node=>typeof node.props.accessibilityLabel==='string'&&/^(Expand|Collapse) agents/.test(node.props.accessibilityLabel))).toHaveLength(0);
- expect(text(tree)).not.toMatch(/No (working )?helpers|Waiting|Failed|History|Work PC/);
- expect(tree.root.findByProps({accessibilityLabel:'Session status: Status unavailable'})).toBeDefined();
+ expect(text(tree)).not.toMatch(/No (working )?helpers|Waiting|Failed|History|Work PC|Status unavailable/);
  expect(StyleSheet.flatten(row.props.style).minHeight).toBe(48);
- expect(button(tree,'New session').findAll(node=>node.props.children==='New session')).toHaveLength(0);expect(StyleSheet.flatten(button(tree,'New session').props.style)).toMatchObject({width:48,height:48});
+ expect(button(tree,'New session')).toBeUndefined();expect(button(tree,'Start new session with Bob').props.accessibilityRole).toBe('button');expect(StyleSheet.flatten(button(tree,'Start new session with Bob').props.style)).toMatchObject({minWidth:64,minHeight:72});
  act(()=>button(tree,'Session filter: Active').props.onPress());act(()=>button(tree,'Active').props.onPress());expect(onFilterChange).toHaveBeenCalledWith('all');
- await act(async()=>tree.unmount());
+ }finally{await act(async()=>tree.unmount());}
 });
 test('keyboard inset and filter updates retain search and list; initial failures never claim an empty Trash',async()=>{
  const p=props();let tree!:Renderer.ReactTestRenderer;
@@ -170,7 +173,7 @@ test('filter cancellation, native Back and hiding the page never change membersh
 });
 
 test('flat roots keep ellipses separate from opening targets and the single toolbar uses compact accessible icons',async()=>{
- const p=props();let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onSessionAction={async()=>{}} onFilterChange={()=>{}} onNew={()=>{}} onSchedules={()=>{}}>{null}</AgentsScreen>);});
+ const p=props();let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onSessionAction={async()=>{}} onFilterChange={()=>{}} agentProfiles={carousel()} onSchedules={()=>{}}>{null}</AgentsScreen>);});
  try{
   const open=button(tree,'Open Bob session Build the app'),overflow=button(tree,'Session controls for Build the app');
   noHelperToggles(tree);
@@ -180,7 +183,7 @@ test('flat roots keep ellipses separate from opening targets and the single tool
    const style=StyleSheet.flatten(item.props.style);expect(style.minHeight).toBeGreaterThanOrEqual(48);
    for(const key of ['backgroundColor','borderWidth','borderRadius','boxShadow'])expect(style[key]).toBeUndefined();
   }
-  expect(StyleSheet.flatten(button(tree,'New session').props.style)).toMatchObject({width:48,height:48});
+  expect(button(tree,'New session')).toBeUndefined();expect(StyleSheet.flatten(button(tree,'Start new session with Bob').props.style)).toMatchObject({minWidth:64,minHeight:72});
   expect(tree.root.findAllByProps({testID:'sessions-footer-filters'})).toHaveLength(0);expect(tree.root.findAllByType(SectionActions)).toHaveLength(1);
   for(const view of tree.root.findAllByType(View))expect(view.children.filter(child=>typeof child==='string')).toEqual([]);
  }finally{await act(async()=>tree.unmount());}
@@ -193,7 +196,7 @@ test.each(['light','dark'] as const)('inbox rows retain selection, meaningful st
  try{
   const open=button(tree,'Open Bob session Build the app'),idle=button(tree,'Open Bob session Research trip');
   expect(open.props.accessibilityHint).toContain('Session 7.');expect(idle.props.accessibilityHint).toContain('Idle');
-  expect(text(tree)).not.toMatch(/#7|#20|Idle/);expect(text(tree)).toContain('Running');expect(text(tree)).toContain('1 helper active');
+  expect(text(tree)).not.toMatch(/#7|#20|Idle|Running|Status unavailable/);expect(text(tree)).toContain('1 helper active');
   expect(open.findByProps({testID:'session-preview-7'}).props.numberOfLines).toBe(1);
   expect(open.findAll(n=>n.props.children==='Build the app')[0].props.numberOfLines).toBe(2);
   const avatar=StyleSheet.flatten(tree.root.findByProps({testID:'session-avatar-7'}).props.style);
@@ -247,13 +250,25 @@ test.each([{width:390,fontScale:1,stacked:false},{width:320,fontScale:1,stacked:
   expect(p.onSelect).not.toHaveBeenCalled();expect(data[0].agents).toHaveLength(1000);
  }finally{await act(async()=>tree.unmount());}
  });
- test('Agents footer is a compact icon with the exact accessible name and profiles callback',async()=>{
- const p=props(),profiles=jest.fn();let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onProfiles={profiles}>{null}</AgentsScreen>);});
+ test('carousel portraits and management controls are accessible and do not open an existing session',async()=>{
+ const p=props(),onStart=jest.fn(),onNewBob=jest.fn();let tree!:Renderer.ReactTestRenderer;
+ const profile={id:'reviewer',name:'Reviewer',revision:1,archived:false,updatedAt:1,purpose:'Review',instructions:'',wisp:{variant:'classic',palette:'sage'}};
+ const request=jest.fn(async(_path:string,method:string)=>method==='GET'?{profiles:[profile,{...profile,id:'archived',name:'Archived reviewer',archived:true}]}:{conversationId:42});
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} agentProfiles={{scopeKey:'carousel-controls',request,onStart,onNewBob}}>{null}</AgentsScreen>);});
  try{
-  const control=button(tree,'Agents');expect(StyleSheet.flatten(control.props.style)).toMatchObject({width:48,height:48,minWidth:48,minHeight:48});
-  expect(control.findAll(n=>n.props.children==='Agents')).toHaveLength(0);
-  act(()=>control.props.onPress());expect(profiles).toHaveBeenCalledTimes(1);expect(p.onSelect).not.toHaveBeenCalled();expect(p.onOpenSession).not.toHaveBeenCalled();
+  expect(button(tree,'Agents')).toBeUndefined();
+  const rail=tree.root.findByProps({testID:'session-agent-carousel'});
+  for(const label of ['Start new session with Bob','Start new session with Reviewer','Create agent','Archived agents']){
+   const control=button(tree,label),style=StyleSheet.flatten(control.props.style);
+   expect(rail.findAll(node=>node===control)).toHaveLength(1);
+   expect(control.props.accessibilityRole).toBe('button');expect(style.minHeight).toBeGreaterThanOrEqual(48);
+  }
+  expect(button(tree,'Start new session with Archived reviewer')).toBeUndefined();
+  expect(button(tree,'Start new session with Reviewer').props.accessibilityHint).toContain('Long press to edit');
+  act(()=>button(tree,'Start new session with Bob').props.onPress());expect(onNewBob).toHaveBeenCalledTimes(1);
+  await act(async()=>button(tree,'Start new session with Reviewer').props.onPress());
+  expect(request).toHaveBeenCalledWith('agent-profiles/reviewer/start','POST',{requestId:expect.stringMatching(/^[0-9a-f-]{36}$/)});
+  expect(onStart).toHaveBeenCalledWith(42);expect(p.onSelect).not.toHaveBeenCalled();expect(p.onOpenSession).not.toHaveBeenCalled();
  }finally{await act(async()=>tree.unmount());}
  });
 
@@ -272,17 +287,50 @@ test('session pictures use explicit identity, not the agent name or old wisp',as
  }finally{await act(async()=>tree.unmount());}
 });
 
-test('update status shares the Codex header controls only on the visible Sessions menu',async()=>{
+test('update status lives in the Sessions bottom bar only on the visible Sessions menu',async()=>{
  const p=props(),codex={scope:'menu-workstation',request:jest.fn(async()=>({status:'busy'}))};
  const indicator=<View testID="menu-update-status"/>;let tree!:Renderer.ReactTestRenderer;
  const render=(visible=true,selected?:{parentId:number;agent:typeof sessions[0]['agents'][0];title:string})=><AgentsScreen {...p} visible={visible} selected={selected} codex={codex} updateIndicator={indicator}>{null}</AgentsScreen>;
  await act(async()=>{tree=Renderer.create(render());});
  try{
   const controls=tree.root.findByProps({testID:'sessions-status-controls'});
-  expect(controls.findByProps({testID:'menu-update-status'})).toBeDefined();
+  const bottomBar=tree.root.findByProps({testID:'sessions-bottom-bar'});
+  expect(controls.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
+  expect(bottomBar.findByProps({testID:'menu-update-status'})).toBeDefined();
   expect(button(tree,'Codex usage limits')).toBeDefined();
   expect(StyleSheet.flatten(controls.props.style)).toMatchObject({flexDirection:'row',flexShrink:0});
   await act(async()=>tree.update(render(false)));expect(tree.root.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
   await act(async()=>tree.update(render(true,{parentId:7,agent:sessions[0].agents[0],title:sessions[0].title})));expect(tree.root.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
+ }finally{await act(async()=>tree.unmount());}
+});
+test('AGY is adjacent to Codex, wraps the heading on narrow screens, and runs only while Sessions is focused',async()=>{
+ const p=props(),agy=jest.fn(async()=>({status:'missing'})),codex=jest.fn(async()=>({status:'missing'}));let tree!:Renderer.ReactTestRenderer;
+ const render=(visible:boolean)=><AgentsScreen {...p} visible={visible} agy={{scope:'agy-focus',request:agy}} codex={{scope:'codex-focus',request:codex}}>{null}</AgentsScreen>;
+ await act(async()=>{tree=Renderer.create(render(false));});expect(agy).not.toHaveBeenCalled();
+ await act(async()=>tree.update(render(true)));expect(agy).toHaveBeenCalledTimes(1);expect(codex).toHaveBeenCalledTimes(1);
+ const controls=tree.root.findByProps({testID:'sessions-status-controls'});expect(controls.findAll(n=>n.props.accessibilityLabel==='AGY usage limits').length).toBeGreaterThan(0);expect(controls.findAll(n=>n.props.accessibilityLabel==='Codex usage limits').length).toBeGreaterThan(0);
+ expect(StyleSheet.flatten(tree.root.findByProps({testID:'sessions-heading'}).props.style).flexWrap).toBe('wrap');
+ await act(async()=>tree.update(render(false)));expect(button(tree,'AGY usage limits')).toBeUndefined();
+ await act(async()=>tree.unmount());
+});
+
+test('quota bubbles are spaced apart and shifted slightly up without moving update status or shrinking 48dp targets',async()=>{
+ const p=props(),agy=jest.fn(async()=>({status:'missing'})),codex=jest.fn(async()=>({status:'missing'}));
+ const indicator=<View testID="menu-update-status"/>;let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} visible agy={{scope:'agy-layout',request:agy}} codex={{scope:'codex-layout',request:codex}} updateIndicator={indicator}>{null}</AgentsScreen>);});
+ try{
+  const statusControls=tree.root.findByProps({testID:'sessions-status-controls'});
+  const quotaControls=statusControls.findByProps({testID:'sessions-quota-controls'});
+  const bottomBar=tree.root.findByProps({testID:'sessions-bottom-bar'});
+  expect(StyleSheet.flatten(quotaControls.props.style)).toMatchObject({flexDirection:'row',alignItems:'center',gap:8,transform:[{translateY:-4}]});
+  expect(StyleSheet.flatten(statusControls.props.style).transform).toBeUndefined();
+  expect(quotaControls.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
+  expect(statusControls.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
+  expect(bottomBar.findByProps({testID:'menu-update-status'})).toBeDefined();
+  const codexBtn=button(tree,'Codex usage limits'),agyBtn=button(tree,'AGY usage limits');
+  expect(StyleSheet.flatten(codexBtn.props.style)).toMatchObject({width:48,height:48,minWidth:48,minHeight:48});
+  expect(StyleSheet.flatten(agyBtn.props.style)).toMatchObject({width:48,height:48,minWidth:48,minHeight:48});
+  expect(codexBtn.findAll(n=>n.props.testID==='quota-provider-icon-openai').length).toBeGreaterThan(0);
+  expect(agyBtn.findAll(n=>n.props.testID==='quota-provider-icon-google').length).toBeGreaterThan(0);
  }finally{await act(async()=>tree.unmount());}
 });

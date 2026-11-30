@@ -2,7 +2,7 @@ import {menuThemes} from '../menu-theme';
 jest.mock('react-native/Libraries/AppState/AppState',()=>({__esModule:true,default:{currentState:'active',addEventListener:jest.fn(()=>({remove:jest.fn()}))}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {AccessibilityInfo,Animated,AppState,Modal,ScrollView,StyleSheet,Text} from 'react-native';
+import {AccessibilityInfo,Animated,AppState,BackHandler,Modal,ScrollView,StyleSheet,Text} from 'react-native';
 import {SectionHeading,SectionActions} from '../components/section-ui';
 import {ChatNavigation} from '../components/chat-navigation';
 import {AppMotionProvider} from '../app-motion';
@@ -40,7 +40,7 @@ test('native modal supports Back, backdrop, close and accessibility escape; all 
  expect(heading.props).toEqual({title:'Menu'});
  expect(scroll.findAllByType(SectionHeading)).toHaveLength(0);
  expect(scroll.findAllByType(SectionActions)).toHaveLength(0);
- expect(footer.findByProps({testID:'section-footer-leading'}).findAllByProps({accessibilityLabel:'Close navigation menu'}).length).toBeGreaterThan(0);
+ expect(footer.findByProps({testID:'section-footer-menu'}).findAllByProps({accessibilityLabel:'Close navigation menu'}).length).toBeGreaterThan(0);
  expect(footer.parent!.props.testID).toBe('section-footer-overlay');
  expect(StyleSheet.flatten(footer.parent!.props.style)).toMatchObject({position:'absolute',bottom:0});
  expect(scroll.parent!.props.testID).toBe('section-scroll-host');
@@ -54,7 +54,7 @@ test('native modal supports Back, backdrop, close and accessibility escape; all 
 
  expect(scroll.findAllByProps({accessibilityLabel:'Sessions'})).toHaveLength(0);
  expect(scroll.findAllByProps({accessibilityLabel:'Agents'})).toHaveLength(0);
- const destinations=['Notes','Workstations','Agents','Terminal','Tools','Todos','Settings'];
+ const destinations=['Notes','Workstations','Agents','Terminal','Schedules','Tools','Todos','Settings'];
  for(const destination of destinations){
   const row=scroll.findAll(node=>node.props.accessibilityLabel===(destination==='Agents'?'Agents and Sessions':destination==='Todos'?'Tasks':destination)&&typeof node.props.onPress==='function')[0];
   expect(StyleSheet.flatten(row.props.style).minHeight).toBeGreaterThanOrEqual(48);
@@ -158,7 +158,7 @@ test('menu omits Chat and separates workspace/app destinations without a false s
  await act(async()=>{tree=Renderer.create(<ChatNavigation open onOpen={()=>{}} onClose={()=>{}} onSelect={()=>{}}/>);});
  const scroll=tree.root.findByType(ScrollView);
  const rows=scroll.findAll(node=>typeof node.props.onPress==='function'&&node.props.accessibilityRole==='button');
- expect([...new Set(rows.map(node=>node.props.accessibilityLabel))]).toEqual(['Agents and Sessions','Terminal','Notes','Workstations','Tools','Tasks','Settings']);
+ expect([...new Set(rows.map(node=>node.props.accessibilityLabel))]).toEqual(['Agents and Sessions','Terminal','Notes','Tasks','Schedules','Tools','Workstations','Settings']);
  const headers=scroll.findAllByType(Text).filter(node=>node.props.accessibilityRole==='header').map(node=>node.props.children);
  expect(headers).toEqual(['Workspace','App']);
  expect(rows.every(row=>!row.props.accessibilityState.selected)).toBe(true);
@@ -206,7 +206,7 @@ test.each(['light','dark'] as const)('%s selected menu row uses a quiet selected
  await act(async()=>tree.unmount());
  });
 
-test('drawer waits for full-width layout, reverses from its current position, and ignores a superseded exit',async()=>{
+test('drawer starts immediately from deterministic window width, refines on layout without restarting, reverses from current position, and ignores a superseded exit',async()=>{
  const phases:{value:Animated.Value;target:number;finish?:(result:{finished:boolean})=>void;stop:jest.Mock}[]=[];
  const timing=jest.spyOn(Animated,'timing').mockImplementation((value,config)=>{
   const phase={value:value as Animated.Value,target:config.toValue as number,stop:jest.fn()} as (typeof phases)[number];phases.push(phase);
@@ -224,26 +224,29 @@ test('drawer waits for full-width layout, reverses from its current position, an
   await act(async()=>{tree=Renderer.create(view(false));});
   await act(async()=>tree!.update(view(true)));
   expect(transition.mounted).toBe(true);
-  expect(transition.panel.opacity).toBe(0);
-  expect(timing).not.toHaveBeenCalled();
+  expect(transition.panel.opacity).toBe(1);
+  expect(timing).toHaveBeenCalledTimes(1);
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:220,useNativeDriver:true}));
   await act(async()=>transition.onLayout({nativeEvent:{layout:{x:0,y:0,width:300,height:700}}} as any));
   expect(transition.panel.opacity).toBe(1);
-  expect(offset()).toBe(-316);
-  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:280,useNativeDriver:true}));
-  const transform=transition.panel.transform[0]!.translateX;
+  expect(offset()).toBe(316);
+  expect(timing).toHaveBeenCalledTimes(1);
+  const transform=transition.panel.transform[0]!.translateX,presentation=transition;
   await act(async()=>tree!.update(view(true)));
+  expect(transition).toBe(presentation);
   expect(transition.panel.transform[0]!.translateX).toBe(transform);
   expect(timing).toHaveBeenCalledTimes(1);
   phases[0]!.value.setValue(.7);
   await act(async()=>tree!.update(view(false)));
   expect(transition.mounted).toBe(true);
-  expect(offset()).toBeCloseTo(-94.8);
+  expect(offset()).toBeCloseTo(94.8);
   expect(phases[1]!.target).toBe(0);
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:0,duration:180,useNativeDriver:true,isInteraction:false}));
   phases[1]!.value.setValue(.3);
   await act(async()=>tree!.update(view(true)));
   expect(phases[1]!.stop).toHaveBeenCalled();
   expect(phases[2]!.target).toBe(1);
-  expect(offset()).toBeCloseTo(-221.2);
+  expect(offset()).toBeCloseTo(221.2);
   await act(async()=>phases[1]!.finish?.({finished:true}));
   expect(transition.mounted).toBe(true);
   await act(async()=>tree!.update(view(false)));
@@ -252,10 +255,10 @@ test('drawer waits for full-width layout, reverses from its current position, an
  }finally{if(tree)await act(async()=>tree!.unmount());jest.restoreAllMocks();}
 });
 
-test('drawer honors reduced motion without waiting for layout',async()=>{
+test.each(['reduce','reader'] as const)('drawer honors %s accessibility policy without waiting for layout',async policy=>{
  const timing=jest.spyOn(Animated,'timing');
- jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(true);
- jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(policy==='reduce');
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(policy==='reader');
  let transition!:ReturnType<typeof useDrawerTransition>,tree:Renderer.ReactTestRenderer|undefined;
  function Probe(){transition=useDrawerTransition(true);return null;}
  try{
@@ -264,4 +267,163 @@ test('drawer honors reduced motion without waiting for layout',async()=>{
   expect(transition.panel).toEqual({opacity:1,transform:[{translateX:0}]});
   expect(timing).not.toHaveBeenCalled();
  }finally{if(tree)await act(async()=>tree!.unmount());jest.restoreAllMocks();}
+});
+
+test('hosted drawer keeps its presentation stable across unrelated renders but uses current callbacks',async()=>{
+ const {OverlayHost}=require('../components/overlay-host');
+ const oldClose=jest.fn(),nextClose=jest.fn(),oldSelect=jest.fn(),nextSelect=jest.fn();
+ let tree!:Renderer.ReactTestRenderer;
+ const view=(onClose:()=>void,onSelect:()=>void)=><OverlayHost><ChatNavigation open onOpen={()=>{}} onClose={onClose} onSelect={onSelect}/></OverlayHost>;
+ try{
+  await act(async()=>{tree=Renderer.create(view(oldClose,oldSelect));});
+  const sheet=tree.root.findByProps({testID:'chat-navigation-sheet'}),sheetProps=sheet.props;
+  const headingProps=sheet.findByType(SectionHeading).props;
+  const row=sheet.findByProps({accessibilityLabel:'Notes'}),rowProps=row.props;
+  await act(async()=>tree.update(view(nextClose,nextSelect)));
+  expect(tree.root.findByProps({testID:'chat-navigation-sheet'}).props).toBe(sheetProps);
+  expect(sheet.findByType(SectionHeading).props).toBe(headingProps);
+  expect(row.props).toBe(rowProps);
+  act(()=>row.props.onPress());expect(nextSelect).toHaveBeenCalledWith('Notes');expect(oldSelect).not.toHaveBeenCalled();
+  act(()=>sheet.props.onAccessibilityEscape());expect(nextClose).toHaveBeenCalledTimes(1);expect(oldClose).not.toHaveBeenCalled();
+  expect(tree.root.findAllByProps({testID:'overlay-active'}).filter(node=>typeof node.type==='string')).toHaveLength(1);
+  expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+ }finally{if(tree)await act(async()=>tree.unmount());}
+});
+
+test('hosted drawer starts immediately, ignores invalid layout widths, and never restarts native motion on callback churn',async()=>{
+ const {OverlayHost}=require('../components/overlay-host');
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(false);
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
+ const timing=jest.spyOn(Animated,'timing').mockReturnValue({start:jest.fn(),stop:jest.fn(),reset:jest.fn()});
+ let tree!:Renderer.ReactTestRenderer;
+ const view=(open:boolean)=><AppMotionProvider active><OverlayHost><ChatNavigation open={open} onOpen={()=>{}} onClose={()=>{}} onSelect={()=>{}}/></OverlayHost></AppMotionProvider>;
+ try{
+  await act(async()=>{tree=Renderer.create(view(false));});
+  await act(async()=>tree.update(view(true)));
+  const sheet=tree.root.findByProps({testID:'chat-navigation-sheet'});
+  expect(StyleSheet.flatten(sheet.props.style).opacity).toBe(1);
+  expect(sheet.props.renderToHardwareTextureAndroid).toBe(true);
+  expect(timing).toHaveBeenCalledTimes(1);
+  for(const width of [0,NaN,-12])await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width,height:700}}}));
+  expect(timing).toHaveBeenCalledTimes(1);
+  await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width:340,height:700}}}));
+  const style=StyleSheet.flatten(sheet.props.style);
+  expect(style.opacity).toBe(1);expect(style.transform[0].translateX.__getValue()).toBe(356);
+  expect(timing).toHaveBeenCalledTimes(1);
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,useNativeDriver:true,isInteraction:false}));
+  const panelProps=sheet.props;
+  await act(async()=>tree.update(view(true)));
+  expect(sheet.props).toBe(panelProps);expect(timing).toHaveBeenCalledTimes(1);
+ }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
+});
+
+function controlledDrawerMotion(){
+ const phases:{value:Animated.Value;target:number;finish?:(result:{finished:boolean})=>void;stop:jest.Mock}[]=[];
+ const timing=jest.spyOn(Animated,'timing').mockImplementation((value,config)=>{
+  const phase={value:value as Animated.Value,target:config.toValue as number,stop:jest.fn()} as (typeof phases)[number];phases.push(phase);
+  return {start:finish=>{phase.finish=finish as typeof phase.finish;},stop:phase.stop,reset:jest.fn()};
+ });
+ jest.spyOn(AccessibilityInfo,'isReduceMotionEnabled').mockResolvedValue(false);
+ jest.spyOn(AccessibilityInfo,'isScreenReaderEnabled').mockResolvedValue(false);
+ const finish=(index:number)=>{const phase=phases[index]!;phase.value.setValue(phase.target);phase.finish?.({finished:true});};
+ return {phases,timing,finish};
+}
+
+test('hosted close/reopen keeps one owner, rejects stale completion, and Back uses the current owner only',async()=>{
+ const {OverlayHost}=require('../components/overlay-host'),{phases,timing,finish}=controlledDrawerMotion();
+ const back=jest.spyOn(BackHandler,'addEventListener'),oldClose=jest.fn(),nextClose=jest.fn();
+ let tree!:Renderer.ReactTestRenderer;
+ const view=(open:boolean,onClose=oldClose)=><AppMotionProvider active><OverlayHost><ChatNavigation open={open} onOpen={()=>{}} onClose={onClose} onSelect={()=>{}}/></OverlayHost></AppMotionProvider>;
+ const hosts=(id:string)=>tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID===id);
+ try{
+  await act(async()=>{tree=Renderer.create(view(true));});
+  const hardwareBack=back.mock.calls.find(([event])=>event==='hardwareBackPress')![1] as ()=>boolean;
+  const sheet=tree.root.findByProps({testID:'chat-navigation-sheet'});
+  await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width:340,height:700}}}));
+  await act(async()=>finish(0));
+  expect(hosts('overlay-active')).toHaveLength(1);
+  await act(async()=>tree.update(view(false)));
+  expect(hosts('overlay-active')).toHaveLength(0);expect(hosts('overlay-exiting')).toHaveLength(1);
+  expect(hosts('overlay-exiting')[0]!.props).toMatchObject({pointerEvents:'none',accessibilityElementsHidden:true,importantForAccessibility:'no-hide-descendants'});
+  expect(hardwareBack()).toBe(false);expect(oldClose).not.toHaveBeenCalled();
+  await act(async()=>tree.update(view(true,nextClose)));
+  expect(phases[1]!.stop).toHaveBeenCalled();expect(timing).toHaveBeenCalledTimes(3);
+  await act(async()=>finish(1));
+  expect(tree.root.findByProps({testID:'chat-navigation-sheet'})).toBe(sheet);
+  expect(hosts('overlay-active')).toHaveLength(1);expect(hosts('overlay-exiting')).toHaveLength(0);
+  act(()=>{expect(hardwareBack()).toBe(true);});expect(nextClose).toHaveBeenCalledTimes(1);expect(oldClose).not.toHaveBeenCalled();
+  await act(async()=>finish(2));
+  await act(async()=>tree.update(view(false,nextClose)));
+  await act(async()=>finish(3));
+  expect(tree.root.findAllByProps({testID:'chat-navigation-sheet'})).toHaveLength(0);
+  expect(hardwareBack()).toBe(false);
+  await act(async()=>tree.update(view(true,nextClose)));
+  // Same viewport reuses measurement, with no second onLayout needed.
+  expect(timing).toHaveBeenCalledTimes(5);
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'chat-navigation-sheet'}).props.style).opacity).toBe(1);
+ }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
+});
+
+test('hosted open drawer updates destination, read-only activity and theme in place',async()=>{
+ const {OverlayHost}=require('../components/overlay-host'),{ThemeContext,tokens}=require('../theme-context');
+ let tree!:Renderer.ReactTestRenderer;
+ const view=(scheme:'light'|'dark',selected:'Notes'|'Tools',readOnly:boolean)=><ThemeContext.Provider value={tokens[scheme]}><OverlayHost><ChatNavigation open selected={selected} readOnly={readOnly} activeAgentCount={4} onOpen={()=>{}} onClose={()=>{}} onSelect={()=>{}}/></OverlayHost></ThemeContext.Provider>;
+ try{
+  await act(async()=>{tree=Renderer.create(view('light','Notes',false));});
+  const sheet=tree.root.findByProps({testID:'chat-navigation-sheet'}),notes=sheet.findByProps({accessibilityLabel:'Notes'}),agents=sheet.findByProps({accessibilityLabel:'Agents and Sessions'});
+  expect(agents.props.accessibilityValue).toEqual({text:'4 active agents'});
+  await act(async()=>tree.update(view('dark','Tools',true)));
+  expect(tree.root.findByProps({testID:'chat-navigation-sheet'})).toBe(sheet);
+  expect(sheet.findByProps({accessibilityLabel:'Notes'})).toBe(notes);
+  expect(notes.props.accessibilityState.selected).toBe(false);
+  expect(sheet.findByProps({accessibilityLabel:'Tools'}).props.accessibilityState.selected).toBe(true);
+  expect(agents.props.accessibilityValue).toEqual({text:'0 active agents'});
+  expect(tree.root.findAllByProps({testID:'chat-menu-agent-badge'})).toHaveLength(0);
+  expect(StyleSheet.flatten(sheet.props.style).backgroundColor).toBe(menuThemes.dark.colors.background);
+  expect(StyleSheet.flatten(notes.props.style).borderColor).toBe('transparent');
+  await act(async()=>tree.update(view('light','Notes',false)));
+  expect(agents.props.accessibilityValue).toEqual({text:'4 active agents'});
+  expect(StyleSheet.flatten(sheet.props.style).backgroundColor).toBe(menuThemes.light.colors.background);
+ }finally{if(tree)await act(async()=>tree.unmount());}
+});
+
+test('motion policy changes while open stop old work, reset animation state, and cannot retain a closed drawer',async()=>{
+ const {phases,finish}=controlledDrawerMotion();let transition!:ReturnType<typeof useDrawerTransition>,tree!:Renderer.ReactTestRenderer;
+ function Probe({open}:{open:boolean}){transition=useDrawerTransition(open);return null;}
+ const view=(open:boolean,active:boolean)=><AppMotionProvider active={active}><Probe open={open}/></AppMotionProvider>;
+ try{
+  await act(async()=>{tree=Renderer.create(view(true,true));});
+  await act(async()=>transition.onLayout({nativeEvent:{layout:{width:340,height:700}}} as any));
+  await act(async()=>finish(0));expect(transition.animating).toBe(false);
+  await act(async()=>tree.update(view(true,false)));
+  expect(transition.panel).toEqual({opacity:1,transform:[{translateX:0}]});expect(transition.animating).toBe(false);
+  await act(async()=>tree.update(view(true,true)));
+  expect(transition.animating).toBe(true);expect(phases).toHaveLength(2);
+  await act(async()=>tree.update(view(false,true)));
+  await act(async()=>tree.update(view(false,false)));
+  expect(phases.at(-1)!.stop).toHaveBeenCalled();expect(transition.mounted).toBe(false);
+  await act(async()=>finish(1));expect(transition.mounted).toBe(false);
+ }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
+});
+
+test('closed drawer invalidates cached width on viewport change and immediately uses new window estimate',async()=>{
+ const {timing,finish}=controlledDrawerMotion();
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width:400,height:800,scale:1,fontScale:1});
+ let transition!:ReturnType<typeof useDrawerTransition>,tree!:Renderer.ReactTestRenderer;
+ function Probe({open}:{open:boolean}){transition=useDrawerTransition(open);return null;}
+ const view=(open:boolean)=><AppMotionProvider active><Probe open={open}/></AppMotionProvider>;
+ try{
+  await act(async()=>{tree=Renderer.create(view(true));});
+  await act(async()=>transition.onLayout({nativeEvent:{layout:{width:340,height:800}}} as any));
+  await act(async()=>finish(0));
+  await act(async()=>tree.update(view(false)));
+  await act(async()=>finish(1));expect(transition.mounted).toBe(false);
+  dimensions.mockReturnValue({width:800,height:400,scale:1,fontScale:1});
+  await act(async()=>tree.update(view(true)));
+  expect(transition.panel.opacity).toBe(1);expect(timing).toHaveBeenCalledTimes(3);
+  const offset=transition.panel.transform[0]!.translateX as unknown as {__getValue:()=>number};expect(offset.__getValue()).toBe(396);
+  await act(async()=>transition.onLayout({nativeEvent:{layout:{width:380,height:400}}} as any));
+  expect(transition.panel.opacity).toBe(1);expect(timing).toHaveBeenCalledTimes(3);
+  expect(offset.__getValue()).toBe(396);
+ }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
 });

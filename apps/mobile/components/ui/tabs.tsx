@@ -1,71 +1,101 @@
-import {useMenuVariables} from '../../menu-theme';
-// React Native Reusables (MIT), pinned 385834c2196f8a303cbc9057d1ac768f3bde0a3b; imports adapted for Bob.
-import { TextClassContext } from './text';
-import { cn } from '../../lib/utils';
 import * as TabsPrimitive from '@rn-primitives/tabs';
-import { Platform } from 'react-native';
+import React from 'react';
+import {StyleSheet} from 'react-native';
+import {themed, useThemedValue} from '../../theme';
+import {TextStyleContext} from './text-style-context';
+
+const tabsStylesTheme = themed(({colors}) =>
+  StyleSheet.create({
+    root: {flexDirection: 'column', gap: 8},
+    list: {
+      backgroundColor: colors.surface,
+      height: 36,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 8,
+      padding: 3,
+      marginRight: 'auto',
+    },
+    trigger: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      borderRadius: 6,
+      borderWidth: 1,
+      borderColor: 'transparent',
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+    },
+    triggerActive: {
+      backgroundColor: colors.background,
+      borderColor: colors.border,
+    },
+    triggerDisabled: {opacity: 0.5},
+    triggerText: {
+      color: colors.muted,
+      fontSize: 13,
+      lineHeight: 20,
+      fontWeight: '500',
+    },
+    triggerTextActive: {
+      color: colors.foreground,
+    },
+  }),
+);
 
 function Tabs({
-  className,
+  className: _className,
+  style,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.Root>) {
-  const variables=useMenuVariables();
-  return <TabsPrimitive.Root className={cn('flex flex-col gap-2', className)} {...props} style={variables?[variables,props.style]:props.style} />;
+}: React.ComponentProps<typeof TabsPrimitive.Root> & {className?: string}) {
+  const styles = useThemedValue(tabsStylesTheme);
+  return <TabsPrimitive.Root {...props} style={[styles.root, style]} />;
 }
 
 function TabsList({
-  className,
+  className: _className,
+  style,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.List>) {
-  return (
-    <TabsPrimitive.List
-      className={cn(
-        'bg-muted flex h-9 flex-row items-center justify-center rounded-lg p-[3px]',
-        Platform.select({ web: 'inline-flex w-fit', native: 'mr-auto' }),
-        className
-      )}
-      {...props}
-    />
-  );
+}: React.ComponentProps<typeof TabsPrimitive.List> & {className?: string}) {
+  const styles = useThemedValue(tabsStylesTheme);
+  return <TabsPrimitive.List {...props} style={[styles.list, style]} />;
 }
 
 function TabsTrigger({
-  className,
+  className: _className,
+  style,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
-  const { value } = TabsPrimitive.useRootContext();
+}: React.ComponentProps<typeof TabsPrimitive.Trigger> & {className?: string}) {
+  const {value} = TabsPrimitive.useRootContext();
+  const styles = useThemedValue(tabsStylesTheme);
+  const selected = props.value === value;
+  const baseStyle = [
+    styles.trigger,
+    selected && styles.triggerActive,
+    props.disabled && styles.triggerDisabled,
+  ];
   return (
-    <TextClassContext.Provider
-      value={cn(
-        'text-foreground dark:text-muted-foreground text-sm font-medium',
-        value === props.value && 'dark:text-foreground'
-      )}>
+    <TextStyleContext.Provider
+      value={selected ? [styles.triggerText, styles.triggerTextActive] : styles.triggerText}>
       <TabsPrimitive.Trigger
-        className={cn(
-          'flex h-[calc(100%-1px)] flex-row items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 shadow-none shadow-black/5',
-          Platform.select({
-            web: 'focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:outline-ring inline-flex cursor-default whitespace-nowrap transition-[color,box-shadow] focus-visible:outline-1 focus-visible:ring-[3px] disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0',
-          }),
-          props.disabled && 'opacity-50',
-          props.value === value && 'bg-background dark:border-foreground/10 dark:bg-input/30',
-          className
-        )}
         {...props}
+        style={
+          typeof style === 'function'
+            ? state => [...baseStyle, style(state)]
+            : [...baseStyle, style]
+        }
       />
-    </TextClassContext.Provider>
+    </TextStyleContext.Provider>
   );
 }
 
 function TabsContent({
-  className,
+  className: _className,
   ...props
-}: React.ComponentProps<typeof TabsPrimitive.Content>) {
-  return (
-    <TabsPrimitive.Content
-      className={cn(Platform.select({ web: 'flex-1 outline-none' }), className)}
-      {...props}
-    />
-  );
+}: React.ComponentProps<typeof TabsPrimitive.Content> & {className?: string}) {
+  return <TabsPrimitive.Content {...props} />;
 }
 
-export { Tabs, TabsContent, TabsList, TabsTrigger };
+export {Tabs, TabsContent, TabsList, TabsTrigger};

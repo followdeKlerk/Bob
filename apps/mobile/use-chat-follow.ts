@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {AccessibilityInfo,AppState,type FlatList,type NativeSyntheticEvent,type NativeScrollEvent} from 'react-native';
 import {ChatFollow} from './chat-follow';
 export function useChatFollow<T>(scope:string,inverted=false,active=true){
@@ -80,7 +80,14 @@ export function useChatFollow<T>(scope:string,inverted=false,active=true){
   if(inverted){const native=list.current?.getScrollResponder?.();if(native?.scrollToEnd)native.scrollToEnd({animated:false});else list.current?.scrollToEnd({animated:false});}
   else list.current?.scrollToOffset({offset:0,animated:false});
  };
- return {list,follow,oldest,atBottom,following:isFollowing,showJump:!atBottom&&!isFollowing,pause:()=>{policy.current.following=false;syncFollowing();pendingFollow.current=false;cancelFollow();},resume:()=>{clearTimeout(release.current);policy.current.following=true;syncFollowing();policy.current.end();follow(true,true);},props:{
+ const followRef=useRef(follow);followRef.current=follow;
+ const scrollRef=useRef(scroll);scrollRef.current=scroll;
+ const oldestRef=useRef(oldest);oldestRef.current=oldest;
+ const stableFollow=useCallback((smooth=false,force=false)=>followRef.current(smooth,force),[]);
+ const stableOldest=useCallback(()=>oldestRef.current(),[]);
+ const pause=useCallback(()=>{policy.current.following=false;syncFollowing();pendingFollow.current=false;cancelFollow();},[]);
+ const resume=useCallback(()=>{clearTimeout(release.current);policy.current.following=true;syncFollowing();policy.current.end();followRef.current(true,true);},[]);
+ const props=useMemo(()=>({
   onContentSizeChange:(_width?:number,height?:number)=>{
    if(height!==undefined){
     if(!Number.isFinite(height)||height<=0||height===layout.current.content)return;
@@ -88,7 +95,7 @@ export function useChatFollow<T>(scope:string,inverted=false,active=true){
     if(foreground.current&&visible.current){const m=metrics.current;updateBottom(inverted?m.offset<=48:m.content-m.viewport-m.offset<=48);}
    }
    // Streamed content still follows, but repeated resume measurements do not.
-   follow(false);
+   followRef.current(false);
   },
   onLayout:(event?:any)=>{
    const height=event?.nativeEvent?.layout?.height;
@@ -96,12 +103,13 @@ export function useChatFollow<T>(scope:string,inverted=false,active=true){
     if(!Number.isFinite(height)||height<=0||height===layout.current.viewport)return;
     layout.current.viewport=height;metrics.current.viewport=height;
    }
-   follow();
+   followRef.current();
   },scrollEventThrottle:32,
-  onScroll:scroll,
+  onScroll:(event:NativeSyntheticEvent<NativeScrollEvent>)=>scrollRef.current(event),
   onScrollBeginDrag:()=>{if(!foreground.current||!visible.current)return;clearTimeout(release.current);cancelFollow();pendingFollow.current=false;autoScrolling.current=false;policy.current.following=false;syncFollowing();policy.current.begin();},
-  onScrollEndDrag:(event:NativeSyntheticEvent<NativeScrollEvent>)=>{if(!foreground.current||!visible.current)return;scroll(event);clearTimeout(release.current);release.current=setTimeout(()=>policy.current.end(),150);},
+  onScrollEndDrag:(event:NativeSyntheticEvent<NativeScrollEvent>)=>{if(!foreground.current||!visible.current)return;scrollRef.current(event);clearTimeout(release.current);release.current=setTimeout(()=>policy.current.end(),150);},
   onMomentumScrollBegin:()=>{if(!foreground.current||!visible.current)return;clearTimeout(release.current);if(!autoScrolling.current)policy.current.begin();},
-  onMomentumScrollEnd:(event:NativeSyntheticEvent<NativeScrollEvent>)=>{if(!foreground.current||!visible.current)return;if(!autoScrolling.current)scroll(event);policy.current.end();autoScrolling.current=false;},
- }};
+  onMomentumScrollEnd:(event:NativeSyntheticEvent<NativeScrollEvent>)=>{if(!foreground.current||!visible.current)return;if(!autoScrolling.current)scrollRef.current(event);policy.current.end();autoScrolling.current=false;},
+ }),[inverted]);
+ return useMemo(()=>({list,follow:stableFollow,oldest:stableOldest,atBottom,following:isFollowing,showJump:!atBottom&&!isFollowing,pause,resume,props}),[stableFollow,stableOldest,atBottom,isFollowing,pause,resume,props]);
 }

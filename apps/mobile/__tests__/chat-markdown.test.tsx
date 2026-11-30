@@ -4,7 +4,7 @@ import Renderer,{act} from 'react-test-renderer';
 import {Text,Image,Linking,NativeModules,StyleSheet,ScrollView} from 'react-native';
 import {CopyAction} from '../components/message-actions';
 // Keep the actual Markdown parser, layout rules and clipboard action under test.
-jest.mock('lucide-react-native',()=>({Copy:()=>null,Check:()=>null}));
+jest.mock('lucide-react-native',()=>({Copy:()=>null,Check:()=>null,WrapText:()=>null}));
 jest.mock('../components/ui/button',()=>({Button:require('react-native').Pressable}));
 import {ChatMarkdown} from '../components/chat-markdown';
 
@@ -75,7 +75,7 @@ test('fenced and indented code preserve whitespace, scroll long lines and copy r
  await act(async()=>{tree=Renderer.create(<ChatMarkdown text={'```typescript\n'+source+'```\n\n    indented code\n    second line\n'}/>);});
  expect(nodes(tree,'markdown-code-block')).toHaveLength(2);
  const code=tree.root.findAllByType(Text).filter(text=>text.props.selectable);
- expect(code[0].props.children).toBe(source.replace(/\n$/,''));
+ expect(flatten(code[0])).toBe(source.replace(/\n$/,''));
  expect(StyleSheet.flatten(code[0].props.style).fontFamily).toBe(APP_MONO_FONT_FAMILY);
  expect(StyleSheet.flatten(code[0].props.style).flexShrink).toBe(0);
  expect(flatten(tree.toJSON())).toContain('typescript');
@@ -119,7 +119,7 @@ test('chat prose is rounded while nested inline and fenced code retain mono, wei
  const labels=tree.root.findAllByType(Text);
  const prose=labels.find(node=>node.props.children==='Prose with ')!;
  const inline=labels.find(node=>node.props.children==='inline')!;
- const fence=labels.find(node=>node.props.children==='  const x = 1;')!;
+ const fence=labels.find(node=>flatten(node)==='  const x = 1;')!;
  expect(StyleSheet.flatten(prose.props.style).fontFamily).toBe(APP_FONT_FAMILY);
  expect(StyleSheet.flatten(inline.props.style)).toMatchObject({fontFamily:APP_MONO_FONT_FAMILY,fontWeight:'700'});
  expect(StyleSheet.flatten(fence.props.style).fontFamily).toBe(APP_MONO_FONT_FAMILY);

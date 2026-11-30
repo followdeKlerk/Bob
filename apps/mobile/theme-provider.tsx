@@ -36,6 +36,5 @@ export function ThemeProvider({children}:{children:React.ReactNode}){
  const noted=useRef(false);
  const themedFrame=()=>{if(ready&&!noted.current){noted.current=true;recordAppEvent('startup.theme-ready');}};
  useEffect(()=>{if(!ready)return;const frame=requestAnimationFrame(themedFrame);return()=>cancelAnimationFrame(frame);},[ready]);
- const variables=useMemo(()=>nativewindVariables(theme.colors),[theme]);
- return <ThemeContext.Provider value={theme}><PreferenceContext.Provider value={settings}><View testID="app-theme" onLayout={themedFrame} style={[{flex:1,backgroundColor:ready||validPreference(NativeModules.BobPlatform?.initialAppearance)||storageError?theme.colors.background:'transparent'},variables]}>{ready?children:storageError||validPreference(NativeModules.BobPlatform?.initialAppearance)?<StartupRecovery stage="appearance" error={storageError} onRetry={()=>setAttempt(value=>value+1)}/>:null}</View></PreferenceContext.Provider></ThemeContext.Provider>;
+ return <ThemeContext.Provider value={theme}><PreferenceContext.Provider value={settings}><View testID="app-theme" onLayout={themedFrame} style={{flex:1,backgroundColor:ready||validPreference(NativeModules.BobPlatform?.initialAppearance)||storageError?theme.colors.background:'transparent'}}>{ready?children:storageError||validPreference(NativeModules.BobPlatform?.initialAppearance)?<StartupRecovery stage="appearance" error={storageError} onRetry={()=>setAttempt(value=>value+1)}/>:null}</View></PreferenceContext.Provider></ThemeContext.Provider>;
 }

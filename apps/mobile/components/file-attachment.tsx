@@ -18,7 +18,7 @@ export function FileAttachment({backend,artifact,fromBob,onOpen,onSave,active=tr
  const type=attachmentType(artifact.name,artifact.mime);
  return <>
   {type.kind==='audio'||type.kind==='video'?<StreamingMedia backend={backend} artifact={artifact} video={type.kind==='video'} active={active} onOpen={onOpen} onSave={fromBob?onSave:undefined} onDetails={details}/>:<View style={{alignSelf:'flex-start'}}>
-   <SentAttachmentThumbnail backend={backend} artifact={artifact} onOpen={onOpen} onDetails={details} onSave={fromBob?onSave:undefined} hideFilename/>
+   <SentAttachmentThumbnail backend={backend} artifact={artifact} onOpen={onOpen} onDetails={details} onSave={fromBob?onSave:undefined}/>
   </View>}
   {active&&detailsScope===scope&&<AttachmentDetails scopeKey={scope} artifact={artifact} onClose={closeDetails}/>}
  </>;

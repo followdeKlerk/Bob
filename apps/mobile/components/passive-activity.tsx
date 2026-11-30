@@ -27,6 +27,11 @@ export function HindsightActivity({entry}:{entry:ToolEntry}){
  const metadata={label,phase,...(count===undefined?{}:{count}),...(typeof receiptKey==='string'&&receiptKey.length>0&&receiptKey.length<=256?{receiptKey}:{})};
  const status=phase==='recall'||phase==='save-completed'?'completed':phase==='save-queued'?'queued':phase==='save-processing'?'processing':phase==='save-failed'?'failed':phase==='save-cancelled'?'cancelled':'saved with warnings';
  return <PassiveActivity title="Hindsight" detail={label.slice('Hindsight — '.length)} status={status} accessibilityLabel={label}>
+  <View style={styles.facts}>
+   <View style={styles.factRow}><Text style={styles.factKey}>Phase</Text><Text style={styles.factVal}>{status}</Text></View>
+   {count!==undefined&&<View style={styles.factRow}><Text style={styles.factKey}>Memories</Text><Text style={styles.factVal}>{String(count)}</Text></View>}
+   {typeof receiptKey==='string'&&receiptKey.length>0&&receiptKey.length<=256&&<View style={styles.factRow}><Text style={styles.factKey}>Receipt</Text><Text numberOfLines={1} style={styles.factVal}>{receiptKey}</Text></View>}
+  </View>
   <Text selectable style={styles.metadata}>{JSON.stringify(metadata,null,2)}</Text>
  </PassiveActivity>;
 }
@@ -55,5 +60,9 @@ export function AgentReportActivity({entry,children}:{entry:ToolEntry;children:R
 
 const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  details:{paddingLeft:21,paddingBottom:10,gap:6},
+ facts:{gap:4,paddingBottom:4},
+ factRow:{flexDirection:'row',alignItems:'center',gap:8},
+ factKey:{color:colors.muted,fontSize:12,lineHeight:18,minWidth:72},
+ factVal:{color:colors.foreground,fontSize:12,lineHeight:18,flexShrink:1},
  metadata:{color:colors.body,fontSize:12,lineHeight:20},
 }));

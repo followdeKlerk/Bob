@@ -14,20 +14,20 @@ jest.mock('../components/attachment-thumbnail',()=>({SentAttachmentThumbnail:(pr
 const details=(tree:Renderer.ReactTestRenderer)=>tree.root.findAllByType(AttachmentDetails);
 beforeEach(()=>jest.clearAllMocks());
 
-test('user upload hides visual filename and save action, with local details available on demand instead of a native alert',()=>{
+test('user upload shows compact filename card and hides save action, with local details available on demand instead of a native alert',()=>{
  const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{}),open=jest.fn();let tree!:Renderer.ReactTestRenderer;
  act(()=>{tree=Renderer.create(<FileAttachment backend={backend} artifact={artifact} fromBob={false} onOpen={open}/>);});
- expect(thumbnailProps.artifact.name).toBe(artifact.name);expect(thumbnailProps.hideFilename).toBe(true);expect(thumbnailProps.onOpen).toBe(open);expect(thumbnailProps.onSave).toBeUndefined();expect(typeof thumbnailProps.onDetails).toBe('function');
+ expect(thumbnailProps.artifact.name).toBe(artifact.name);expect(thumbnailProps.hideFilename).toBeUndefined();expect(thumbnailProps.onOpen).toBe(open);expect(thumbnailProps.onSave).toBeUndefined();expect(typeof thumbnailProps.onDetails).toBe('function');
  expect(details(tree)).toHaveLength(0);
  const thumbnail=tree.root.findByType(SentAttachmentThumbnail),showDetails=thumbnailProps.onDetails;
  act(()=>showDetails());expect(details(tree)[0].props.artifact).toBe(artifact);expect(alert).not.toHaveBeenCalled();
- expect(tree.root.findByType(SentAttachmentThumbnail)).toBe(thumbnail);expect(thumbnailProps.onDetails).toBe(showDetails);expect(thumbnailProps.onOpen).toBe(open);expect(thumbnailProps.hideFilename).toBe(true);
+ expect(tree.root.findByType(SentAttachmentThumbnail)).toBe(thumbnail);expect(thumbnailProps.onDetails).toBe(showDetails);expect(thumbnailProps.onOpen).toBe(open);expect(thumbnailProps.hideFilename).toBeUndefined();
  act(()=>details(tree)[0].props.onClose());expect(details(tree)).toHaveLength(0);
  act(()=>tree.unmount());alert.mockRestore();
 });
-test('Bob file keeps its small save action without restoring the large filename row',()=>{
+test('Bob file keeps its small save action alongside the compact file card',()=>{
  const save=jest.fn();let tree!:Renderer.ReactTestRenderer;act(()=>{tree=Renderer.create(<FileAttachment backend={backend} artifact={artifact} fromBob onOpen={()=>{}} onSave={save}/>);});
- expect(thumbnailProps.hideFilename).toBe(true);expect(thumbnailProps.onSave).toBe(save);act(()=>thumbnailProps.onSave());expect(save).toHaveBeenCalledTimes(1);act(()=>tree.unmount());
+ expect(thumbnailProps.hideFilename).toBeUndefined();expect(thumbnailProps.onSave).toBe(save);act(()=>thumbnailProps.onSave());expect(save).toHaveBeenCalledTimes(1);act(()=>tree.unmount());
 });
 test('user uploads are not labeled as files sent by Bob',()=>{
  let tree!:Renderer.ReactTestRenderer;act(()=>{tree=Renderer.create(<FileAttachment backend={backend} artifact={{...artifact,size:0}} fromBob={false} onOpen={()=>{}}/>);});

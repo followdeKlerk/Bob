@@ -54,6 +54,21 @@ export function useSessionShell(){
   const selectedKey=useRef({key:activeKey,revision:selection.revision});selectedKey.current={key:activeKey,revision:selection.revision};
   const storageTail=useRef<Promise<unknown>>(Promise.resolve());
   const runtime=useMobileRuntime(backends,scope,backend?.backendId??'');
+  const runtimeLatest=useRef(runtime);runtimeLatest.current=runtime;
+  type NewSessionVisit={backend:Backend;transport:string;chat:number;receipt:string;entered:boolean;attempted:boolean;cancelled:boolean;submitted?:boolean};
+  // Deliberately not persisted: startup, uncertain creation responses and profile
+  // start retries must never turn an existing session into a cleanup candidate.
+  const newSessions=useRef(new Map<string,NewSessionVisit>());
+  function registerNewSession(value:Backend,chat:number,receipt:unknown){
+    if(!validChat(chat)||typeof receipt!=='string'||!/^[0-9a-f-]{36}$/i.test(receipt))return;
+    newSessions.current.set(sessionKey({backendId:value.backendId,chat}),{backend:{...value},transport:JSON.stringify([value.backendId,value.endpoint,connectionRevisions[value.backendId]??0]),chat,receipt,entered:false,attempted:false,cancelled:false});
+  }
+  function keepNewVisit(key:string,value:NewSessionVisit){
+    value.cancelled=true;newSessions.current.delete(key);
+    void requestBackend(`chats/${value.chat}/empty-cleanup/keep`,'POST',{receipt:value.receipt},value.backend).then(result=>{
+      if(result?.id===value.chat&&result.meta?.trashed===false&&typeof result.meta.title==='string')metadata.current!.publish(value.transport,value.chat,result.meta);
+    }).catch(()=>{});
+  }
   const startupCredential=useStartupCredential(backend,JSON.stringify([activeKey,connectionRevisions[backend?.backendId??'']??0]));
   const context=visible?.scope===activeKey&&visible.revision===selection.revision?visible:undefined;
   // Hidden live sessions never announce phone availability or execute requests.
@@ -83,6 +98,43 @@ export function useSessionShell(){
     return true;
   }
   const notification=useRef(applyNotification);notification.current=applyNotification;
+  useEffect(()=>{
+    for(const [key,value] of newSessions.current){
+      const queued=runtime.outbox.items.some(item=>item.scope===key);
+      const here=activeKey===key&&context?.screen==='Chat';
+      if(value.attempted){
+        if(here||queued)keepNewVisit(key,value);
+        else if(value.submitted&&!selection.deck.targets.some(target=>sessionKey(target)===key))newSessions.current.delete(key);
+        continue;
+      }
+      if(here){value.entered=true;continue;}
+      // A navigation render without its matching visible-context report is not
+      // evidence of leaving the chat. Selection of another scope is evidence.
+      if(!value.entered||(activeKey===key&&!context))continue;
+      value.attempted=true;
+      void (async()=>{
+        try{
+          const r=runtimeLatest.current;
+          // Unknown/recovering queues, drafts and staged files retain the session.
+          if(!r.outbox.isReady||r.outbox.storageError||r.outboxError||queued)return;
+          if(r.backgroundOutbox&&(await r.backgroundOutbox.recover()).some(item=>!item||typeof item.scope!=='string'||!item.backend||!validChat(item.chat)||item.scope===key||(item.backend.backendId===value.backend.backendId&&item.chat===value.chat)))return;
+          const draft=await r.drafts.read(key);
+          const current=runtimeLatest.current;
+          if(value.cancelled||!draft.saved||draft.value!==''||current.draftAttachments[key]?.length||current.outbox.items.some(item=>item.scope===key))return;
+          const pairedBackend=paired.current.find(item=>item.backendId===value.backend.backendId);
+          if(!pairedBackend||pairedBackend.endpoint!==value.backend.endpoint)return;
+          // Keep the cancellation receipt even after a lost response, while
+          // this session is retained. Reentry can fence an in-flight cleanup.
+          value.submitted=true;
+          const result=await requestBackend(`chats/${value.chat}/empty-cleanup`,'POST',{receipt:value.receipt},value.backend);
+          if(!value.cancelled&&result?.deleted===true&&result.id===value.chat&&result.meta?.trashed===true&&typeof result.meta.title==='string'){
+            metadata.current!.publish(value.transport,value.chat,result.meta);
+          }
+        }catch{/* No retry or inferred deletion after an uncertain read/response. */}
+        finally{if(!value.submitted&&newSessions.current.get(key)===value)newSessions.current.delete(key);}
+      })();
+    }
+  },[activeKey,context?.screen,context?.revision,runtime.outgoing]);
   useEffect(()=>{
     let alive=true;
     setReady(false);setStartupError('');
@@ -141,6 +193,6 @@ export function useSessionShell(){
     NativeModules.BobNotifications.setAppContext?.(backend?.backendId??'',context?.screen==='Chat'&&!context.drawer?current?.chat??0:0);
   },[backend?.backendId,current?.chat,context?.screen,context?.drawer]);
   const refreshBackend=(id:string)=>setConnectionRevisions(previous=>({...previous,[id]:(previous[id]??0)+1}));
-  return {metadata:metadata.current,ready,startupError,retryStartup,selection,current,context,backends,setBackends,notifyEnabled,setNotifyEnabled,runtime,phoneTools,phoneLocation,keepConnected,startupCredential,selectSession,selectBackend,reportVisible,connectionRevisions,refreshBackend};
+  return {metadata:metadata.current,ready,startupError,retryStartup,selection,current,context,backends,setBackends,notifyEnabled,setNotifyEnabled,runtime,phoneTools,phoneLocation,keepConnected,startupCredential,selectSession,selectBackend,reportVisible,connectionRevisions,refreshBackend,registerNewSession};
 }
 export type SessionShell=ReturnType<typeof useSessionShell>;

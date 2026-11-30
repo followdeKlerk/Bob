@@ -38,15 +38,25 @@ test('cursor continuation and periodic refresh keep multiple session groups with
  expect(latest.sessions.map(s=>s.conversationId)).toEqual([7]);expect(latest.next).toBe('older token');
  await act(async()=>latest.loadMore());expect(latest.sessions.map(s=>s.conversationId)).toEqual([7,20]);
  expect(request.mock.calls.map(call=>call[0])).toContain('agent-overview?presentation=1&cursor=older%20token');
- await act(async()=>jest.advanceTimersByTime(5000));expect(latest.sessions.map(s=>s.conversationId)).toEqual([7,20]);
+ await act(async()=>jest.advanceTimersByTime(8000));expect(latest.sessions.map(s=>s.conversationId)).toEqual([7,20]);
  expect(request.mock.calls.every(call=>call[0].startsWith('agent-overview'))).toBe(true);
  await act(async()=>tree.unmount());
 });
-test('failed refresh marks retained statuses unknown and offers explicit retry',async()=>{
- const request=jest.fn().mockResolvedValueOnce(page()).mockRejectedValueOnce(Error('offline')).mockResolvedValue(page());let tree!:Renderer.ReactTestRenderer;
+test('transient refresh failure preserves retained sessions without error and recovers silently via backoff retry',async()=>{
+ const request=jest.fn().mockResolvedValueOnce(page()).mockRejectedValueOnce(Error('offline')).mockResolvedValue(page('a',7));let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<Probe request={request}/>);});
- await act(async()=>jest.advanceTimersByTime(5000));expect(latest.error).toContain('Could not refresh');expect(latest.sessions[0].status).toBe('unknown');expect(latest.sessions[0].agents[0].status).toBe('unknown');
- await act(async()=>latest.retry());expect(latest.error).toBeUndefined();expect(latest.sessions[0].status).toBe('working');
+ await act(async()=>jest.advanceTimersByTime(8000));
+ expect(latest.error).toBeUndefined();expect(latest.sessions[0].status).toBe('working');expect(latest.sessions[0].agents[0].status).toBe('working');
+ await act(async()=>jest.advanceTimersByTime(2000));expect(request).toHaveBeenCalledTimes(3);expect(latest.error).toBeUndefined();expect(latest.sessions[0].status).toBe('working');
+ await act(async()=>tree.unmount());
+});
+test('initial load performs one fast silent retry before surfacing an empty error state',async()=>{
+ const request=jest.fn().mockRejectedValueOnce(Error('wake socket reset')).mockRejectedValueOnce(Error('still offline')).mockResolvedValue(page());let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<Probe request={request}/>);});
+ expect(latest.error).toBeUndefined();expect(latest.loading).toBe(true);
+ await act(async()=>jest.advanceTimersByTime(1200));
+ expect(latest.error).toBeDefined();expect(latest.loading).toBe(false);
+ await act(async()=>latest.retry());expect(latest.error).toBeUndefined();expect(latest.sessions[0].conversationId).toBe(7);
  await act(async()=>tree.unmount());
 });
 test('backend identity mismatch and malformed rows are not accepted as session evidence',async()=>{

@@ -9,7 +9,8 @@ import {SettingsHome} from '../components/settings-home';
 import {SETTINGS_PAGES} from '../settings-routes';
 import {menuRadii} from '../theme-tokens';
 import {PreferenceContext} from '../theme-context';
-import {buttonVariants} from '../components/ui/button';
+import {Button} from '../components/ui/button';
+import {TouchTarget} from '../components/touch-target';
 
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 const control=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(node=>node.props?.accessibilityLabel===label&&typeof node.props?.onPress==='function')[0];
@@ -47,16 +48,20 @@ test.each(['light','dark'] as const)('%s Settings index uses concise route label
   expect(appearance.props.accessibilityValue).toEqual({text:scheme==='dark'?'Dark':'Light'});
   const labels=tree.root.findAllByType(NativeText).map(node=>node.props.children);
   expect(labels).not.toContain('Reply alerts and Android permissions');expect(labels).not.toContain('Downloaded copies, offline limits and cleanup');
-  for(const [label,route] of [['Skills','Skills']]){act(()=>control(tree,label).props.onPress());expect(open).toHaveBeenLastCalledWith(route);}
+  expect(control(tree,'Skills')).toBeUndefined();
   await act(async()=>tree.update(render(true)));
   expect(control(tree,'Appearance')).toBe(appearance);
   for(const label of ['Skills','Phone & location','Advanced'])expect(control(tree,label)).toBeUndefined();
  }finally{await act(async()=>tree.unmount());}
 });
 
-test.each(['default','sm','lg','icon'] as const)('Reusables %s controls retain 48-point targets without fixed text heights',size=>{
- const classes=buttonVariants({size});
- expect(classes).toContain('min-h-12');expect(classes).toContain('rounded-full');
- if(size==='icon'){expect(classes).toContain('w-12');expect(classes).toContain('h-12');}
- else expect(classes).not.toMatch(/(?:^|\s)(?:sm:)?h-\d/);
+test.each(['default','sm','lg','icon'] as const)('Reusables %s controls retain 48-point targets without fixed text heights',async size=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens.dark}><Button size={size} accessibilityLabel="Target" onPress={()=>{}}/></ThemeContext.Provider>);});
+ try{
+  const style=StyleSheet.flatten(tree.root.findByType(TouchTarget).props.style);
+  expect(style.minHeight).toBe(48);expect(style.borderRadius).toBe(999);
+  if(size==='icon'){expect(style.width).toBe(48);expect(style.height).toBe(48);}
+  else expect(style.height).toBeUndefined();
+ }finally{await act(async()=>tree.unmount());}
 });

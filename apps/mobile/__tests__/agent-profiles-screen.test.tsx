@@ -13,7 +13,23 @@ jest.mock('../components/model-picker',()=>({ModelPicker:()=>null}));
 const press=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onPress==='function')[0].props.onPress();
 const input=(tree:Renderer.ReactTestRenderer,label:string,value:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onChangeText==='function')[0].props.onChangeText(value);
 const wrap=(node:React.ReactNode)=><ThemeContext.Provider value={{scheme:'dark',colors:tokens.dark.colors,shadows:tokens.dark.shadows} as any}>{node}</ThemeContext.Provider>;
-test('Sessions exposes the independent Agents entry',async()=>{let tree!:Renderer.ReactTestRenderer;const open=jest.fn();await act(async()=>{tree=Renderer.create(wrap(<AgentsScreen sessions={[]} onSelect={()=>{}} onOpenSession={()=>{}} onBack={()=>{}} onHistoryChange={()=>{}} status="" onProfiles={open}>{null}</AgentsScreen>));});act(()=>press(tree,'Agents'));expect(open).toHaveBeenCalled();await act(async()=>tree.unmount());});
+test('Sessions opens the carousel create editor and Back retains its session list',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ const request=jest.fn(async(_path:string,_method:string)=>({profiles:[]}));
+ await act(async()=>{tree=Renderer.create(wrap(<AgentsScreen sessions={[]} onSelect={()=>{}} onOpenSession={()=>{}} onBack={()=>{}} onHistoryChange={()=>{}} status="" agentProfiles={{scopeKey:'carousel-editor',request,onStart:jest.fn(),onNewBob:jest.fn()}}>{null}</AgentsScreen>));});
+ try{
+  const list=tree.root.findByProps({testID:'session-list'});
+  expect(tree.root.findAll(n=>n.props.accessibilityLabel==='Agents')).toHaveLength(0);
+  await act(async()=>press(tree,'Create agent'));
+  expect(tree.root.findAll(n=>n.props.accessibilityLabel==='Name'&&typeof n.props.onChangeText==='function').length).toBeGreaterThan(0);
+  act(()=>input(tree,'Name','Unsaved draft'));
+  const alert=jest.spyOn(require('react-native').Alert,'alert').mockImplementation((_title:any,_message:any,buttons:any)=>buttons[1].onPress());
+  try{await act(async()=>press(tree,'Cancel'));}finally{alert.mockRestore();}
+  expect(tree.root.findAllByProps({testID:'agent-profiles-screen'})).toHaveLength(0);
+  expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
+  expect(request.mock.calls.every(call=>call.length===2&&call[0]==='agent-profiles?photos=1'&&call[1]==='GET')).toBe(true);
+ }finally{await act(async()=>tree.unmount());}
+});
 test('create, edit and retry an uncertain start with the same request ID',async()=>{let profile:any;let starts=0;const request=jest.fn(async(path:string,method:string,body?:any)=>{if(path==='agent-profiles?photos=1'&&method==='GET')return {profiles:[]};if(path==='agent-profiles'&&method==='POST'){profile={...body,id:'agent-1',revision:1,archived:false,updatedAt:1};return {profile};}if(method==='PATCH'){profile={...profile,...body.value,revision:2};return {profile};}if(path.endsWith('/start')){if(++starts===1)throw Error('offline');return {conversationId:42};}throw Error(path);});let tree!:Renderer.ReactTestRenderer;const started=jest.fn();await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="test-workstation" request={request} onBack={()=>{}} onStart={started} onNewBob={()=>{}}/>));});act(()=>press(tree,'Create agent'));act(()=>{input(tree,'Name','Reviewer');input(tree,'Purpose','Review code');});await act(async()=>press(tree,'Save'));expect(request).toHaveBeenCalledWith('agent-profiles','POST',expect.objectContaining({name:'Reviewer',purpose:'Review code'}));act(()=>press(tree,'Edit Reviewer'));act(()=>input(tree,'Purpose','Find bugs'));await act(async()=>press(tree,'Save'));expect(request).toHaveBeenCalledWith('agent-profiles/agent-1','PATCH',expect.objectContaining({expectedRevision:1,value:expect.objectContaining({purpose:'Find bugs'})}));await act(async()=>press(tree,'Start chat with Reviewer'));await act(async()=>press(tree,'Start chat with Reviewer'));const calls=request.mock.calls.filter(c=>c[0].endsWith('/start'));expect(calls).toHaveLength(2);expect(calls[0][2].requestId).toBe(calls[1][2].requestId);expect(started).toHaveBeenCalledWith(42);await act(async()=>tree.unmount());});
 test('old server shows an actionable error',async()=>{let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="old" request={async()=>{throw Object.assign(Error('Not found'),{httpStatus:404});}} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});expect(tree.root.findAll(n=>typeof n.props.children==='string'&&n.props.children.includes('Update Bob on this workstation')).length).toBeGreaterThan(0);await act(async()=>tree.unmount());});
 test('a late start cannot navigate a departed visit and keeps its receipt',async()=>{let resolve!:(value:any)=>void;const pending=new Promise<any>(r=>{resolve=r;});const p={id:'late',revision:1,archived:false,updatedAt:1,name:'Late',purpose:'Test',instructions:'',wisp:{variant:'classic',palette:'sage'}};const request=jest.fn(async(path:string)=>path.endsWith('/start')?pending:{profiles:[p]});const started=jest.fn();let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="late-workstation" request={request} onBack={()=>{}} onStart={started} onNewBob={()=>{}}/>));});await act(async()=>{press(tree,'Start chat with Late');await Promise.resolve();});await act(async()=>tree.unmount());await act(async()=>resolve({conversationId:99}));expect(started).not.toHaveBeenCalled();expect(storage['agent-start:v1:late-workstation:late']).toBeTruthy();});
@@ -60,4 +76,21 @@ test('Bob picture picker saves the chosen picture without changing profile data'
   expect(request).toHaveBeenCalledWith('agent-profiles/bob-photo','PATCH',{expectedRevision:2,photo});
   expect(tree.root.findAll(n=>n.props.accessibilityLabel==='Start chat with Bob').length).toBeGreaterThan(0);
  }finally{if(tree)await act(async()=>tree.unmount());NativeModules.BobFiles=prior;}
+});
+
+test('Bob editor displays and saves soul.md without the picture-sizing paragraph',async()=>{
+ const hash='a'.repeat(64),nextHash='b'.repeat(64);
+ const request=jest.fn(async(path:string,method:string)=>method==='GET'?{profiles:[],bobPhoto:{revision:2,photo:null},bobSoul:{text:'Original soul instructions',hash,file:'soul.md'}}:{bobSoul:{text:'Updated soul instructions',hash:nextHash,file:'soul.md'}});
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="bob-soul" initialEditor="bob" request={request} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});
+  const allText=tree.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ');
+  expect(allText).not.toContain('Choose a picture up to 10 MB');
+  const soulField=tree.root.findByProps({accessibilityLabel:'Instructions (soul.md)'});
+  expect(soulField.props.value).toBe('Original soul instructions');
+  act(()=>input(tree,'Instructions (soul.md)','Updated soul instructions'));
+  await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenCalledWith('agent-profiles/bob-soul','PATCH',{expectedHash:hash,text:'Updated soul instructions'});
+  expect(request).not.toHaveBeenCalledWith('agent-profiles/bob-photo',expect.anything(),expect.anything());
+ }finally{if(tree)await act(async()=>tree.unmount());}
 });

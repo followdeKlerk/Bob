@@ -10,7 +10,9 @@ class OverlayStore{
  subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>this.listeners.delete(listener);};
  getSnapshot=()=>this.snapshot;
  put(id:string,open:boolean,node:React.ReactNode,onBack:()=>void){
-  const old=this.entries.get(id),order=open&&!old?.open?++this.serial:old?.order??0;
+  const old=this.entries.get(id);
+  if(old&&!old.orphan&&!old.opacity&&old.open===open&&old.node===node){old.onBack=onBack;return;}
+  const order=open&&!old?.open?++this.serial:old?.order??0;
   this.entries.set(id,{id,open,node,onBack,order});this.publish();
  }
  remove(id:string){const entry=this.entries.get(id);entry?.opacity?.stopAnimation();if(this.entries.delete(id))this.publish();}
@@ -80,7 +82,7 @@ export function useOverlayHost(open:boolean,mounted:boolean,node:React.ReactNode
  const store=useContext(Context),identity=useRef<string|null>(null);
  if(!identity.current)identity.current=`overlay-${++nextOverlay}`;
  const id=identity.current;
- useLayoutEffect(()=>{if(!store)return;if(mounted)store.put(id,open,node,onBack);else store.remove(id);});
+ useLayoutEffect(()=>{if(!store)return;if(mounted)store.put(id,open,node,onBack);else store.remove(id);},[store,id,open,mounted,node,onBack]);
  useLayoutEffect(()=>()=>store?.remove(id),[store,id]);
  return !!store;
 }

@@ -33,7 +33,9 @@ export const sectionStylesTheme=themed(({colors,menuChrome,shadows})=>StyleSheet
  menu:{flexShrink:0,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},
  toolbar:{flex:1,minWidth:0,flexDirection:'row',flexWrap:'wrap',alignItems:'flex-end',gap:8},
  leading:{flexShrink:0,maxWidth:'100%'},
+ center:{flex:1,minWidth:0,alignItems:'center',justifyContent:'center'},
  actions:{flexDirection:'row',flexWrap:'wrap',flexGrow:1,flexShrink:1,maxWidth:'100%',justifyContent:'flex-end',alignItems:'flex-start',gap:8,marginLeft:'auto'},
+ actionsCompact:{flexGrow:0,marginLeft:0},
  titleBox:{flex:1,minWidth:0,minHeight:30,justifyContent:'center'},
  title:{color:colors.foreground,fontSize:24,lineHeight:30,fontWeight:'600',letterSpacing:-.5,flexShrink:1},
  subtitle:{color:colors.muted,fontSize:13,lineHeight:20,marginTop:4},
@@ -54,8 +56,8 @@ export function SectionHeading({title,subtitle,style}:{title:string;subtitle?:st
  * Insets belong to the existing screen/Modal parent, not this inner frame.
  * Include every persistent footer row in `footer` so its full height is measured.
  * Disable fadeTop on non-scrolling document canvases: never tint editable pixels. */
-export function SectionBody({footer,children,surfaceColor,style,fadeTop=true}:{fadeTop?:boolean;footer:React.ReactNode;children:(clearance:number)=>React.ReactNode;surfaceColor?:string;style?:StyleProp<ViewStyle>}){
- const [height,setHeight]=React.useState(80);
+export function SectionBody({footer,children,surfaceColor,style,fadeTop=true,initialFooterHeight=80}:{fadeTop?:boolean;initialFooterHeight?:number;footer:React.ReactNode;children:(clearance:number)=>React.ReactNode;surfaceColor?:string;style?:StyleProp<ViewStyle>}){
+ const [height,setHeight]=React.useState(initialFooterHeight);
  const clearance=height+12;
  return <View testID="section-scroll-host" style={[{flex:1,minHeight:0},style]}>
   {children(clearance)}
@@ -63,7 +65,7 @@ export function SectionBody({footer,children,surfaceColor,style,fadeTop=true}:{f
   <EdgeFade edge="bottom" height={clearance} color={surfaceColor}/>
   <View testID="section-footer-overlay" pointerEvents="box-none" style={{position:'absolute',left:0,right:0,bottom:0}} onLayout={event=>{
    const next=event.nativeEvent.layout.height;
-   if(Number.isFinite(next)&&next>0)setHeight(next);
+   if(Number.isFinite(next)&&next>0)setHeight(previous=>previous===next?previous:next);
   }}>{footer}</View>
  </View>;
 }
@@ -72,15 +74,17 @@ export function SectionBody({footer,children,surfaceColor,style,fadeTop=true}:{f
  * height in scroll clearance. Overlay mode leaves the host fade visible and
  * removes the hard divider. The host owns safe-area/IME insets once.
  * Return stays left, page actions follow, and Menu stays at the bottom right. */
-export function SectionActions({onBack,leading,children,menu,overlay=false}:{onBack?:()=>void;leading?:React.ReactNode;children?:React.ReactNode;menu?:React.ReactNode;overlay?:boolean}){
+export function SectionActions({onBack,leading,center,children,menu,overlay=false}:{onBack?:()=>void;leading?:React.ReactNode;center?:React.ReactNode;children?:React.ReactNode;menu?:React.ReactNode;overlay?:boolean}){
  const s=useThemedValue(sectionStylesTheme);
  const hasActions=React.Children.toArray(children).length>0;
+ const hasCenter=center!==undefined&&center!==null&&center!==false;
  const returnControl=leading??(onBack?<RoundAction label="Back to previous menu" icon={ArrowLeft} onPress={onBack}/>:undefined);
- if(!returnControl&&!hasActions&&!menu)return null;
+ if(!returnControl&&!hasCenter&&!hasActions&&!menu)return null;
  return <View pointerEvents="box-none" testID="section-footer" style={[s.footer,overlay&&{backgroundColor:'transparent',borderTopWidth:0}]}>
   <View pointerEvents="box-none" testID="section-footer-toolbar" style={s.toolbar}>
    {!!returnControl&&<View pointerEvents="box-none" testID="section-footer-leading" style={s.leading}>{returnControl}</View>}
-   {hasActions&&<View pointerEvents="box-none" testID="section-footer-actions" style={s.actions}>{children}</View>}
+   {hasCenter&&<View pointerEvents="box-none" testID="section-footer-center" style={s.center}>{center}</View>}
+   {hasActions&&<View pointerEvents="box-none" testID="section-footer-actions" style={[s.actions,hasCenter&&s.actionsCompact]}>{children}</View>}
   </View>
   {!!menu&&<View pointerEvents="box-none" testID="section-footer-menu" style={s.menu}>{menu}</View>}
  </View>;

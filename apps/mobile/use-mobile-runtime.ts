@@ -149,12 +149,17 @@ export function useMobileRuntime(backends:Backend[],activeScope:string,activeBac
     await attachmentCleanup.drain().catch(()=>{});
   }
   const drainLatest=useRef(drainOutbox);drainLatest.current=drainOutbox;
+  const hasPendingOutbox=outgoing.some(item=>!item.rejected&&!(item.admitted&&item.entry!==undefined));
   useEffect(()=>{
     void drainLatest.current(true);
-    const timer=setInterval(()=>{if(AppState.currentState==='active')void drainLatest.current();},1000);
     const listener=AppState.addEventListener('change',state=>{if(state==='active')void drainLatest.current(true);});
-    return()=>{clearInterval(timer);listener.remove();};
+    return()=>{listener.remove();};
   },[backends]);
+  useEffect(()=>{
+    if(!hasPendingOutbox)return;
+    const timer=setInterval(()=>{if(AppState.currentState==='active')void drainLatest.current();},1000);
+    return()=>{clearInterval(timer);};
+  },[backends,hasPendingOutbox]);
   useEffect(()=>{
     if(backends.length<2){setNetworkErrors([]);return;}
     const lifetime=new AbortController();let busy=false;
