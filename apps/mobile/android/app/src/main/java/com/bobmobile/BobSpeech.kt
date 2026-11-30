@@ -67,7 +67,7 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
     private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) { admission.cancel(ticketOwner, ""); pcm?.cancelTransport(); main.post { finish("stopped") } }
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) { admission.cancel(ticketOwner, ""); pcm?.cancelTransport(); SherpaVoiceRuntime.cancelTts(); main.post { finish("stopped") } }
         }
     }
     init { context.addLifecycleEventListener(this) }
@@ -93,7 +93,8 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
         parts = emptyList(); index = 0
         val pcmCleaned = pcm?.close() ?: true
         if (pcmCleaned) pcm = null
-        val cleaned = cleanupRegistry.cleanup(engineLease) && pcmCleaned
+        val sherpaCleaned = SherpaVoiceRuntime.cancelTts()
+        val cleaned = cleanupRegistry.cleanup(engineLease) && pcmCleaned && sherpaCleaned
         val failure = message ?: if (!cleaned) stopFailure else null
         try {
             if (Build.VERSION.SDK_INT >= 26) focus?.let { audio.abandonAudioFocusRequest(it) }
@@ -200,6 +201,10 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
         activeTicket = ticket; active = id; pending = promise; parts = chunks; index = 0
         val token = generation
         event(id, "starting")
+        if (SherpaVoiceRuntime.ttsActive(context)) {
+            startSherpaTts(token, ticket, chunks)
+            return@post
+        }
         timeout = Runnable { if (token == generation) fail("Speech engine did not initialize. Check Android text-to-speech settings.") }.also { main.postDelayed(it, 15000) }
         try {
             // Always post: Android may invoke a failure callback before the constructor returns.
@@ -213,6 +218,34 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
         } catch (_: Exception) { fail("Speech engine is unavailable. Check Android text-to-speech settings.") }
     } }
 
+    @Suppress("DEPRECATION")
+    private fun startSherpaTts(token: Int, ticket: SpeechAdmission.Ticket, chunks: List<String>) {
+        if (!admission.accepts(ticket)) return
+        if (!foreground || NativeVoiceCapture.active) { finish("stopped"); return }
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            if (change != AudioManager.AUDIOFOCUS_GAIN) { admission.cancel(ticketOwner, ticket.id); SherpaVoiceRuntime.cancelTts(); main.post { if (token == generation) finish("stopped") } }
+        }
+        focusListener = listener
+        val granted = if (Build.VERSION.SDK_INT >= 26) {
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener(listener, main).setAcceptsDelayedFocusGain(false).build()
+            focus = request; audio.requestAudioFocus(request)
+        } else audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { fail("Audio is busy. Try reading aloud again when the other audio session ends."); return }
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), Context.RECEIVER_NOT_EXPORTED)
+        else context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        receiverRegistered = true
+        NativeSpeechEngineLease.owner = this
+        pending?.resolve(null); pending = null
+        SherpaVoiceRuntime.speak(
+            context = context,
+            chunks = chunks,
+            attributes = attributes,
+            onSpeaking = { main.post { if (token == generation && admission.accepts(ticket)) active?.let { event(it, "speaking") } } },
+            onDone = { main.post { if (token == generation && admission.accepts(ticket)) finish("done") } },
+            onError = { msg -> main.post { if (token == generation && admission.accepts(ticket)) fail(msg) } },
+        )
+    }
     @Suppress("DEPRECATION")
     private fun start(token: Int, ticket: SpeechAdmission.Ticket) {
         if (!admission.accepts(ticket)) return
@@ -292,7 +325,7 @@ class BobSpeech(private val context: ReactApplicationContext) : ReactContextBase
     @ReactMethod fun stop(id: String, promise: Promise) {
         // Revoke on the caller's thread, NOT when the cleanup runnable finally runs.
         val revoked = if (id.isEmpty()) admission.cancelAll() else admission.cancel(ticketOwner, id)
-        if (id.isEmpty() || revoked != null) pcm?.cancelTransport()
+        if (id.isEmpty() || revoked != null) { pcm?.cancelTransport(); SherpaVoiceRuntime.cancelTts() }
         main.post {
             if ((id.isEmpty() || revoked != null) && !NativeSpeechEngineLease.cleanRevoked()) rejectStop(promise)
             else promise.resolve(null)

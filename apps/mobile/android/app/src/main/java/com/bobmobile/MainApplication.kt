@@ -18,6 +18,7 @@ class MainApplication : Application(), ReactApplication {
           // Packages that cannot be autolinked yet can be added manually here, for example:
           add(BobPlatformPackage())
           add(BobVoiceInputPackage())
+          add(BobVoiceModelsPackage())
           add(BobOutboxPackage())
           add(BobMediaPackage())
           add(BobImageGesturePackage())
@@ -44,8 +45,8 @@ class MainApplication : Application(), ReactApplication {
     // Pairing, authenticated fetch and SSE must never forward credentials through a redirect or replay a mutation.
     OkHttpClientProvider.setOkHttpClientFactory {
       OkHttpClientProvider.createClientBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        // Do not reuse server-expired idle sockets when automatic mutation retry is intentionally off.
-        .connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS))
+        // Keep a small, short-lived pool so bursts of GETs reuse TLS sessions without retaining stale sockets for long.
+        .connectionPool(okhttp3.ConnectionPool(5, 15, java.util.concurrent.TimeUnit.SECONDS))
         .eventListener(object : okhttp3.EventListener() {
           override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) {
             if (BuildConfig.DEBUG) android.util.Log.w("BobNetwork", "${ioe.javaClass.simpleName}: ${ioe.message?.take(200)}")

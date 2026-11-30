@@ -1,12 +1,14 @@
 import {useModalTransition} from './modal-transition';
 import {useOverlayHost,useOverlayHostAvailable,useOverlayKeyboardClearance} from './overlay-host';
 import {useKeyboardInset} from '../keyboard-inset';
+import {SheetDragHandle,useSheetDrag} from './sheet-drag-handle';
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {Alert,Animated,Keyboard,NativeModules,KeyboardAvoidingView,Modal,Platform,ScrollView,StyleSheet,View,useWindowDimensions} from 'react-native';
+import {Alert,Animated,Keyboard,NativeModules,KeyboardAvoidingView,Modal,Platform,Pressable,ScrollView,StyleSheet,View,useWindowDimensions} from 'react-native';
 import {Button} from './ui/button';
 import {Text,TextInput} from './app-text';
 import {useTheme} from '../theme';
 import {openSpeechSettings} from '../speech';
+import {VoiceModelsCard} from './voice-models-card';
 import type {VoiceProvider,VoiceInputSession} from '../voice-input';
 
 /** Shared with Settings → Voice; never shown in the live capture panel. */
@@ -23,6 +25,8 @@ export function useSpeechOptions(session:VoiceInputSession,automatic?:AutomaticS
  const [pending,setPending]=useState<Pending|null>(null);
  const [consent,setConsent]=useState<NetworkConsent|null>(null);
  const [custom,setCustom]=useState('');
+ const [showCustomLang,setShowCustomLang]=useState(false);
+ const [showAdvanced,setShowAdvanced]=useState(false);
  const owner=useRef<Pending|null>(null);
  const consentOwner=useRef<NetworkConsent|null>(null);
  const loadGeneration=useRef(0);
@@ -70,8 +74,8 @@ export function useSpeechOptions(session:VoiceInputSession,automatic?:AutomaticS
  const entryLoad=useRef<(language:string)=>Promise<void>>(async()=>{});
  const choose=(provider:VoiceProvider,expected:Pending)=>{const old=owner.current;if(!old||old.resolve!==expected.resolve||expected.generation!==loadGeneration.current||old.signal.aborted)return;loadGeneration.current++;owner.current=null;setPending(null);old.resolve(provider);};
  const request=(tag:string)=>{if(pending&&pending.resolve===owner.current?.resolve&&pending.generation===loadGeneration.current)void entryLoad.current(tag);};
- const row=(label:string,description:string,onPress:()=>void,key=label)=><Button variant="ghost" key={key} accessibilityLabel={label} accessibilityHint={description} onPress={onPress} style={{minHeight:56,height:'auto',alignItems:'flex-start',paddingLeft:12,paddingRight:12,paddingTop:10,paddingBottom:10,borderWidth:1,borderColor:colors.border,borderRadius:12,flexDirection:'column'}}>
-  <Text style={{color:colors.foreground,fontSize:16,flexShrink:1}}>{label}</Text><Text style={{color:colors.muted,fontSize:13,flexShrink:1}}>{description}</Text>
+ const row=(label:string,description:string,onPress:()=>void,key=label,a11yLabel=label)=><Button variant="ghost" key={key} accessibilityLabel={a11yLabel} accessibilityHint={description} onPress={onPress} style={{minHeight:56,height:'auto',alignItems:'flex-start',paddingLeft:12,paddingRight:12,paddingTop:10,paddingBottom:10,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface,borderRadius:14,flexDirection:'column',gap:2}}>
+  <Text typography="ui" style={{color:colors.foreground,fontSize:15,lineHeight:21,fontWeight:'500',flexShrink:1}}>{label}</Text>{!!description&&<Text typography="ui" style={{color:colors.muted,fontSize:12,lineHeight:17,flexShrink:1}}>{description}</Text>}
  </Button>;
  const manage=(action:()=>void)=>{
   if(!pending||pending.resolve!==owner.current?.resolve||pending.generation!==loadGeneration.current||pending.signal.aborted)return;
@@ -91,34 +95,45 @@ export function useSpeechOptions(session:VoiceInputSession,automatic?:AutomaticS
  if(pending)lastPending.current=pending;if(consent)lastConsent.current=consent;
  const shownPending=pending??lastPending.current,shownConsent=consent??lastConsent.current;
  const pickerTransition=useModalTransition(!!pending),consentTransition=useModalTransition(!!consent);
- const wasPending=useRef(!!pending);useLayoutEffect(()=>{if(hostAvailable&&wasPending.current&&!pending)Keyboard.dismiss();wasPending.current=!!pending;},[pending,hostAvailable]);
+ const pickerDrag=useSheetDrag(()=>close(shownPending),!!pending);
+ const wasPending=useRef(!!pending);useLayoutEffect(()=>{if(hostAvailable&&wasPending.current&&!pending)Keyboard.dismiss();if(!pending){setShowCustomLang(false);setShowAdvanced(false);}wasPending.current=!!pending;},[pending,hostAvailable]);
  const language=shownPending?.language;
- const pickerOverlay=<KeyboardAvoidingView pointerEvents={pending?'auto':'none'} style={[{flex:1,justifyContent:'center',paddingHorizontal:16},hostAvailable&&Platform.OS==='android'&&{paddingBottom:overlayKeyboard??0}]}><Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'rgba(0,0,0,0.7)'},pickerTransition.backdrop]}/>
-   <Animated.View testID="speech-options" style={[{backgroundColor:colors.background,borderRadius:16,borderWidth:1,borderColor:colors.border,maxHeight:Math.max(0,height-48-(hostAvailable?(Platform.OS==='android'?(overlayKeyboard??0):keyboard):0)),padding:16,gap:8},pickerTransition.panel]}>
-    <Text accessibilityRole="header" style={{fontSize:20,color:colors.foreground}}>Speech options</Text>
-    <Text style={{color:colors.muted}}>Choose a language, then a provider. Choices are remembered on this phone; models depend on the provider.</Text>
-    <ScrollView style={{flexShrink:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:8,paddingBottom:8}}>
+ const sectionHeading=(title:string)=><Text typography="ui" style={{fontSize:12,lineHeight:16,fontWeight:'600',color:colors.muted,textTransform:'uppercase',letterSpacing:0.5,paddingTop:4}}>{title}</Text>;
+ const pickerOverlay=<KeyboardAvoidingView pointerEvents={pending?'auto':'none'} style={[{flex:1,justifyContent:'flex-end'},hostAvailable&&Platform.OS==='android'&&{paddingBottom:overlayKeyboard??0}]}><Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'rgba(0,0,0,0.55)'},pickerTransition.backdrop]}/>
+   <Pressable accessibilityRole="button" accessibilityLabel="Dismiss speech options" onPress={()=>close(shownPending)} style={StyleSheet.absoluteFill}/>
+   <Animated.View testID="speech-options" style={[{backgroundColor:colors.background,borderTopLeftRadius:20,borderTopRightRadius:20,borderTopWidth:StyleSheet.hairlineWidth,borderColor:colors.border,maxHeight:Math.max(0,height-48-(hostAvailable?(Platform.OS==='android'?(overlayKeyboard??0):keyboard):0)),paddingHorizontal:16,paddingBottom:16,gap:10},pickerTransition.panel,pickerDrag.dragStyle]}>
+    <SheetDragHandle panHandlers={pickerDrag.panHandlers}/>
+    <Text typography="ui" accessibilityRole="header" style={{fontSize:18,lineHeight:24,fontWeight:'600',color:colors.foreground}}>Voice & speech</Text>
+    <ScrollView style={{flexShrink:1,minHeight:0}} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:8,paddingBottom:4}}>
      {!language?<>
-      {row('English (UK) · en-GB','Request UK English; availability depends on the selected provider.',()=>request('en-GB'))}
-      {row('English (US) · en-US','Request US English; availability depends on the selected provider.',()=>request('en-US'))}
-      <Text style={{color:colors.foreground}}>Other Android language tag</Text>
-      <TextInput accessibilityLabel="Other speech language tag" value={custom} onChangeText={setCustom} autoCapitalize="none" autoCorrect={false} placeholder="e.g. en-AU or zh-Hant-TW" style={{color:colors.foreground,minHeight:48,borderWidth:1,borderColor:colors.border,borderRadius:12,paddingLeft:12,paddingRight:12}}/>
-      {row('Request entered language','Only a request; the provider checks whether its model is available.',()=>{const tag=custom.trim();if(shownPending?.resolve!==owner.current?.resolve||shownPending?.generation!==loadGeneration.current)return;if(/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*$/.test(tag)&&tag.length<=100)request(tag);else setPending({...shownPending!,error:'Enter a valid BCP-47 language tag, such as en-AU.'});})}
-      {!!shownPending?.error&&<Text style={{color:colors.foreground}}>{shownPending.error}</Text>}
+      <VoiceModelsCard/>
+      {sectionHeading('Recognition language')}
+      {row('English (UK) · en-GB','Tap to pick speech provider',()=>request('en-GB'))}
+      {row('English (US) · en-US','Tap to pick speech provider',()=>request('en-US'))}
+      {!showCustomLang?row('Other language…','Enter a custom language code',()=>setShowCustomLang(true)):<View style={{gap:8}}>
+       <TextInput accessibilityLabel="Other speech language tag" value={custom} onChangeText={setCustom} autoCapitalize="none" autoCorrect={false} placeholder="e.g. en-AU or de-DE" placeholderTextColor={colors.muted} style={{color:colors.foreground,backgroundColor:colors.surface,minHeight:48,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,borderRadius:12,paddingLeft:12,paddingRight:12}}/>
+       {row('Request entered language','Check provider availability for this tag',()=>{const tag=custom.trim();if(shownPending?.resolve!==owner.current?.resolve||shownPending?.generation!==loadGeneration.current)return;if(/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*$/.test(tag)&&tag.length<=100)request(tag);else setPending({...shownPending!,error:'Enter a valid BCP-47 language tag, such as en-AU.'});})}
+      </View>}
+      {!!shownPending?.error&&<Text typography="ui" style={{color:colors.foreground,fontSize:13}}>{shownPending.error}</Text>}
+      {automatic&&<>
+       {sectionHeading('Voice Chat replies')}
+       {row(ash===true?'Ash · Realtime 1.2×':ash===false?'Android offline voice':'Voice Chat reply options unavailable',ash===true?'OpenAI gpt-realtime-2.1-mini · billed · tap to switch':ash===false?'On-device · free · tap to enable Ash':'Unavailable in this build',()=>manage(toggleAsh),'voice-chat-replies',ash===true?'Voice Chat replies: Ash · 1.2×':ash===false?'Voice Chat replies: Android offline':'Voice Chat reply options unavailable')}
+      </>}
+      <Pressable accessibilityRole="button" accessibilityLabel="Advanced voice settings" accessibilityState={{expanded:showAdvanced}} onPress={()=>setShowAdvanced(v=>!v)} style={{minHeight:40,flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:4,paddingTop:4}}>
+       <Text typography="ui" style={{fontSize:13,fontWeight:'600',color:colors.muted}}>{showAdvanced?'Hide advanced':'Advanced'}</Text>
+      </Pressable>
+      {showAdvanced&&<View style={{gap:8}}>
+       {row('Use Google UK voice','Installed offline en-GB voice where available',()=>manage(()=>void voicePreference(false)))}
+       {row('Android voice & speed','Open Android system TTS settings',()=>manage(()=>void voicePreference(true)))}
+       {row('Forget network speech approval','Ask again before sending audio to network providers',()=>manage(()=>void session.revokeApprovals()))}
+      </View>}
      </>:<>
-      <Text style={{color:colors.foreground}}>Requested language: {language}</Text>
-      {shownPending?.error?<Text style={{color:colors.foreground}}>{shownPending.error}</Text>:shownPending?.providers?.length?shownPending.providers.map(plan=>row(`${plan.label} · ${language}`,plan.networkCapable?(plan.approved?'Network speech approved on this phone.':'May send audio over the network; approval is remembered.'):'On-device route; model checked when starting.',()=>choose(plan,shownPending!),plan.key)):<Text style={{color:colors.muted}}>Checking installed providers…</Text>}
-      {row('Back to languages','No microphone is started.',()=>{if(shownPending?.resolve!==owner.current?.resolve||shownPending?.generation!==loadGeneration.current)return;const generation=++loadGeneration.current;setPending({...shownPending!,generation,language:undefined,providers:undefined,error:undefined});})}
-     </>}
-     {!language&&<>
-      {row('Forget network speech approval','Ask again before any network-capable provider receives audio. Keeps your language/provider choice.',()=>manage(()=>void session.revokeApprovals()))}
-      {automatic&&row(ash===true?'Voice Chat replies: Ash · 1.2×':ash===false?'Voice Chat replies: Android offline':'Voice Chat reply options unavailable', 'Ash on gpt-realtime-2.1-mini is optional and billed; sends only public reply text to OpenAI, not microphone audio. Manual speaker unchanged. Tap to change for this phone and backend.',()=>manage(toggleAsh))}
-      {row('Use Google UK voice','Read replies with Google’s installed offline en-GB voice where available.',()=>manage(()=>void voicePreference(false)))}
-      {row('Android voice & speed','Use Android’s chosen engine, voice and speed instead of Bob’s Google UK default.',()=>manage(()=>void voicePreference(true)))}
-      <Text style={{color:colors.muted}}>{SPEECH_CAPTURE_HELP}</Text>
+      {sectionHeading(`Providers · ${language}`)}
+      {shownPending?.error?<Text typography="ui" style={{color:colors.foreground}}>{shownPending.error}</Text>:shownPending?.providers?.length?shownPending.providers.map(plan=>row(`${plan.label} · ${language}`,plan.networkCapable?(plan.approved?'Network speech · approved':'Network speech · asks approval'):'On-device',()=>choose(plan,shownPending!),plan.key)):<Text typography="ui" style={{color:colors.muted}}>Checking installed providers…</Text>}
+      {row('Back to languages','',()=>{if(shownPending?.resolve!==owner.current?.resolve||shownPending?.generation!==loadGeneration.current)return;const generation=++loadGeneration.current;setPending({...shownPending!,generation,language:undefined,providers:undefined,error:undefined});})}
      </>}
     </ScrollView>
-    <Button variant="ghost" accessibilityLabel="Close speech options" onPress={()=>close(shownPending)} style={{minHeight:48,paddingLeft:12,paddingRight:12,paddingTop:8,paddingBottom:8}}><Text style={{color:colors.accent}}>Close</Text></Button>
+    <Button variant="ghost" accessibilityLabel="Close speech options" onPress={()=>close(shownPending)} style={{minHeight:48,paddingLeft:12,paddingRight:12,paddingTop:8,paddingBottom:8,borderRadius:999,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border}}><Text typography="ui" style={{color:colors.foreground,fontWeight:'600'}}>Close</Text></Button>
    </Animated.View>
   </KeyboardAvoidingView>;
  const consentOverlay=<View pointerEvents={consent?'auto':'none'} style={{flex:1,justifyContent:'center',paddingHorizontal:16}}><Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'rgba(0,0,0,0.7)'},consentTransition.backdrop]}/>

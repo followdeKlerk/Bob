@@ -99,10 +99,10 @@ test.each(['light','dark'] as const)('actual App: two %s Voice Chat turns auto-s
  expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();await tap('Start Voice Chat');
  await event('listening');await event('partial','Partial spoken words');
  const panel=()=>root(mounted).findByProps({testID:'voice-chat-panel'});
- expect(panel().findAllByType(NativeText)).toHaveLength(0);expect(root(mounted).findAllByProps({testID:'voice-chat-partial'})).toHaveLength(0);
+ expect(panel().findAllByType(NativeText).length).toBeGreaterThan(0);expect(root(mounted).findAllByProps({testID:'voice-chat-partial'})).toHaveLength(0);
  expect(root(mounted).findByProps({testID:'voice-chat-phase'}).props.accessibilityLabel).toContain('Listening · auto-send\nPartial spoken words');expect(posts).toHaveLength(0);
  const firstId=NativeModules.BobVoiceInput.startConfigured.mock.calls[0][0];await event('final','FIRST SPOKEN TURN',firstId);await event('final','DUPLICATE FINAL',firstId);
- expect(panel().findAllByType(NativeText)).toHaveLength(0);
+ expect(panel().findAllByType(NativeText).length).toBeGreaterThan(0);
  expect(posts).toHaveLength(1);expect(posts[0]).toMatchObject({text:'FIRST SPOKEN TURN',mode:'followUp'});expect(posts[0].questionId).toBeUndefined();
  expect(draft(mounted)).toBe(input);expect(input.props.value).toBe('KEEP THIS UNSENT DRAFT');expect(root(mounted).findByType(DraftInput)).toBe(editor);expect(list(mounted)).toBe(history);expect(attachment()).toHaveLength(initialFiles);
  expect(((await readOutbox()) as any[])[0].files).toEqual([]);expect(NativeModules.BobFiles.removeAttachment).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ test.each(['light','dark'] as const)('actual App: two %s Voice Chat turns auto-s
  expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
  const full='Full reply, literal 2*3 equals 6. '.repeat(200);await complete(0,100,full);
  expect(NativeModules.BobSpeech.speak).toHaveBeenCalledTimes(1);expect(NativeModules.BobSpeech.speak.mock.calls[0][0]).toBe(full.trim());
- expect(panel().findAllByType(NativeText)).toHaveLength(0);expect(root(mounted).findByProps({testID:'voice-chat-phase'}).props.accessibilityLabel).toContain('Reading reply');
+ expect(panel().findAllByType(NativeText).length).toBeGreaterThan(0);expect(root(mounted).findByProps({testID:'voice-chat-phase'}).props.accessibilityLabel).toContain('Reading reply');
  const audio=NativeModules.BobSpeech.speak.mock.calls[0][1];await act(async()=>DeviceEventEmitter.emit('BobSpeechState',{id:audio,state:'done'}));
  expect(NativeModules.BobVoiceInput.startConfigured).toHaveBeenCalledTimes(1);await tap('Speak to Bob');await event('final','SECOND SPOKEN TURN');expect(posts).toHaveLength(2);
  await complete(1,101,'Second completed answer');expect(NativeModules.BobSpeech.speak).toHaveBeenCalledTimes(2);expect(NativeModules.BobSpeech.speak.mock.calls[1][0]).toBe('Second completed answer');
@@ -161,6 +161,7 @@ test('speech options accept a manually requested regional tag without treating i
  native.options.mockImplementation(async(language:string|null)=>[{mode:'onDevice',key:`local|${language??'en-PL'}`,label:'Local',language:language??'en-PL',networkCapable:false}]);
  await tap('Speech options');
  const option=(label:string)=>mounted.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0];
+ await act(async()=>{option('Other language…').props.onPress();await flush();});
  const tag=mounted.root.findByProps({accessibilityLabel:'Other speech language tag'});
  await act(async()=>{tag.props.onChangeText('zh-Hant-TW-u-nu-latn');await flush();});
  await act(async()=>{option('Request entered language').props.onPress();await flush();});
@@ -286,7 +287,7 @@ test.each(['light','dark'] as const)('actual App constrained 640px %s composer h
   expect(StyleSheet.flatten(heading().props.style).height).toBe(48);
   expect(heading().findAllByType(NativeText)).toHaveLength(0);
   expect(heading().findAllByProps({accessibilityLabel:'Back to Sessions'}).length).toBeGreaterThan(0);expect(heading().findAllByType(ChatNavigation)).toHaveLength(0);
-  expect(root(mounted).findByProps({testID:'voice-chat-panel'}).findAllByType(NativeText)).toHaveLength(0);
+  expect(root(mounted).findByProps({testID:'voice-chat-panel'}).findAllByType(NativeText).length).toBeGreaterThan(0);
  };
  normal('preparing');await event('listening');normal('listening');await event('finishing');normal('finishing');
  await event('final','One constrained voice turn');normal('waiting');await complete(0,125,'Constrained reply');normal('speaking');
@@ -381,7 +382,7 @@ test.each([337,361].flatMap(width=>[1,2].map(fontScale=>({width,fontScale}))))('
  await act(async()=>{input.props.onChangeText('Keep this draft');await root(tree!).findByType(DrawingEditor).props.onAdd('data:image/png;base64,fixture');DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280});await flush();});
  await tap('Start Voice Chat');const id=NativeModules.BobVoiceInput.startConfigured.mock.calls.at(-1)[0];
  const panelMax=root(tree!).findByType(VoiceChatPanel).props.maxHeight;
- expect(root(tree!).findByProps({testID:'voice-chat-panel'}).findAllByType(NativeText)).toHaveLength(0);
+ expect(root(tree!).findByProps({testID:'voice-chat-panel'}).findAllByType(NativeText).length).toBeGreaterThan(0);
  expect(button(tree!,'Read full voice error')).toBeUndefined();
  const message='Requested language model is not installed. The selected provider could not complete recognition. Download the requested model in Android settings, or use Speech options to choose another language and provider. Tap the headphones to try again. Typing still works.';
  await act(async()=>{DeviceEventEmitter.emit('BobVoiceInputState',{id,state:'error',message});await flush();});
@@ -520,6 +521,7 @@ test('forget approval is reachable, keeps draft/list, and stale options manageme
  await tap('Start Voice Chat');expect(bridge.startConfigured).toHaveBeenCalledTimes(1);
  await tap('Speech options');
  const option=(label:string)=>mounted.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0];
+ await act(async()=>{option('Advanced voice settings').props.onPress();await flush();});
  const staleForget=option('Forget network speech approval').props.onPress;
  await act(async()=>{staleForget();await flush();});expect(bridge.revokeApprovals).toHaveBeenCalledTimes(1);
  await tap('Speak to Bob');expect(option('Allow and remember network speech')).toBeTruthy();

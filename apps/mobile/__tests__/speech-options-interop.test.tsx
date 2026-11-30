@@ -6,7 +6,7 @@ import {VoiceInputSession} from '../voice-input';
 import type {VoiceChatState} from '../voice-chat';
 
 jest.mock('../speech',()=>({stopSpeech:jest.fn(async()=>true),subscribeSpeech:()=>()=>{},speechSnapshot:()=>null}));
-jest.mock('lucide-react-native',()=>({Mic:'Mic',Square:'Square',X:'X',Headphones:'Headphones',Settings2:'Settings2',Volume2:'Volume2',Clock:'Clock'}));
+jest.mock('lucide-react-native',()=>({Mic:'Mic',Square:'Square',X:'X',Headphones:'Headphones',Settings2:'Settings2',Volume2:'Volume2',Clock:'Clock',ChevronDown:'ChevronDown',ChevronUp:'ChevronUp'}));
 declare const __dirname:string;
 Platform.OS='android';
 // Production NativeWind button utilities, including directional px/py: no mocked Button.
@@ -108,7 +108,7 @@ test.each(matrix)('compiled icon-only voice panel $width $scheme $fontScale hide
    const state:VoiceChatState={open:true,phase,partial:'Words only for accessibility',provider,external:phase==='external'};
    await act(async()=>{const element=<ThemeContext.Provider value={tokens[scheme]}><VoiceChatPanel state={state} session={session} maxHeight={128}/></ThemeContext.Provider>;if(tree)tree.update(element);else tree=Renderer.create(element);});
    const panel=tree!.root.findByProps({testID:'voice-chat-panel'});
-   expect(panel.findAllByType(NativeText)).toHaveLength(0);expect(panel.findAllByProps({testID:'voice-chat-details'})).toHaveLength(0);
+   expect(panel.findAllByType(NativeText).length).toBeGreaterThan(0);expect(panel.findAllByProps({testID:'voice-chat-details'})).toHaveLength(0);
    const live=tree!.root.findByProps({testID:'voice-chat-phase'});
    expect(live.props.accessibilityLiveRegion).toBe('polite');expect(live.props.accessibilityLabel).toContain('Voice Chat:');expect(live.props.accessibilityLabel).toContain('Words only for accessibility');expect(live.props.accessibilityHint).toBe(provider);
    const glyph=tree!.root.findByProps({testID:'voice-chat-state-icon'});

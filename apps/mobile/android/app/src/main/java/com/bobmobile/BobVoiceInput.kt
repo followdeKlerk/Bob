@@ -27,6 +27,7 @@ class BobVoiceInput(private val context: ReactApplicationContext) : ReactContext
     private val policy = VoiceInputPolicy()
     private val preferences = VoicePreferences(context)
     private var recognizer: SpeechRecognizer? = null
+    private var usingSherpaStt = false
     private var foreground = context.lifecycleState == LifecycleState.RESUMED
     private val admission = VoiceInputAdmission(foreground, context.currentActivity?.hasWindowFocus() == true)
     private var activeTicket: VoiceInputAdmission.Ticket? = null
@@ -75,8 +76,10 @@ class BobVoiceInput(private val context: ReactApplicationContext) : ReactContext
         finalTimeout?.let(main::removeCallbacks); finalTimeout = null
         supportTimeout?.let(main::removeCallbacks); supportTimeout = null
         val old = recognizer; recognizer = null
+        val wasSherpa = usingSherpaStt; usingSherpaStt = false
         val cleaned = NativeVoiceCapture.retire(this) {
             VoiceActivityHandoff.cancel(id)
+            if (wasSherpa) SherpaVoiceRuntime.cancelStt()
             try { old?.cancel() } catch (_: Exception) {}
             old?.destroy() // A throwing destroy is NOT confirmation that capture stopped.
             true
@@ -129,6 +132,24 @@ class BobVoiceInput(private val context: ReactApplicationContext) : ReactContext
             val current = token
             if (!admission.admit(ticket) { preferences.remember(plan, consent) }) {
                 end(current, "cancelled"); promise.reject("voice", "Recognition cancelled."); return
+            }
+            if (SherpaVoiceRuntime.sttActive(context) && plan.mode != "activity") {
+                usingSherpaStt = true
+                fun live(): Boolean {
+                    if (!policy.current(current) || !admission.accepts(ticket)) return false
+                    if (!windowFocused()) { retire(admission.cancel(ticket.id)); return false }
+                    return true
+                }
+                SherpaVoiceRuntime.listen(
+                    context = context,
+                    onListening = { main.post { if (live()) event(ticket.id, "listening") } },
+                    onPartial = { text -> main.post { if (live()) event(ticket.id, "partial", text.take(VoiceInputPolicy.MAX_TEXT)) } },
+                    onFinishing = { main.post { if (live() && policy.finish(current)) event(ticket.id, "finishing") } },
+                    onResult = { text -> main.post { if (live()) complete(current, text) } },
+                    onCancelled = { main.post { if (policy.current(current)) end(current, "cancelled") } },
+                    onError = { msg -> main.post { if (live()) end(current, "error", message = msg) } },
+                )
+                promise.resolve(null); return
             }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -243,7 +264,10 @@ class BobVoiceInput(private val context: ReactApplicationContext) : ReactContext
         policy.id?.let { event(it, "finishing") }
         listenTimeout?.let(main::removeCallbacks); listenTimeout = null
         finalTimeout = Runnable { end(current, "error", message = "Recognition ended without a final result. Tap again.") }.also { main.postDelayed(it, VoiceInputPolicy.FINISH_MS) }
-        if (stop) try { recognizer?.stopListening() } catch (_: Exception) { end(current, "error", message = "Recognition was interrupted. Tap again.") }
+        if (stop) {
+            if (usingSherpaStt) SherpaVoiceRuntime.finishStt()
+            else try { recognizer?.stopListening() } catch (_: Exception) { end(current, "error", message = "Recognition was interrupted. Tap again.") }
+        }
     }
     @ReactMethod fun finish(id: String, promise: Promise) { main.post { if (policy.id == id && VoiceActivityHandoff.pending?.id != id) finishCurrent(token, true); promise.resolve(null) } }
     @ReactMethod fun cancel(id: String, promise: Promise) { retire(admission.cancel(id)); promise.resolve(null) }

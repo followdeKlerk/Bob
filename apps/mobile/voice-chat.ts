@@ -37,6 +37,7 @@ export class VoiceChatSession {
  private epoch=0;
  private interest?:VoiceInterest;
  private timeout?:ReturnType<typeof setTimeout>;
+ private autoListenTimer?:ReturnType<typeof setTimeout>;
  private poll?:AbortController;
  private until=0;
  private playing?:string;
@@ -68,7 +69,7 @@ export class VoiceChatSession {
  background(){if(!this.capture.ownsExternal())this.cancel(true);}
  blur(){if(this.state.phase==='waiting'||this.interest||this.playing)this.cancel(true);}
  cancel(close=false){
-  ++this.epoch;this.interest=undefined;this.reply=undefined;this.claimed=undefined;clearTimeout(this.timeout);this.timeout=undefined;
+  ++this.epoch;this.interest=undefined;this.reply=undefined;this.claimed=undefined;clearTimeout(this.timeout);this.timeout=undefined;clearTimeout(this.autoListenTimer);this.autoListenTimer=undefined;
   this.poll?.abort();this.poll=undefined;
   const playing=this.playing;this.playing=undefined;
   this.capture.cancel();
@@ -77,6 +78,7 @@ export class VoiceChatSession {
  }
  async press(chooseProvider=false){
   if(!this.active)return;
+  clearTimeout(this.autoListenTimer);this.autoListenTimer=undefined;
   let epoch=this.epoch;const scope=this.scope;
   if(this.state.phase==='waiting')return; // one turn until its exact settlement; no joined-work heuristic
   if(this.playing){const id=this.playing;this.cancel(false);epoch=this.epoch;if(!await stopSpeech(id))return;}
@@ -178,7 +180,17 @@ export class VoiceChatSession {
   if(status.id&&status.id!==this.playing){this.cancel(true);return;}
   if(status.id===this.playing){if(status.phase==='stop-unconfirmed')this.publish({phase:'error',message:status.message});return;}
   this.playing=undefined;
-  if(this.state.phase==='speaking')this.publish({phase:'idle',message:'Reply finished · tap headphones to speak'});
+  if(this.state.phase==='speaking'){
+   const epoch=this.epoch;
+   this.publish({phase:'idle',message:'Reply finished · listening next…'});
+   if(this.active&&this.state.open&&!this.disposed){
+    clearTimeout(this.autoListenTimer);
+    this.autoListenTimer=setTimeout(()=>{
+     this.autoListenTimer=undefined;
+     if(this.active&&!this.disposed&&this.state.open&&this.epoch===epoch&&this.state.phase==='idle')void this.press();
+    },300);
+   }
+  }
  }
  async stop(){
   this.cancel(false);
