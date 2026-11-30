@@ -29,7 +29,7 @@ export function ImageAttachments({backend,artifacts,fromBob,active=true,onOpen,o
  const images=useMemo(()=>valid.map(artifact=>({id:artifact.id,name:artifact.name,...(auth?.scope===scope?{source:{uri:`${backend.endpoint}/v1/chats/${artifact.conversationId}/artifacts/${encodeURIComponent(artifact.id)}`,headers:{Authorization:`Bearer ${auth.password}`,'x-bob-backend':backend.backendId}}}:{})})),[valid,auth,scope,backend.endpoint,backend.backendId]);
  const Presentation=fromBob?ImageAttachmentStack:ImageAttachmentStrip;
  const resolve=(item:ImageStackItem)=>mounted.current&&current.current.active&&current.current.scope===scope?current.current.valid.find(artifact=>artifact.id===item.id):undefined;
- return <View testID="image-attachments" style={{width:'100%',alignItems:fromBob?'flex-start':'flex-end'}}>
+ return <View testID="image-attachments" style={{alignItems:'flex-start',marginTop:fromBob?0:8,...(fromBob||valid.length>1||pendingAttachments?{width:'100%'}:{})}}>
   <Presentation {...(!fromBob?{children:pendingAttachments}:{})} key={scope} images={images} active={active&&!detailArtifact} onOpen={item=>{const artifact=resolve(item);if(artifact)onOpen(artifact);}} onDetails={item=>{const artifact=resolve(item);if(artifact)setDetail({scope,id:artifact.id});}} onSave={fromBob&&onSave?item=>{const artifact=resolve(item);if(artifact&&current.current.fromBob)onSave(artifact);}:undefined}/>
   {detailArtifact&&<AttachmentDetails scopeKey={`${scope}:${detailArtifact.id}`} artifact={detailArtifact} onClose={()=>{if(current.current.scope===scope)setDetail(undefined);}}/>}
  </View>;

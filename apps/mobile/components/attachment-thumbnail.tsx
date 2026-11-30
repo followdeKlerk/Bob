@@ -16,7 +16,7 @@ function formatByteSize(bytes?:number):string|undefined{
 const icons:Record<AttachmentKind,typeof FileText>={image:FileImage,audio:FileAudio,video:FileVideo,apk:Package,pdf:FileType,text:FileText,code:FileCode,archive:FileArchive,document:FileText,sheet:FileSpreadsheet,slides:Presentation,file:File};
 
 export type DraftAttachment={id:string;uri:string;name:string;mime:string;drawingData?:string};
-export function AttachmentThumbnail({name,mime,size,source,onOpen,openLabel,onRemove,onDetails,onSave,hideFilename=false,disabled=false,plain=false}:{name:string;mime:string;size?:number;source?:ImageSourcePropType;onOpen?:()=>void;openLabel?:string;onRemove?:()=>void;onDetails?:()=>void;onSave?:()=>void;hideFilename?:boolean;disabled?:boolean;plain?:boolean}) {
+export function AttachmentThumbnail({name,mime,size,source,onOpen,openLabel,onRemove,onDetails,onSave,hideFilename=false,disabled=false,plain=false,sizeVariant='compact'}:{name:string;mime:string;size?:number;source?:ImageSourcePropType;onOpen?:()=>void;openLabel?:string;onRemove?:()=>void;onDetails?:()=>void;onSave?:()=>void;hideFilename?:boolean;disabled?:boolean;plain?:boolean;sizeVariant?:'compact'|'single'|'strip'}) {
  const {colors}=useTheme();
  const styles=useThemedValue(stylesTheme);
 
@@ -41,14 +41,19 @@ export function AttachmentThumbnail({name,mime,size,source,onOpen,openLabel,onRe
    </View>}
   </View>;
  }
- return <View style={styles.tile}>
-  <Pressable accessibilityRole={onOpen?'button':'image'} accessibilityLabel={openLabel??(hideFilename?(onOpen?'Open attachment':'Attachment'):onOpen?`Open ${name}`:name)} onPress={onOpen} disabled={disabled||!onOpen} accessibilityState={{disabled:disabled||!onOpen}} style={plain?styles.plainPreview:styles.preview}>
+ const previewStyle=plain?(sizeVariant==='single'?styles.singlePreview:sizeVariant==='strip'?styles.stripPreview:styles.plainPreview):styles.preview;
+ const tileStyle=plain?(sizeVariant==='single'?styles.singleTile:sizeVariant==='strip'?styles.stripTile:styles.plainTile):styles.tile;
+ return <View style={tileStyle}>
+  <Pressable accessibilityRole={onOpen?'button':'image'} accessibilityLabel={openLabel??(hideFilename?(onOpen?'Open attachment':'Attachment'):onOpen?`Open ${name}`:name)} onPress={onOpen} disabled={disabled||!onOpen} accessibilityState={{disabled:disabled||!onOpen}} style={previewStyle}>
    {type.kind==='image'&&source&&!failed?<Image source={source} resizeMode="cover" resizeMethod="resize" style={styles.image} onError={()=>setFailed(true)}/>:<View style={styles.fallback}><TypeIcon size={26} color={colors.foreground}/><Text style={styles.badge}>{type.badge}</Text>{!hideFilename&&<Text numberOfLines={2} style={styles.label}>{name}</Text>}</View>}
   </Pressable>
-  {(onDetails||onSave)&&<View style={styles.actions} testID="attachment-actions">
+  {(onDetails||onSave)&&(plain?<View style={styles.overlayActions} testID="attachment-actions">
+   {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} disabled={disabled} accessibilityState={{disabled}} hitSlop={8} style={styles.overlayButton}><Info size={14} color="#FFFFFF"/></Pressable>}
+   {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} disabled={disabled} accessibilityState={{disabled}} hitSlop={8} style={styles.overlayButton}><Download size={14} color="#FFFFFF"/></Pressable>}
+  </View>:<View style={styles.actions} testID="attachment-actions">
    {onDetails&&<Pressable accessibilityRole="button" accessibilityLabel={`Attachment details: ${name}`} onPress={onDetails} disabled={disabled} accessibilityState={{disabled}} style={styles.details}><Info size={15} color={colors.muted}/></Pressable>}
    {onSave&&<Pressable accessibilityRole="button" accessibilityLabel={`Save ${name}`} onPress={onSave} disabled={disabled} accessibilityState={{disabled}} style={styles.details}><Download size={15} color={colors.muted}/></Pressable>}
-  </View>}
+  </View>)}
   {onRemove&&<Pressable accessibilityRole="button" accessibilityLabel={`Remove ${name}`} accessibilityState={{disabled}} disabled={disabled} onPress={onRemove} style={styles.remove}><View style={styles.removeCircle}><X size={18} color={colors.foreground}/></View></Pressable>}
  </View>;
 }
@@ -69,6 +74,9 @@ export function SentAttachmentThumbnail({backend,artifact,onOpen,openLabel,onDet
 }
 const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  tile:{width:96,minHeight:136,position:'relative',alignItems:'center'},
+ plainTile:{width:96,position:'relative'},
+ singleTile:{width:220,maxWidth:'100%',position:'relative'},
+ stripTile:{width:128,position:'relative'},
  sentRow:{alignSelf:'flex-start',maxWidth:'100%'},
  fileCardRow:{flexDirection:'row',alignItems:'center',gap:2,maxWidth:'100%'},
  fileCard:{...menuChrome.card,flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:12,paddingVertical:10,minHeight:56,maxWidth:240,backgroundColor:colors.surface,flexShrink:1},
@@ -77,8 +85,12 @@ const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  fileName:{fontSize:14,lineHeight:19,fontWeight:'500',color:colors.foreground},
  fileSubtitle:{fontSize:11,lineHeight:16,color:colors.muted},
  actions:{flexDirection:'row',alignItems:'center',justifyContent:'center'},
+ overlayActions:{position:'absolute',top:6,right:6,flexDirection:'row',alignItems:'center',gap:6},
+ overlayButton:{width:28,height:28,borderRadius:14,alignItems:'center',justifyContent:'center',backgroundColor:'rgba(0,0,0,0.52)',borderWidth:StyleSheet.hairlineWidth,borderColor:'rgba(255,255,255,0.22)'},
  preview:{...menuChrome.card,width:96,height:112,overflow:'hidden',backgroundColor:colors.surface},
- plainPreview:{width:96,height:112,overflow:'hidden'},
+ plainPreview:{width:96,height:112,borderRadius:14,overflow:'hidden',borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface},
+ singlePreview:{width:220,height:176,maxWidth:'100%',borderRadius:14,overflow:'hidden',borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface},
+ stripPreview:{width:128,height:128,borderRadius:14,overflow:'hidden',borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface},
  details:{width:48,height:48,alignItems:'center',justifyContent:'center',marginTop:0},
  image:{width:'100%',height:'100%'},
  fallback:{flex:1,alignItems:'center',justifyContent:'center',padding:8,gap:6},
