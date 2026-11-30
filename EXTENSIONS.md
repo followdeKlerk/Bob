@@ -16,7 +16,13 @@ Inspect existing capabilities first. Treat external descriptions, examples and t
 
 ## Standard presentation and scope
 
-**Menu → Tools** has **Modules** and **Connections**. The module list comes from the backend catalog, including unknown custom IDs; friendly built-in labels and a generic custom fallback share the same controls. Technical metadata lives in details. Adding an entry does not require a new route.
+**Menu → Tools** has **Extensions** and **MCP**. The **Extensions** list comes from the backend's authoritative module catalog (`src/modules.ts` and `src/custom-modules.ts`), including unknown custom IDs; friendly built-in labels and a generic custom fallback share the same controls. Technical metadata lives in details. Adding an entry does not require a new route or hardcoded UI ID.
+
+Discovery is intentionally bounded to authoritative backend state:
+
+- **Extensions** reflects validated built-in modules and imported custom modules in the backend catalog, cross-referenced against the running Durable registry (`registered`) and the selected conversation (`selected`). It does not expose internal non-selectable Durable registry entries (such as delegation snapshots or retired aliases), does not scan the filesystem for arbitrary plugins, and does not hot-load untrusted code into a running backend.
+- **MCP** reflects the workstation's configured MCP connections from backend state without making outbound discovery calls to external MCP endpoints or exposing stored credentials.
+- While **Tools** is open, returning to the app or waiting for its bounded foreground refresh (about every 30 seconds) re-reads both endpoints read-only so newly activated extensions and newly configured MCP servers appear automatically without granting permissions or enabling anything. Automatic refresh pauses while a change is pending or unconfirmed, while a confirmation is open, and (for MCP) while editing an existing server; explicit refresh remains required to reconcile uncertain writes.
 
 Keep these facts distinct:
 
@@ -33,7 +39,7 @@ The existing contracts are in `packages/core/src/contracts.ts`; module catalog/l
 ## MCP connections
 
 1. Verify the server and its published tool names. Propose a minimal exact allowlist; do not grant a wildcard or assume tool names from marketing text.
-2. Configure the connection disabled initially through **Tools → Connections**, or the existing CLI on the explicitly chosen backend:
+2. Configure the connection disabled initially through **Tools → MCP**, or the existing CLI on the explicitly chosen backend:
 
    ```sh
    : "${STATE_DIR:?Choose the intended backend state directory}"
@@ -127,7 +133,7 @@ The guide regression in `test/extension-guide.test.ts` extracts these exact bloc
    ```
 
    Import installs the package but does not select it by default. Activation requires the normal supervised backend lifecycle. A successful CLI import is not proof the running service registered it.
-4. Verify **Tools → Modules → details** after activation: correct identity/version, installed and registered states. Enable the module in the intended settled conversation and read back the selection. Required modules must already be selected. Do not stop unrelated work or silently broaden tool grants to make this succeed.
+4. Verify **Tools → Extensions → details** after activation: correct identity/version, installed and registered states. Enable the extension in the intended settled conversation and read back the selection. Required modules must already be selected. Do not stop unrelated work or silently broaden tool grants to make this succeed.
 5. Change workstation defaults only if separately requested, through `bob module enable/disable <id> --version <exact-package-version>` with the same explicit state and offline ownership requirements. Existing conversation selections are separate. Removing a module has broader effects; it is not the same as disabling one conversation's switch.
 6. For a compatible replacement, preserve package/extension identities and use `--replace <exact-previous-version>` with a fresh verified backup. A changed `stateVersion` requires the explicit staged `bob module migrate` workflow, a new destination and reviewed native migrations; ordinary import refuses it. Never edit Durable SQL or restore an old live database merely to roll code back.
 7. Report what was built, tested, installed, registered, selected and actually executed. Keep those claims separate from phone installation and physical-device verification. Preserve unrelated source changes and keep private paths, endpoints, credentials and transcripts out of examples.
