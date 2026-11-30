@@ -127,8 +127,8 @@ Mosh uses `nl_langinfo`, introduced at API26. Bob itself keeps its existing minS
 Other ABIs explicitly report unavailable; do not claim x86/32-bit client support.
 
 ```sh
-export ANDROID_HOME=/home/ndk/.local/android-sdk
-export JAVA_HOME=/home/ndk/.local/jdks/temurin-17
+export ANDROID_HOME=/path/to/android-sdk
+export JAVA_HOME=/path/to/jdk-17
 # Optional persistent build cache; defaults to ~/.cache/bob-terminal-native.
 export BOB_TERMINAL_BUILD_DIR=/path/to/native-build-cache
 bash apps/mobile/android/terminal/build-mosh.sh

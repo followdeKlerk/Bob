@@ -516,11 +516,11 @@ finally:
 });
 
 test('explicit local Tailscale transport binds Mosh and receipts to the phone-reachable address',async()=>{
- const f=fixture({host:'100.95.143.10',localAddresses:['127.0.0.1','100.95.143.10']});
+ const f=fixture({host:'100.64.1.10',localAddresses:['127.0.0.1','100.64.1.10']});
  try{
   const receipt=await f.manager.connect('owner','one','/tmp',randomUUID());
-  assert.equal(receipt.host,'100.95.143.10');assert.equal(receipt.port,60020);
+  assert.equal(receipt.host,'100.64.1.10');assert.equal(receipt.port,60020);
   const command=f.commands.find(c=>c.file.endsWith('/mosh-server'))!;
-  assert.equal(command.args[command.args.indexOf('-i')+1],'100.95.143.10');
+  assert.equal(command.args[command.args.indexOf('-i')+1],'100.64.1.10');
  }finally{await f.manager.close();}
 });

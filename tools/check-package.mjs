@@ -25,7 +25,8 @@ for (const path of ['dist/cli.js', 'LICENSE', 'README.md', 'INSTALL.md', 'FEATUR
 for (const {relative: path, full} of ownedPaths) {
   assert.ok(!/^(?:docs|state|\.state|\.bob|bob-state|runtime|backups|private|secrets|screenshots|recordings|captures)\//.test(path), `Private directory packaged: ${full}`);
   assert.ok(!/(?:^|\/)(?:\.env(?:\..+)?|auth\.json|credentials\.json|signing\.properties|firebase-push\.json|google-services\.json|soul\.md|SOUL\.md|core-prompt\.md)$/.test(path), `Private config packaged: ${full}`);
-  assert.ok(!/\.(?:apk|aab|keystore|jks|p12|pfx|pem|key|sqlite(?:-.*)?|db(?:-.*)?|log|tgz|backup|bak)$/.test(path), `Private or release artifact packaged: ${full}`);
+  assert.ok(!/\.(?:apk|aab|keystore|jks|p12|pfx|pem|key|sqlite(?:-.*)?|db(?:-.*)?|log|tgz|backup|bak|py[cod])$/.test(path), `Private or release artifact packaged: ${full}`);
+  assert.ok(!/(?:^|\/)__pycache__(?:\/|$)/.test(path), `Python bytecode cache packaged: ${full}`);
 }
 // Root-package guides must not depend on unshipped local documents or images.
 // Bundled workspace READMEs may target their source repository rather than this installation layout.

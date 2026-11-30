@@ -264,13 +264,13 @@ test('large text and narrow windows wrap keys into balanced rows instead of clip
 });
 
 test('header shortens only MagicDNS suffix and preserves the full hostname for accessibility',async()=>{
- expect(terminalHostname('nathan-omarchy.tail7d5b8e.ts.net')).toBe('nathan-omarchy');
+ expect(terminalHostname('workstation.tail1234.ts.net')).toBe('workstation');
  expect(terminalHostname('host.example.com')).toBe('host.example.com');
  const request=makeRequest();let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<TerminalScreen visible target={target} workstation="nathan-omarchy.tail7d5b8e.ts.net" allowed request={request} onBack={()=>{}}/>);});
+ await act(async()=>{tree=Renderer.create(<TerminalScreen visible target={target} workstation="workstation.tail1234.ts.net" allowed request={request} onBack={()=>{}}/>);});
  const header=tree.root.findAllByProps({testID:'terminal-header'})[0];
- const host=header.findAll(n=>n.props.accessibilityLabel==='nathan-omarchy.tail7d5b8e.ts.net')[0];
- expect(host.props.children).toBe('nathan-omarchy');
+ const host=header.findAll(n=>n.props.accessibilityLabel==='workstation.tail1234.ts.net')[0];
+ expect(host.props.children).toBe('workstation');
  const title=header.findAll(n=>n.props.accessibilityRole==='header')[0];
  expect(StyleSheet.flatten(title.props.style).fontSize).toBe(18);
  expect(output(tree)).not.toContain('/tmp/project');

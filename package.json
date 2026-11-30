@@ -49,7 +49,9 @@
     "install.sh",
     "FEATURES.md",
     "THIRD_PARTY_NOTICES.md",
-    "assets/learning"
+    "assets/learning",
+    "!assets/learning/**/__pycache__/**",
+    "!assets/learning/**/*.py[cod]"
   ],
   "scripts": {
     "build": "npm run build --workspaces && tsc",

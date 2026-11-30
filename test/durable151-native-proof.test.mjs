@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-const oldRoot = process.env.DURABLE150_ROOT ?? '/home/ndk/GitHub/Bob';
+const oldRoot = process.env.DURABLE150_ROOT ?? fileURLToPath(new URL('..', import.meta.url));
 const newRoot = process.env.DURABLE151_ROOT ?? fileURLToPath(new URL('..', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/durable151-native-proof.mjs', import.meta.url));
 const roots = [];
