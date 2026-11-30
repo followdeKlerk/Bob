@@ -270,7 +270,7 @@ test('Android ABI default is arm64-v8a with validated BOB_ANDROID_ABIS override 
   const gradlew=records.find(r=>r.op==='gradlew')!;
   assert.ok(gradlew.args.includes('-PreactNativeArchitectures=arm64-v8a'),gradlew.args.join(' '));
   const mobileJest=records.find(r=>r.op==='mobile-jest')!;
-  assert.deepEqual(mobileJest.args,['test','--','--maxWorkers=50%','--ci']);
+  assert.deepEqual(mobileJest.args,['test','--','--maxWorkers=2','--testTimeout=30000','--ci']);
   const backendTests=records.find(r=>r.op==='backend-tests')!;
   assert.deepEqual(backendTests.args,['run','test:run']);
   f.clear();process.env.BOB_ANDROID_ABIS='x86_64,arm64-v8a';

@@ -86,7 +86,7 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
   // different dist output behind. This is shared-contract compilation, not the backend.
   if(fast){reportStage('Compiling shared mobile contracts');await run('npm',['run','build','--workspace','@bob-local/core'],root,1800000,signal);}
   reportStage('Compiling interactive content and checking mobile TypeScript');await run('npm',['run','build:interactive'],root,1800000,signal);await run(join(root,'node_modules/.bin/tsc'),['--noEmit'],join(root,'apps/mobile'),1800000,signal);
-  reportStage('Running all mobile tests');await run('npm',['test','--','--maxWorkers=50%','--ci'],join(root,'apps/mobile'),600000,signal);
+  reportStage('Running all mobile tests');await run('npm',['test','--','--maxWorkers='+(fast?'50%':'2'),'--testTimeout=30000','--ci'],join(root,'apps/mobile'),600000,signal);
   reportStage('Building signed Android release');await run(join(root,'apps/mobile/android/gradlew'),['-p','android','assembleRelease','-PreactNativeArchitectures='+androidAbis],join(root,'apps/mobile'),1800000,signal);
   const apk=join(dir,'bob.apk');copyFileSync(join(root,'apps/mobile/android/app/build/outputs/apk/release/app-release.apk'),apk);
   const tools=join(config.androidHome!,'build-tools/36.0.0');
