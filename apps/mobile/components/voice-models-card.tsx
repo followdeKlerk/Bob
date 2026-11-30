@@ -2,6 +2,7 @@ import React,{useCallback,useEffect,useState} from 'react';
 import {Alert,DeviceEventEmitter,NativeModules,Pressable,StyleSheet,View} from 'react-native';
 import {Check,Download,Trash2,X} from 'lucide-react-native';
 import {Text} from './app-text';
+import {KineticProgressBar} from './kinetic-chrome';
 import {themed,useTheme,useThemedValue} from '../theme';
 
 type ModelInfo={
@@ -92,7 +93,10 @@ export function VoiceModelsCard(){
   ]);
  };
 
- return <View style={s.card}>
+ const anyDownloading=status.models.some(m=>m.downloading);
+
+ return <View style={[s.card,anyDownloading&&{borderColor:`${colors.accent}66`}]}>
+  <KineticProgressBar active={anyDownloading}/>
   <View style={s.header}>
    <Text typography="ui" style={s.title}>On-device neural voice models</Text>
    <Text typography="ui" style={s.subtitle}>Download compact offline models to replace Android’s stock speech engine.</Text>

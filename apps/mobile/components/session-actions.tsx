@@ -3,6 +3,7 @@ import {useOverlayHostAvailable,useRetainableOverlay,useOverlayKeyboardClearance
 import {Archive,ArchiveRestore,Edit3,Pin,PinOff,Trash2,Undo2,type LucideIcon} from 'lucide-react-native';
 import React,{useEffect,useRef,useState} from 'react';
 import {Alert,Animated,BackHandler,Keyboard,Platform,Pressable,ScrollView,StyleSheet,View} from 'react-native';
+import {IconBadge} from './kinetic-chrome';
 import {Text,TextInput} from './app-text';
 import {SectionAction,SectionActions,SectionBody} from './section-ui';
 import {SheetDragHandle,useSheetDrag} from './sheet-drag-handle';
@@ -39,7 +40,7 @@ function SessionActionsContent({session,onClose,onAction,scopeKey='standalone'}:
   <Animated.View testID="session-action-sheet" style={[s.sheet,hostAvailable&&Platform.OS==='android'&&{marginBottom:overlayKeyboard??0},sheetDrag.dragStyle]}><SheetDragHandle panHandlers={sheetDrag.panHandlers}/><SectionBody surfaceColor={colors.background} style={s.body} footer={<SectionActions overlay leading={<SectionAction label={renaming?'Cancel rename':'Close session controls'} text="Cancel" disabled={busy} onPress={()=>{close();}}/>}>{renaming&&<SectionAction label="Save conversation name" text="Save" primary busy={busy} disabled={busy||!title.trim()} onPress={()=>void perform('rename',title.trim())}/>}</SectionActions>}>{clearance=>
    <ScrollView style={s.scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content,{paddingBottom:clearance+16}]}>
    <Text typography="ui" accessibilityRole="header" style={s.title}>{renaming?'Rename conversation':session.title}</Text>
-   {renaming?<TextInput typography="ui" autoFocus accessibilityLabel="Conversation name" value={title} onChangeText={setTitle} maxLength={160} editable={!busy} style={s.input} placeholderTextColor={colors.muted}/>:options.map(({icon:Icon,...option},index)=><Pressable key={option.action} accessibilityRole="button" accessibilityLabel={option.label} accessibilityState={{disabled:busy}} disabled={busy} onPress={()=>choose(option.action)} style={[s.option,index>0&&s.divider,busy&&{opacity:0.4}]}><Icon size={22} color={option.action==='delete'?colors.danger:colors.muted}/><Text typography="ui" style={[s.optionText,option.action==='delete'&&{color:colors.danger}]}>{option.label}</Text></Pressable>)}
+   {renaming?<TextInput typography="ui" autoFocus accessibilityLabel="Conversation name" value={title} onChangeText={setTitle} maxLength={160} editable={!busy} style={s.input} placeholderTextColor={colors.muted}/>:options.map(({icon:Icon,...option},index)=><Pressable key={option.action} accessibilityRole="button" accessibilityLabel={option.label} accessibilityState={{disabled:busy}} disabled={busy} onPress={()=>choose(option.action)} style={[s.option,index>0&&s.divider,busy&&{opacity:0.4}]}><IconBadge danger={option.action==='delete'}><Icon size={18} color={option.action==='delete'?colors.danger:colors.foreground}/></IconBadge><Text typography="ui" style={[s.optionText,option.action==='delete'&&{color:colors.danger}]}>{option.label}</Text></Pressable>)}
    {!!error&&<Text typography="ui" accessibilityRole="alert" style={s.error}>{error}</Text>}
   </ScrollView>}</SectionBody></Animated.View>
  </View></MenuTheme>;

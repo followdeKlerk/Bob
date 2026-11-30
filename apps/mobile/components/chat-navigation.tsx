@@ -8,6 +8,7 @@ import {Animated,Modal,Pressable,ScrollView,StyleSheet,View} from 'react-native'
 import {SafeAreaView} from 'react-native-safe-area-context';
 const AnimatedSafeAreaView=Animated.createAnimatedComponent(SafeAreaView);
 import {Menu as NavigationMenu,SquareTerminal,NotebookPen,Monitor,Users,Wrench,Settings,ListChecks,Clock3,ArrowLeft,Check,X,type LucideIcon} from 'lucide-react-native';
+import {IconBadge} from './kinetic-chrome';
 import {Text} from './app-text';
 import type {BottomDestination} from './bottom-tabs';
 import {menuRadii,themed,useTheme,useThemedValue} from '../theme';
@@ -65,9 +66,9 @@ const NavigationContents=memo(function NavigationContents({selected,count,onClos
      <SectionBody fadeTop={false} initialFooterHeight={64} surfaceColor={colors.background} style={{flex:undefined,flexShrink:1}} footer={<SectionActions overlay leading={selected!=='Chat'?<RoundAction label="Back to chat" onPress={()=>onSelect('Chat')} icon={ArrowLeft}/>:undefined} menu={<RoundAction label="Close navigation menu" onPress={onClose} icon={X}/>}/>}>{clearance=>
      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content,{paddingBottom:clearance+12}]} style={s.scroll}>
       {destinations.map(({id,label=id,icon:Icon})=><View key={id}>{id==='Agents'&&<Text typography="ui" accessibilityRole="header" style={s.group}>Workspace</Text>}{id==='Workstations'&&<Text typography="ui" accessibilityRole="header" style={s.group}>App</Text>}<TouchTarget key={id} accessibilityRole="button" accessibilityLabel={label} accessibilityValue={id==='Agents'?{text:agentActivity}:undefined} accessibilityState={{selected:id===selected}} onPress={()=>onSelect(id)} style={[s.row,id===selected&&s.current]}>
-       <Icon size={23} color={colors.foreground}/>
+       <IconBadge active={id===selected}><Icon size={19} color={colors.foreground}/></IconBadge>
        <Text typography="ui" style={s.label}>{label}</Text>
-       {id==='Agents'&&count>0&&<Text typography="ui" accessible={false} style={s.count}>{count}</Text>}
+       {id==='Agents'&&count>0&&<View style={s.countPill}><Text typography="ui" accessible={false} style={s.count}>{count}</Text></View>}
        {id===selected&&<Check size={18} color={colors.accent}/>}
       </TouchTarget></View>)}
      </ScrollView>
@@ -84,7 +85,8 @@ const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  sheet:{...shadows.popup,width:'85%',maxWidth:380,height:'100%',backgroundColor:colors.background,borderWidth:1,borderColor:colors.border,borderTopLeftRadius:menuRadii.card,borderBottomLeftRadius:menuRadii.card},
  scroll:{flexGrow:0,flexShrink:1,minHeight:0},
  content:{paddingHorizontal:16,paddingBottom:12,gap:2},group:{paddingHorizontal:12,paddingTop:16,paddingBottom:6,color:colors.muted,fontSize:13,lineHeight:18,fontWeight:'600'},current:{backgroundColor:colors.selectedSurface,borderColor:colors.selectedBorder,borderRadius:16},
- row:{borderWidth:1,borderColor:'transparent',minHeight:56,paddingHorizontal:14,paddingVertical:14,flexDirection:'row',alignItems:'center',gap:16},
+ row:{borderWidth:1,borderColor:'transparent',minHeight:56,paddingHorizontal:12,paddingVertical:11,flexDirection:'row',alignItems:'center',gap:14},
  label:{flex:1,flexShrink:1,color:colors.foreground,fontSize:16,lineHeight:24},
- count:{color:colors.muted,fontSize:15,lineHeight:23,flexShrink:1},
+ countPill:{minWidth:26,height:24,paddingHorizontal:8,borderRadius:12,backgroundColor:`${colors.accent}1f`,borderWidth:StyleSheet.hairlineWidth,borderColor:`${colors.accent}44`,alignItems:'center',justifyContent:'center'},
+ count:{color:colors.foreground,fontSize:13,lineHeight:18,fontWeight:'600',flexShrink:1},
 }));

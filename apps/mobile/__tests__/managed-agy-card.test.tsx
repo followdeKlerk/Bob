@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {ManagedAgyControls,type ManagedAgyRun} from '../components/managed-agy-card';
+jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 const run:ManagedAgyRun={id:'run-1',role:'worker',cwd:'/synthetic/workspace',prompt:'Synthetic task',status:'running',output:'partial output',progress:'Waiting for permission',expiresAt:Date.now()+900000,canRespond:true,approval:{id:'approval-1',kind:'permission',details:'<script>untrusted</script>',status:'pending',expiresAt:Date.now()+180000,options:[{optionId:'opaque-allow',name:'Allow exact edit',kind:'allow_once'},{optionId:'opaque-deny',name:'Deny exact edit',kind:'reject_once'},{optionId:'opaque-always',name:'Allow all',kind:'allow_always'}]}};
 test('arrival never approves; exact offered one-time option is sent once, broad permissions disabled',async()=>{
  let tree!:Renderer.ReactTestRenderer,release!:(value:unknown)=>void;const respond=jest.fn(()=>new Promise(resolve=>{release=resolve;}));

@@ -128,7 +128,7 @@ export function SettingsRow({title,label=title,icon:Icon,onPress,disabled=false,
  const off=disabled||loading,trailing=valuePlacement==='trailing';
  return <TouchTarget accessibilityRole={checked===undefined?"button":"switch"} accessibilityLabel={label} accessibilityValue={trailing&&value?{text:value}:undefined} accessibilityState={{disabled:off,busy:loading,...(checked===undefined?{}:{checked})}} disabled={off} onPress={onPress} style={[s.row,off&&{opacity:.4}]}>
   {separator&&<View testID="settings-row-separator" pointerEvents="none" accessible={false} style={s.rowSeparator}/>}
-  <View pointerEvents="none" style={s.rowIcon}><Icon size={23} color={colors.foreground}/></View>
+  <View pointerEvents="none" style={s.rowIcon}><Icon size={19} color={colors.foreground}/></View>
   <View style={[s.rowText,trailing&&s.rowTextTrailing]}><Text typography="ui" style={[s.rowTitle,trailing&&s.rowTitleTrailing]}>{title}</Text>{!!value&&<Text typography="ui" style={[s.value,trailing&&s.valueTrailing]}>{value}</Text>}</View>
   <View pointerEvents="none" style={s.rowAccessory}>{loading?<ActivityIndicator size="small" color={colors.accent}/>:checked===undefined?<ChevronRight size={18} color={colors.muted}/>:<View style={[s.switch,{backgroundColor:checked?colors.accent:colors.border,alignItems:checked?'flex-end':'flex-start'}]}><View style={[s.thumb,{backgroundColor:checked?colors.onAccent:colors.foreground}]}/></View>}</View>
  </TouchTarget>;
@@ -151,7 +151,7 @@ const sTheme=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
  groupBody:{...menuChrome.card,paddingHorizontal:16,paddingVertical:4,gap:0},
  row:{position:'relative',flexDirection:'row',alignItems:'center',gap:12,minHeight:60,paddingVertical:14,paddingHorizontal:0},
  rowSeparator:{position:'absolute',top:0,left:44,right:0,height:StyleSheet.hairlineWidth,backgroundColor:colors.subtle},
- rowIcon:{width:28,minHeight:32,alignItems:'center',justifyContent:'center',flexShrink:0},
+ rowIcon:{width:34,height:34,borderRadius:10,backgroundColor:colors.iconSurface,borderWidth:StyleSheet.hairlineWidth,borderColor:`${colors.border}55`,alignItems:'center',justifyContent:'center',flexShrink:0},
  rowAccessory:{flexShrink:0,alignItems:'center',justifyContent:'center'},
  rowText:{flex:1,minWidth:0,gap:4},rowTextTrailing:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8},
  rowTitle:{color:colors.foreground,fontSize:16,lineHeight:24},rowTitleTrailing:{flexGrow:1,flexShrink:1},

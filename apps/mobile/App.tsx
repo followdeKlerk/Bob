@@ -68,6 +68,7 @@ import {workstationLabel,cleanWorkstationAlias} from './workstation-label';
 import {WorkstationAliasEditor} from './components/workstation-alias-editor';
 import {useAgentOverview,type AgentSession,type OverviewAgent,type SessionFilter} from './use-agent-overview';
 import {BuildCard,BuildUpdateIndicator,type UpdateIndicatorState} from './components/build-card';
+import {KineticProgressBar} from './components/kinetic-chrome';
 import {LiveStatus} from './components/live-status';
 import {HindsightActivity,AgentReportActivity,LearningActivity} from './components/passive-activity';
 import {useBuildStatus} from './use-build-status';
@@ -1300,13 +1301,14 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               <IconButton icon={ArrowLeft} label="Back to Sessions" onPress={goSessions}/>
             </View>
             {ordinaryChat&&busy&&hasDraft&&composerReady&&!pending&&!voiceGeometry.constrained&&<View pointerEvents="box-none" style={{flexDirection:'row',justifyContent:'flex-end',paddingRight:4,paddingBottom:6}}>
-              <TouchTarget testID="composer-btw-pill" accessibilityRole="button" accessibilityLabel="Send as BTW side chat" hitSlop={6} onPress={()=>{const text=draft.trim();Keyboard.dismiss();setDraft('');setBtwIntent({scope,id:uuid(),text});setBtwOpen(true);}} style={{flexDirection:'row',alignItems:'center',gap:6,minHeight:32,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,...shadows.floating}}>
+              <TouchTarget testID="composer-btw-pill" accessibilityRole="button" accessibilityLabel="Send as BTW side chat" hitSlop={6} onPress={()=>{const text=draft.trim();Keyboard.dismiss();setDraft('');setBtwIntent({scope,id:uuid(),text});setBtwOpen(true);}} style={{flexDirection:'row',alignItems:'center',gap:6,minHeight:32,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:colors.surface,borderWidth:1,borderColor:`${colors.accent}66`,...shadows.floating}}>
                 <Text typography="ui" style={{fontSize:12,lineHeight:16,fontWeight:'600',color:colors.accent}}>BTW</Text>
                 <Text typography="ui" style={{fontSize:12,lineHeight:16,color:colors.muted}}>Side chat</Text>
               </TouchTarget>
             </View>}
             <View ref={plusMenuAnchor} collapsable={false} testID="composer-row" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerRowHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={styles.composerRow}>
-            <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&styles.composerCapsuleCompact]}>
+            <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&styles.composerCapsuleCompact,showStop&&{borderColor:`${colors.accent}66`}]}>
+              <KineticProgressBar testID="composer-working-bar" active={showStop} inset={22}/>
               {attachments.length>0&&<ScrollView testID="draft-attachment-previews" accessibilityElementsHidden={boundedComposer&&voiceGeometry.attachmentHeight===0} importantForAccessibility={boundedComposer&&voiceGeometry.attachmentHeight===0?'no-hide-descendants':'auto'} style={{maxHeight:boundedComposer?voiceGeometry.attachmentHeight:136,overflow:'hidden'}} keyboardShouldPersistTaps="handled"><ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:10,padding:12}} style={{maxHeight:136}}>
                 {attachments.map(file=><AttachmentThumbnail key={file.id} name={file.name} mime={file.mime} source={file.drawingData?{uri:file.drawingData}:{uri:file.uri}} onOpen={file.drawingData&&ordinaryChat?()=>{setDrawingEditor(true);}:undefined} disabled={!ordinaryChat||!!pending} onRemove={()=>{
                   const current=scope;
@@ -1638,7 +1640,7 @@ const stylesTheme = themed(({colors,menuChrome,shadows})=>StyleSheet.create({
   composerCompact:{paddingHorizontal:12,paddingBottom:12},
   composerHeading:{minHeight:48,flexDirection:'row',alignItems:'center',gap:8,paddingRight:4},
   composerRow:{flexDirection:'row',alignItems:'flex-end'},
-  composerCapsule:{...shadows.floating,flex:1,minWidth:0,padding:8,borderRadius:26,borderWidth:1,borderColor:colors.border,backgroundColor:colors.composer,gap:4},
+  composerCapsule:{...shadows.floating,position:'relative',flex:1,minWidth:0,padding:8,borderRadius:26,borderWidth:1,borderColor:colors.border,backgroundColor:colors.composer,gap:4},
   composerCapsuleCompact:{padding:0,gap:0},
   input:{...menuChrome.input,color:colors.foreground,fontSize:15,padding:14,minHeight:50,borderRadius:14,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface},
   row:{flexDirection:'row',gap:8,flexWrap:'wrap'},

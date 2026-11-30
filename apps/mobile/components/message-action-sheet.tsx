@@ -6,6 +6,7 @@ import {useOverlayHost} from './overlay-host';
 import {useModalTransition} from './modal-transition';
 import {SheetDragHandle,useSheetDrag} from './sheet-drag-handle';
 import {SectionAction,SectionActions,SectionBody} from './section-ui';
+import {IconBadge} from './kinetic-chrome';
 import {Text} from './app-text';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {formatChatDateLabel} from '../transcript-layout';
@@ -58,7 +59,7 @@ function MessageActionSheetContent({target,onClose,onBtw}:{target?:BubbleActionT
    <SectionBody surfaceColor={colors.background} style={s.body} footer={<SectionActions overlay leading={<SectionAction label="Close message actions" text="Cancel" onPress={onClose}/>}/>}>{clearance=>
     <ScrollView style={s.scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.content,{paddingBottom:clearance+12}]}>
      {!!timeLabel&&<Text typography="ui" style={s.time}>{timeLabel}</Text>}
-     {options.map(({label,icon:Icon,onPress},index)=><Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={[s.option,index>0&&s.divider]}><Icon size={21} color={colors.muted}/><Text typography="ui" style={s.optionText}>{label}</Text></Pressable>)}
+     {options.map(({label,icon:Icon,onPress},index)=><Pressable key={label} accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={[s.option,index>0&&s.divider]}><IconBadge><Icon size={18} color={colors.foreground}/></IconBadge><Text typography="ui" style={s.optionText}>{label}</Text></Pressable>)}
     </ScrollView>
    }</SectionBody>
   </Animated.View>
