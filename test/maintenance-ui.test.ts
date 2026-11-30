@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,symlinkSync,chmo
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {MaintenanceStore,compatibilityFingerprint,type MaintenanceConfig,type Release} from '../src/maintenance.js';
-import {buildRelease} from '../src/maintenance-build.js';
+import {buildRelease,resolveAndroidAbis} from '../src/maintenance-build.js';
 import {sourceManifest,sameManifest,uiFastPath,createUiBaseline,uiBaselineKey,mobilePackageVersion,type UiBaseline} from '../src/maintenance-ui.js';
 
 function fixture(){
@@ -123,9 +123,13 @@ function builderFixture(){
 const fs=require('node:fs'),path=require('node:path');
 const root=${JSON.stringify(f.root)},control=${JSON.stringify(control)},commands=${JSON.stringify(commands)};
 const cmd=path.basename(process.argv[1]),args=process.argv.slice(2),cwd=process.cwd(),mobile=cwd===path.join(root,'apps/mobile');
-const op=cmd==='npm'?(args[0]==='test'?(mobile?'mobile-jest':'backend-tests'):args[0]==='run'?(args.includes('--workspace')?'core-build':args[1]):args[0]):cmd;
-fs.appendFileSync(commands,JSON.stringify({cmd,args,cwd,op})+'\\n');
+const op=cmd==='npm'?(args[0]==='test'?(mobile?'mobile-jest':'backend-tests'):args[0]==='run'?(args.includes('--workspace')?'core-build':args[1]==='test:run'?'backend-tests':args[1]):args[0]):cmd;
 const settings=JSON.parse(fs.readFileSync(control,'utf8'));
+const started=Date.now();
+const delay=settings.delay?.[op]??0;
+if(delay>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,delay);
+const ended=Date.now();
+fs.appendFileSync(commands,JSON.stringify({cmd,args,cwd,op,started,ended})+'\\n');
 if(settings.fail===op)process.exit(23);
 if(op==='core-build'){
  const contracts=path.join(root,'packages/core/dist/contracts.js');fs.mkdirSync(path.dirname(contracts),{recursive:true});fs.writeFileSync(contracts,'// rebuilt shared contracts');
@@ -162,6 +166,7 @@ if(cmd==='npm'&&args[0]==='ci'){
  return {...f,store,control,
   settings(value:unknown){writeFileSync(control,JSON.stringify(value));},
   clear(){writeFileSync(commands,'');},
+  records(){return readFileSync(commands,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line) as {cmd:string;args:string[];cwd:string;op:string;started:number;ended:number});},
   operations(){return readFileSync(commands,'utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line).op as string);},
   async build(target:'android'|'all'|'backend'='android'){
    const job=store.enqueue({id:'job-'+(++serial),action:'build',target});return {job,release:await buildRelease(home,config,store,job)};
@@ -249,5 +254,50 @@ test('backend-only success and manifest uncertainty do not seed a UI baseline',a
   symlinkSync(f.release.cli,join(f.root,'tools/uncertain-link'));
   const built=await f.build();assert.equal(f.store.job(built.job.id)?.validation?.lane,'full');assert.match(f.store.job(built.job.id)!.validation!.reason,/manifest unavailable/);
   assert.equal(f.store.get(uiBaselineKey),undefined);assert.ok(f.operations().includes('mobile-jest'));
+ }finally{f.close();}
+});
+
+test('Android ABI default is arm64-v8a with validated BOB_ANDROID_ABIS override and parallel mobile Jest / test:run',async()=>{
+ assert.equal(resolveAndroidAbis(undefined),'arm64-v8a');
+ assert.equal(resolveAndroidAbis(''),'arm64-v8a');
+ assert.equal(resolveAndroidAbis('x86_64, arm64-v8a, x86_64'),'x86_64,arm64-v8a');
+ for(const bad of ['mips','arm64-v8a,',',arm64-v8a','arm64-v8a,,x86_64','arm64-v8a;rm -rf /'])assert.throws(()=>resolveAndroidAbis(bad),/Invalid BOB_ANDROID_ABIS/);
+ const previous=process.env.BOB_ANDROID_ABIS;
+ const f=builderFixture();try{
+  delete process.env.BOB_ANDROID_ABIS;
+  await f.build();
+  const records=f.records();
+  const gradlew=records.find(r=>r.op==='gradlew')!;
+  assert.ok(gradlew.args.includes('-PreactNativeArchitectures=arm64-v8a'),gradlew.args.join(' '));
+  const mobileJest=records.find(r=>r.op==='mobile-jest')!;
+  assert.deepEqual(mobileJest.args,['test','--','--maxWorkers=50%','--ci']);
+  const backendTests=records.find(r=>r.op==='backend-tests')!;
+  assert.deepEqual(backendTests.args,['run','test:run']);
+  f.clear();process.env.BOB_ANDROID_ABIS='x86_64,arm64-v8a';
+  await f.build();
+  assert.ok(f.records().find(r=>r.op==='gradlew')!.args.includes('-PreactNativeArchitectures=x86_64,arm64-v8a'));
+  process.env.BOB_ANDROID_ABIS='invalid-abi';
+  await assert.rejects(f.build(),/Invalid BOB_ANDROID_ABIS/);
+ }finally{
+  if(previous===undefined)delete process.env.BOB_ANDROID_ABIS;else process.env.BOB_ANDROID_ABIS=previous;
+  f.close();
+ }
+});
+
+test('full Android build runs backend and Android lanes in parallel after npm run build',async()=>{
+ const f=builderFixture();try{
+  const stages:string[]=[];
+  const origPatch=f.store.patch.bind(f.store);
+  f.store.patch=(id,change)=>{if(change.stage)stages.push(change.stage);return origPatch(id,change);};
+  f.settings({delay:{'backend-tests':200,'build:interactive':200}});
+  await f.build('all');
+  const records=f.records();
+  const buildRec=records.find(r=>r.op==='build')!;
+  const backendRec=records.find(r=>r.op==='backend-tests')!;
+  const androidRec=records.find(r=>r.op==='build:interactive')!;
+  assert.ok(buildRec.ended<=backendRec.started,'npm run build completes before backend lane');
+  assert.ok(buildRec.ended<=androidRec.started,'npm run build completes before Android lane');
+  assert.ok(backendRec.started<androidRec.ended&&androidRec.started<backendRec.ended,'backend and Android lanes overlap in time');
+  assert.ok(stages.some(s=>s.includes('Backend:')&&s.includes('Android:')),'parallel lane stages are reported truthfully');
  }finally{f.close();}
 });

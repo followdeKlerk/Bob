@@ -1,16 +1,43 @@
-import {spawn} from 'node:child_process';
-import {readFileSync,writeFileSync,mkdirSync,openSync,closeSync,copyFileSync,statSync,cpSync,lstatSync,existsSync} from 'node:fs';
+import {spawn,execFileSync} from 'node:child_process';
+import {readFileSync,writeFileSync,mkdirSync,openSync,closeSync,copyFileSync,statSync,cpSync,lstatSync,existsSync,rmSync,renameSync} from 'node:fs';
 import {join,dirname} from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {MaintenanceStore,sourceFingerprint,compatibilityFingerprint,type MaintenanceConfig,type UpdateJob,type Release} from './maintenance.js';
 import {assertBridgeBuild,type SupervisorEvidence} from './maintenance-migration.js';
 import {sourceManifest,sameManifest,uiFastPath,uiBaselineKey,createUiBaseline,mobilePackageVersion,type SourceManifest,type UiBaseline} from './maintenance-ui.js';
+
+const allowedAndroidAbis=new Set(['armeabi-v7a','arm64-v8a','x86','x86_64']);
+
+export function resolveAndroidAbis(raw=process.env.BOB_ANDROID_ABIS):string{
+ const value=(raw??'').trim()||'arm64-v8a';
+ const abis=value.split(',').map(part=>part.trim());
+ if(abis.some(abi=>!allowedAndroidAbis.has(abi)))throw Error(`Invalid BOB_ANDROID_ABIS "${value}"; allowed: armeabi-v7a,arm64-v8a,x86,x86_64`);
+ return [...new Set(abis)].join(',');
+}
+
+function copyNodeModules(source:string,destination:string){
+ rmSync(destination,{recursive:true,force:true});
+ try{execFileSync('cp',['-a','--reflink=auto',source,destination],{stdio:'ignore'});}
+ catch{rmSync(destination,{recursive:true,force:true});cpSync(source,destination,{recursive:true,verbatimSymlinks:true});}
+}
+
 export async function buildRelease(home:string,config:MaintenanceConfig,store:MaintenanceStore,job:UpdateJob):Promise<Release>{
  const root=config.sourceRoot,dir=join(home,'releases',job.id);mkdirSync(dir,{recursive:true,mode:0o700});
  const log=join(dir,'build.log'),env={...process.env,PATH:[config.javaHome?join(config.javaHome,'bin'):'',dirname(config.node),process.env.PATH].filter(Boolean).join(':'),JAVA_HOME:config.javaHome,ANDROID_HOME:config.androidHome,BOB_SIGNING_PROPERTIES:config.signingProperties};
- const run=async(command:string,args:string[],cwd=root,timeout=1800000)=>{
+ const run=async(command:string,args:string[],cwd=root,timeout=1800000,signal?:AbortSignal)=>{
+  if(signal?.aborted)throw Error(`${command.split('/').pop()} aborted; private build log: ${log}`);
   const fd=openSync(log,'a',0o600);let output='';
-  try{await new Promise<void>((resolve,reject)=>{const child=spawn(command,args,{cwd,env,stdio:['ignore','pipe',fd],detached:true});const timer=setTimeout(()=>{try{process.kill(-child.pid!,'SIGTERM');}catch{}},timeout);child.stdout!.on('data',chunk=>{const text=String(chunk);if(output.length<1048576)output+=text;writeFileSync(fd,text);});child.once('error',error=>{clearTimeout(timer);reject(error);});child.once('exit',(code,signal)=>{clearTimeout(timer);code===0?resolve():reject(Error(`${command.split('/').pop()} failed (${code??signal}); private build log: ${log}`));});});}finally{closeSync(fd);}return output;
+  try{await new Promise<void>((resolve,reject)=>{
+   const child=spawn(command,args,{cwd,env,stdio:['ignore','pipe',fd],detached:true});
+   const terminate=()=>{try{process.kill(-child.pid!,'SIGTERM');}catch{}};
+   const onAbort=()=>terminate();
+   signal?.addEventListener('abort',onAbort,{once:true});
+   const timer=setTimeout(terminate,timeout);
+   const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);};
+   child.stdout!.on('data',chunk=>{const text=String(chunk);if(output.length<1048576)output+=text;writeFileSync(fd,text);});
+   child.once('error',error=>{cleanup();reject(error);});
+   child.once('exit',(code,exitSignal)=>{cleanup();code===0?resolve():reject(Error(`${command.split('/').pop()} failed (${code??exitSignal}); private build log: ${log}`));});
+  });}finally{closeSync(fd);}return output;
  };
  const stage=(text:string)=>store.patch(job.id,{status:'building',stage:text});
  stage('Checking source and release compatibility');
@@ -19,8 +46,10 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
  if(active?.compatibility&&active.compatibility!==compatibility)assertBridgeBuild(active,{compatibility,durableVersion},store.get<SupervisorEvidence>('supervisorEvidence'));
  else if(durableVersion!=='1.4.0'&&durableVersion!==active?.durableVersion)throw Error('Unrecognized Durable package transition');
  const android=job.target!=='backend';
+ let androidAbis='arm64-v8a';
  if(android){
   if(!config.javaHome||!config.androidHome||!config.signingProperties||!config.referenceApk)throw Error('Android build/signing configuration missing');
+  androidAbis=resolveAndroidAbis();
   const gradlePath=join(root,'apps/mobile/android/app/build.gradle');let gradle=readFileSync(gradlePath,'utf8');
   const code=Number(gradle.match(/versionCode\s+(\d+)/)?.[1]),version=gradle.match(/versionName\s+"([^"]+)"/)?.[1];
   if(!Number.isInteger(code)||!version||!/^\d+\.\d+\.\d+$/.test(version))throw Error('Invalid Android version metadata');
@@ -35,43 +64,69 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
  const decision=uiFastPath(job.target,root,manifest,baseline,baseline?.releaseId?store.get<Release>('release:'+baseline.releaseId):undefined,active);
  const fast=decision.eligible;
  store.patch(job.id,{validation:{lane:fast?'ui-fast':'full',reason:decision.reason,baselineId:decision.baselineId,changedFiles:decision.changedFiles}});
- if(!fast){
-  stage('Compiling backend');await run('npm',['run','build']);
-  stage('Running automated backend checks');await run('npm',['test'],root,600000);
- }
  const release:Release={id:job.id,cli:fast?active!.cli:'',sourceHash,compatibility,durableVersion};
- if(android){
+ const backendLane=async(reportStage:(text:string)=>void,signal?:AbortSignal)=>{
+  reportStage('Running automated backend checks');await run('npm',['run','test:run'],root,600000,signal);
+  reportStage('Packaging isolated backend release');
+  const packageManifest=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
+  await run('npm',['pack','--silent','--pack-destination',dir],root,1800000,signal);
+  const archive=join(dir,'bob-local-cli-'+packageManifest.version+'.tgz'),installation=join(dir,'installation');
+  const packageRoot=await installLockedRuntime({sourceRoot:root,archive,installation,cacheDir:join(home,'runtime-cache'),run:(command,args,cwd,timeout)=>run(command,args,cwd,timeout,signal)});
+  const pkgManifest=JSON.parse(readFileSync(join(packageRoot,'package.json'),'utf8'));
+  if(pkgManifest.name!=='@bob-local/cli'||pkgManifest.dependencies?.['@earendil-works/pi-durable']!==durableVersion)throw Error('Native Durable package identity mismatch');
+  release.cli=join(packageRoot,'dist/cli.js');
+  reportStage('Checking installed package in a disposable state');
+  await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'setup','--cwd',dir],root,60000,signal);
+  await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'doctor'],root,60000,signal);
+  await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'module','list'],root,60000,signal);
+ };
+ const androidLane=async(reportStage:(text:string)=>void,signal?:AbortSignal)=>{
   // Mobile's src/contracts.ts imports generated @bob-local/core/contracts.
   // Rebuild even with unchanged source: a previous backend build may have left
   // different dist output behind. This is shared-contract compilation, not the backend.
-  if(fast){stage('Compiling shared mobile contracts');await run('npm',['run','build','--workspace','@bob-local/core']);}
-  stage('Compiling interactive content and checking mobile TypeScript');await run('npm',['run','build:interactive']);await run(join(root,'node_modules/.bin/tsc'),['--noEmit'],join(root,'apps/mobile'));
-  stage('Running all mobile tests');await run('npm',['test','--','--runInBand','--ci'],join(root,'apps/mobile'),600000);
-  stage('Building signed Android release');await run(join(root,'apps/mobile/android/gradlew'),['-p','android','assembleRelease','-PreactNativeArchitectures=x86_64,arm64-v8a'],join(root,'apps/mobile'));
+  if(fast){reportStage('Compiling shared mobile contracts');await run('npm',['run','build','--workspace','@bob-local/core'],root,1800000,signal);}
+  reportStage('Compiling interactive content and checking mobile TypeScript');await run('npm',['run','build:interactive'],root,1800000,signal);await run(join(root,'node_modules/.bin/tsc'),['--noEmit'],join(root,'apps/mobile'),1800000,signal);
+  reportStage('Running all mobile tests');await run('npm',['test','--','--maxWorkers=50%','--ci'],join(root,'apps/mobile'),600000,signal);
+  reportStage('Building signed Android release');await run(join(root,'apps/mobile/android/gradlew'),['-p','android','assembleRelease','-PreactNativeArchitectures='+androidAbis],join(root,'apps/mobile'),1800000,signal);
   const apk=join(dir,'bob.apk');copyFileSync(join(root,'apps/mobile/android/app/build/outputs/apk/release/app-release.apk'),apk);
   const tools=join(config.androidHome!,'build-tools/36.0.0');
   const certificate=(text:string)=>text.match(/Signer #1 certificate SHA-256 digest: ([a-f0-9]+)/)?.[1];
-  stage('Verifying package identity, upgrade version and signing certificate');
-  const signer=certificate(await run(join(tools,'apksigner'),['verify','--print-certs',apk]));
-  const referenceSigner=certificate(await run(join(tools,'apksigner'),['verify','--print-certs',config.referenceApk!]));
+  reportStage('Verifying package identity, upgrade version and signing certificate');
+  const signer=certificate(await run(join(tools,'apksigner'),['verify','--print-certs',apk],root,1800000,signal));
+  const referenceSigner=certificate(await run(join(tools,'apksigner'),['verify','--print-certs',config.referenceApk!],root,1800000,signal));
   if(!signer||signer!==referenceSigner)throw Error('Android signing identity changed');
-  const metadata=await run(join(tools,'aapt'),['dump','badging',apk]);
+  const metadata=await run(join(tools,'aapt'),['dump','badging',apk],root,1800000,signal);
   const match=metadata.match(/package: name='com\.bobmobile' versionCode='(\d+)' versionName='([^']+)'/);
   if(!match||Number(match[1])<=(store.get<Release>('latestApk')?.apk?.versionCode??0))throw Error('APK is not an in-place Bob upgrade');
   release.apk={path:apk,sha256:createHash('sha256').update(readFileSync(apk)).digest('hex'),size:statSync(apk).size,versionCode:Number(match[1]),versionName:match[2]!,signer};
- }
+ };
  if(!fast){
- stage('Packaging isolated backend release');
- const packageManifest=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
- await run('npm',['pack','--silent','--pack-destination',dir]);
- const archive=join(dir,'bob-local-cli-'+packageManifest.version+'.tgz'),installation=join(dir,'installation');
- const packageRoot=await installLockedRuntime({sourceRoot:root,archive,installation,run});const manifest=JSON.parse(readFileSync(join(packageRoot,'package.json'),'utf8'));
- if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!==durableVersion)throw Error('Native Durable package identity mismatch');
- release.cli=join(packageRoot,'dist/cli.js');
- stage('Checking installed package in a disposable state');
- await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'setup','--cwd',dir],root,60000);
- await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'doctor'],root,60000);
- await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'module','list'],root,60000);
+  stage('Compiling backend');await run('npm',['run','build']);
+ }
+ if(android&&!fast){
+  const abort=new AbortController();
+  const lanes:{backend?:string;android?:string}={};
+  const laneStage=(lane:'backend'|'android',text?:string)=>{
+   if(text===undefined)delete lanes[lane];else lanes[lane]=text;
+   const activeStages=[lanes.backend?`Backend: ${lanes.backend}`:'',lanes.android?`Android: ${lanes.android}`:''].filter(Boolean);
+   if(activeStages.length)stage(activeStages.join(' | '));
+  };
+  let firstError:unknown;
+  const runLane=async(lane:'backend'|'android',work:()=>Promise<void>)=>{
+   try{await work();}
+   catch(error){if(firstError===undefined)firstError=error;abort.abort();throw error;}
+   finally{laneStage(lane,undefined);}
+  };
+  const results=await Promise.allSettled([
+   runLane('backend',()=>backendLane(text=>laneStage('backend',text),abort.signal)),
+   runLane('android',()=>androidLane(text=>laneStage('android',text),abort.signal)),
+  ]);
+  if(firstError!==undefined)throw firstError;
+  for(const result of results)if(result.status==='rejected')throw result.reason;
+ }else if(android){
+  await androidLane(stage);
+ }else{
+  await backendLane(stage);
  }
  if(sourceFingerprint(root)!==sourceHash)throw Error('Source changed during build; candidate not published. Finish editing and request a new build.');
  if(manifest){
@@ -91,7 +146,7 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
 /** Install the packed executable with the reviewed lock, never resolve a new
  * dependency graph around a tarball. npm pack omits package-lock.json and bundles
  * workspaces under node_modules; restore their declared layout before npm ci. */
-export async function installLockedRuntime({sourceRoot,archive,installation,run}:{sourceRoot:string;archive:string;installation:string;run:(command:string,args:string[],cwd:string,timeout:number)=>Promise<unknown>}):Promise<string>{
+export async function installLockedRuntime({sourceRoot,archive,installation,run,cacheDir}:{sourceRoot:string;archive:string;installation:string;run:(command:string,args:string[],cwd:string,timeout:number)=>Promise<unknown>;cacheDir?:string}):Promise<string>{
  const root=join(installation,'node_modules/@bob-local/cli');mkdirSync(root,{recursive:true,mode:0o700});
  await run('tar',['--extract','--gzip','--file',archive,'--strip-components=1','--directory',root],sourceRoot,60000);
  if(existsSync(join(root,'npm-shrinkwrap.json')))throw Error('Packed shrinkwrap cannot override the reviewed lock');
@@ -111,7 +166,28 @@ export async function installLockedRuntime({sourceRoot,archive,installation,run}
  }
  if(!Array.isArray(manifest.bundleDependencies)||JSON.stringify([...manifest.bundleDependencies].sort())!==JSON.stringify([...names].sort()))throw Error('Runtime workspaces must match the bundled workspace inventory');
  copyFileSync(join(sourceRoot,'package-lock.json'),join(root,'package-lock.json'));
- await run('npm',['ci','--prefer-offline','--fetch-retries=1','--fetch-timeout=30000','--ignore-scripts','--no-audit','--no-fund','--omit=dev','--prefix',root],sourceRoot,180000);
+ const lockHash=createHash('sha256').update(bytes).digest('hex');
+ const cacheKey=`${process.version}-${process.platform}-${process.arch}-${lockHash}`;
+ const entryDir=cacheDir?join(cacheDir,cacheKey):undefined;
+ const cachedModules=entryDir?join(entryDir,'node_modules'):undefined;
+ const cachedLock=entryDir?join(entryDir,'package-lock.json'):undefined;
+ const cacheHit=!!(cachedModules&&cachedLock&&existsSync(cachedModules)&&existsSync(cachedLock)&&readFileSync(cachedLock).equals(bytes)&&existsSync(join(cachedModules,'.package-lock.json')));
+ if(cacheHit){
+  copyNodeModules(cachedModules!,join(root,'node_modules'));
+ }else{
+  await run('npm',['ci','--prefer-offline','--fetch-retries=1','--fetch-timeout=30000','--ignore-scripts','--no-audit','--no-fund','--omit=dev','--prefix',root],sourceRoot,180000);
+ }
  if(!readFileSync(join(root,'package-lock.json')).equals(bytes))throw Error('Runtime installation changed the reviewed dependency lock');
+ if(!cacheHit&&entryDir&&existsSync(join(root,'node_modules','.package-lock.json'))){
+  const tmpEntry=join(cacheDir!,`.${cacheKey}.${process.pid}.${randomBytes(6).toString('hex')}`);
+  try{
+   mkdirSync(tmpEntry,{recursive:true,mode:0o700});
+   copyNodeModules(join(root,'node_modules'),join(tmpEntry,'node_modules'));
+   writeFileSync(join(tmpEntry,'package-lock.json'),bytes,{mode:0o600});
+   renameSync(tmpEntry,entryDir);
+  }catch{
+   rmSync(tmpEntry,{recursive:true,force:true});
+  }
+ }
  return root;
 }
