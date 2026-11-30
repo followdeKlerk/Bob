@@ -83,10 +83,10 @@ Install Tailscale on your phone and sign in to the same tailnet, then grab a sig
 
 | Path | Contents |
 |---|---|
-| [`src/`](src/) | Backend CLI, HTTP/SSE server, Pi Durable runtime, delegation, MCP OAuth, schedules, and self-update builder. |
-| [`packages/`](packages/) | Workspace modules (`core`, `coding`, `resources`, `subagents`, `web`, `interactive`, `peers`, `memory`). |
-| [`apps/mobile/`](apps/mobile/) | React Native Android app, native Kotlin modules (voice/Kokoro TTS, speech, files, foreground service), and Jest tests. |
-| [`test/`](test/) | Backend integration and unit tests (`npm test`). |
+| `src/` | Backend CLI, HTTP/SSE server, Pi Durable runtime, delegation, MCP OAuth, schedules, and self-update builder. |
+| `packages/` | Workspace modules (`core`, `coding`, `resources`, `subagents`, `web`, `interactive`, `peers`, `memory`). |
+| `apps/mobile/` | React Native Android app, native Kotlin modules (voice/Kokoro TTS, speech, files, foreground service), and Jest tests. |
+| `test/` | Backend integration and unit tests (`npm test`). |
 
 ## Bugs, PRs & license
 
