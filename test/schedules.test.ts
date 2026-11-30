@@ -9,6 +9,7 @@ import {randomUUID} from 'node:crypto';
 import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {Schedules,createSchedules,schedulesView,scheduleAlerts,nextScheduleTime} from '../src/schedules.js';
+import {nextCronTime,validateCron} from '../src/schedule-cron.js';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai/providers/faux';
 import {serve} from '../src/server.js';
@@ -147,4 +148,39 @@ test('schedule notification metadata obtains pending-question state independentl
   assert.equal((await scheduleAlerts(r.harness,0)).alerts[0].questionPending,false);
   assert.equal(Object.hasOwn((await r.harness.snapshot(Schedules,ctx))!.alerts[0],'questionPending'),false,'metadata does not rewrite native schedule-alert records');
  }finally{await r.close();s.close();}
+});
+
+test('timezone-aware 5-field cron skips weekends and preserves wall-clock time across DST',()=>{
+ assert.equal(validateCron('30 8 * * 1-5'),true);
+ assert.equal(validateCron('bad cron'),false);
+ // Friday 2026-03-27 09:00 CET (UTC+1) -> next weekday 08:30 in Europe/Warsaw is Monday 2026-03-30 08:30 CEST (UTC+2, i.e., 06:30Z)
+ const friday=Date.parse('2026-03-27T08:00:00Z');
+ const next=nextCronTime('30 8 * * 1-5','Europe/Warsaw',friday);
+ assert.equal(next,Date.parse('2026-03-30T06:30:00Z'));
+});
+
+test('cron schedule creation, run_now immediate trigger, and consecutive failureThreshold work end-to-end',{timeout:20000},async()=>{
+ const s=state(),models=createModels(),faux=fauxProvider({tokensPerSecond:100000});models.setProvider(faux.provider);
+ faux.setResponses([
+  fauxAssistantMessage([fauxToolCall('schedule_result',{outcome:'failed',message:'Transient blip 1'})],{stopReason:'toolUse'}),
+  fauxAssistantMessage('Done 1.'),
+  fauxAssistantMessage([fauxToolCall('schedule_result',{outcome:'failed',message:'Transient blip 2'})],{stopReason:'toolUse'}),
+  fauxAssistantMessage('Done 2.'),
+ ]);
+ const runtime=await openRuntime(s,models);
+ try{
+  const chat=await runtime.harness.createConversation({ownership:{kind:'ownerless'},agent:{model:{provider:'faux',modelId:'faux-1'}}},ctx);
+  // Create a cron job without firstRunAt and with failureThreshold: 2
+  const created=await runtime.scheduling.mutate({action:'create',title:'Weekday check',kind:'check',text:'Inspect status',timezone:'Europe/Warsaw',cron:'30 8 * * 1-5',failureThreshold:2},randomUUID(),chat.id);
+  assert.equal(created.cron,'30 8 * * 1-5');assert.equal(created.state,'active');assert.equal(typeof created.nextRunAt,'number');
+  // Trigger immediately with run_now -> 1st failure should keep job ACTIVE (threshold is 2)
+  await runtime.scheduling.mutate({action:'run_now',id:created.id,expectedRevision:created.revision},randomUUID());
+  const afterFirst=await until(()=>runtime.harness.snapshot(Schedules,ctx),v=>v?.jobs[created.id]?.runs===1&&v.jobs[created.id].history[0]?.outcome==='failed');
+  assert.equal(afterFirst!.jobs[created.id].state,'active');
+  assert.equal(afterFirst!.jobs[created.id].consecutiveFailures,1);
+  // 2nd consecutive failure hits threshold -> pauses
+  await runtime.scheduling.mutate({action:'run_now',id:created.id,expectedRevision:afterFirst!.jobs[created.id].revision},randomUUID());
+  const afterSecond=await until(()=>runtime.harness.snapshot(Schedules,ctx),v=>v?.jobs[created.id]?.runs===2&&v.jobs[created.id].state==='paused');
+  assert.equal(afterSecond!.jobs[created.id].consecutiveFailures,2);
+ }finally{await runtime.close();s.close();}
 });

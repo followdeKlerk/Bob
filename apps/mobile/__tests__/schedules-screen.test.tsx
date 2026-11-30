@@ -169,3 +169,27 @@ test('schedule filters opt into intrinsic wrapping while shared segments keep th
   expect(StyleSheet.flatten(defaultTab.props.style).flexBasis).toBeUndefined();
  }finally{await act(async()=>tree.unmount());}
 });
+
+test('cron frequency formatting, Run now action, and native Create sheet work cleanly',async()=>{
+ expect(scheduleFrequency({...job,intervalMs:undefined,cron:'0 9 * * *'})).toBe('Daily at 09:00');
+ expect(scheduleFrequency({...job,intervalMs:undefined,cron:'30 8 * * 1-5'})).toBe('Weekdays at 08:30');
+ expect(scheduleFrequency({...job,intervalMs:undefined,cron:'0 9 * * 1'})).toBe('Mon at 09:00');
+ const posts:any[]=[];
+ const request=jest.fn(async(_path:string,method?:string,body?:any)=>{
+  if(method==='POST'){posts.push(body);return {persisted:true};}
+  return {jobs:[job]};
+ });
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<SchedulesScreen visible conversationId={9} request={request} onCompose={()=>{}} onOpenChat={()=>{}}/>);});
+ try{
+  await act(async()=>press(tree,'Run now'));
+  expect(posts[0].operation).toEqual({action:'run_now',id:job.id,expectedRevision:job.revision});
+  await act(async()=>press(tree,'Create a schedule in chat'));
+  expect(tree.root.findByProps({testID:'schedule-editor-sheet'})).toBeDefined();
+  const titleInput=tree.root.findByProps({accessibilityLabel:'Schedule title'});
+  const instructionsInput=tree.root.findByProps({accessibilityLabel:'Schedule instructions'});
+  await act(async()=>{titleInput.props.onChangeText('Morning digest');instructionsInput.props.onChangeText('Summarize inbox');});
+  await act(async()=>press(tree,'Save schedule'));
+  expect(posts[1]).toMatchObject({conversationId:9,operation:{action:'create',title:'Morning digest',kind:'reminder',text:'Summarize inbox',cron:'0 9 * * *'}});
+ }finally{await act(async()=>tree.unmount());}
+});
