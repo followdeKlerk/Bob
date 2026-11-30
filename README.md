@@ -46,7 +46,16 @@ There is no hosted Bob service. The backend runs on your machine, keeps your con
 
 ### 1. Backend (Linux `x86_64`)
 
-Download and inspect the guided installer, then run it as your normal user (not `sudo`):
+Run one command as your normal user (not `sudo`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/followdeKlerk/Bob/main/install.sh | bash
+```
+
+That installs `bob`, walks you through picking an AI provider, connects Tailscale, and pops up a QR code for your phone. Afterward, run `bob extras` anytime to grab optional add-ons (Android APK QR/download, Mosh, Playwright browser, Bob modules, AGY).
+
+<details>
+<summary>Prefer to inspect the script first, or see what it does?</summary>
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fL \
@@ -57,16 +66,12 @@ bash bob-install.sh --check
 bash bob-install.sh
 ```
 
-<details>
-<summary>What the guided installer actually does</summary>
-
-- Checks existing tools and reuses a compatible Node runtime—or offers a private, checksum-verified Node install without touching your system Node.
-- Prompts before installing system packages, downloading binaries, running scripts, or touching systemd user services. No unattended "yes to everything" mode.
-- Walks through provider authentication, Tailscale HTTPS certificate setup, and a standalone background user service.
+- Checks existing tools and reuses a compatible Node runtime—or offers a private, SHA256-verified Node 24 install without touching your system Node.
+- Prompts before installing system packages, downloading binaries, building, or touching systemd user services.
+- Walks through provider login, Tailscale HTTPS, and a standalone background user service, then shows a single-use pairing QR code.
 - Preserves existing state and credentials; never silently replaces a running backend.
-- Verifies the backend over trusted HTTPS and offers a short-lived, single-use QR code for pairing your phone.
 
-After setup, rerun `bob setup --guided` anytime or run `bob doctor` for a read-only diagnostic. If you'd rather have an agent walk through setup, hand it [SETUP-AGENT.md](SETUP-AGENT.md).
+Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob status`, `bob start`/`stop`/`restart`, `bob extras`, `bob update`, and `bob advanced` for power-user plumbing. If you'd rather have an agent handle setup, hand it [SETUP-AGENT.md](SETUP-AGENT.md).
 
 </details>
 

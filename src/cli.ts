@@ -13,17 +13,18 @@ const localConfig: { state?: string; endpoint?: string; terminalHost?:string } =
   ? JSON.parse(readFileSync(configPath, "utf8")) : {};
 const cli = new Command()
   .name("bob")
-  .description("Bob — your local AI workspace. Run bob in a terminal for the interactive menu.")
+  .description("Bob — run AI agents on your Linux machine from your Android phone.\nRun `bob` in a terminal for the interactive menu, or `bob setup` to get started.")
   .option(
     "--state <directory>",
     "Isolated state directory",
     localConfig.state ?? join(homedir(), ".local/share/bob")
-  );
+  )
+  .addHelpText('after', '\nRun `bob advanced` to see power-user and plumbing commands.');
 cli.action(async()=>{
  if(!process.stdin.isTTY||!process.stdout.isTTY){cli.outputHelp();return;}
  const {menuOnTerminal}=await import('./cli-menu.js');await menuOnTerminal(resolve(cli.opts().state));
 });
-cli.command('menu').description('Open the interactive dashboard and guided setup submenus').action(async()=>{
+cli.command('menu',{hidden:true}).description('Open the interactive dashboard and guided setup submenus').action(async()=>{
  const {menuOnTerminal}=await import('./cli-menu.js');await menuOnTerminal(resolve(cli.opts().state));
 });
 const state = () => new State(resolve(cli.opts().state));
@@ -36,12 +37,13 @@ function systemctl(s: State, verb: string) {
 }
 cli
   .command("setup")
-  .description("Initialize offline configuration, or use --guided for interactive Linux installation and pairing")
-  .option("--cwd <path>", "Default working folder", process.cwd())
-  .option("--guided", "Inspect/reuse installations, configure HTTPS and user service, then offer QR pairing", false)
+  .description("Guided 3-step setup (AI provider, Tailscale, QR pairing)")
+  .option("--cwd <path>", "Initialize offline with this working folder (non-interactive)")
+  .option("--guided", "Run the interactive guided setup wizard", false)
   .action(async (o) => {
-    if(o.guided){const {setupOnTerminal}=await import('./setup-host.js');await setupOnTerminal(resolve(cli.opts().state));return;}
-    const cwd=resolve(o.cwd);
+    const runGuided=o.guided||(!o.cwd&&process.stdin.isTTY&&process.stdout.isTTY);
+    if(runGuided){const {setupOnTerminal}=await import('./setup-host.js');await setupOnTerminal(resolve(cli.opts().state));return;}
+    const cwd=resolve(o.cwd??process.cwd());
     if(!existsSync(cwd)||!statSync(cwd).isDirectory())throw Error('Working directory must be an existing directory');
     const s = state();
     s.set("cwd", cwd);
@@ -56,7 +58,7 @@ cli
     );
     s.close();
   });
-const updates=cli.command('updates').description('Install the supervised backend update service; Android signing is optional and separate');
+const updates=cli.command('updates',{hidden:true}).description('Install the supervised backend update service; Android signing is optional and separate');
 updates.command('install')
  .description('Install updates for an offline backend, or explicitly hand over its standalone user service from an independent maintenance process')
  .requiredOption('--source <directory>','Bob source checkout used for future builds')
@@ -83,7 +85,7 @@ updates.command('install')
   console.log(result.androidConfigured?'Supervised backend is ready. Android builds retain signing verification; installation still requires your approval.':'Supervised backend is ready. Android builds need Java, the Android SDK, existing signing properties and a trusted reference APK; no signing key was generated.');
  });
 cli
-  .command("provider")
+  .command("provider",{hidden:true})
   .requiredOption("--model <id>")
   .option("--provider <name>","openai or anthropic","openai")
   .description("Configure provider; read key from stdin, never argv")
@@ -107,7 +109,7 @@ cli
     console.log("Backend credential stored; live inference not yet verified.");
   });
 cli
-  .command("serve")
+  .command("serve",{hidden:true})
   .option("--host <host>", "Loopback or Tailscale IP", "127.0.0.1")
   .option("--terminal-host <ip>", "Separate local Tailscale IPv4 for Mosh behind an HTTPS proxy")
   .option("--port <port>", "Port", "49158")
@@ -151,15 +153,15 @@ async function localBackend(directory: string) {
   await verifySetupEndpoint(local.endpoint, local.backendId);
   return {backendId: local.backendId, endpoint: local.endpoint, state: directory};
 }
-cli.command('discover')
+cli.command('discover',{hidden:true})
   .description('Find and verify this user’s existing local Bob backend; does not start a runtime')
   .action(async () => {
     console.log(JSON.stringify(await localBackend(resolve(cli.opts().state))));
   });
 cli
-  .command("connect")
-  .alias("pair")
-  .description("Show a pairing invitation for a phone or desktop")
+  .command("pair")
+  .alias("connect")
+  .description("Show a QR code to pair your Android phone")
   .option("--json", "Output only the invitation JSON", false)
   .option("--local", "Use and verify the existing running local backend", false)
   .option("--endpoint <url>")
@@ -212,12 +214,12 @@ cli
       writeFileSync(configPath, JSON.stringify({ state: selectedState, endpoint: u.origin,...(localConfig.state&&resolve(localConfig.state)===selectedState&&localConfig.terminalHost?{terminalHost:localConfig.terminalHost}:{}) }, null, 2) + "\n", { mode: 0o600 });
     }
   });
-cli.command("list").action(() => {
+cli.command("list",{hidden:true}).description("List paired devices").action(() => {
   const s = state();
   console.log(JSON.stringify(s.devices(), null, 2));
   s.close();
 });
-cli.command("revoke <device>").action((id) => {
+cli.command("revoke <device>",{hidden:true}).description("Revoke a paired device").action((id) => {
   const s = state();
   s.revoke(id);
   console.log(
@@ -228,7 +230,8 @@ cli.command("revoke <device>").action((id) => {
   s.close();
 });
 cli
-  .command("service-install")
+  .command("service-install",{hidden:true})
+  .description("Write the systemd user service unit file")
   .option("--host <host>", "Bind address", "127.0.0.1")
   .option("--port <port>", "Port", "49158")
   .action((o) => {
@@ -268,8 +271,8 @@ cli
     );
     s.close();
   });
-for (const verb of ["start", "stop", "status"])
-  cli.command(verb).action(() => {
+for (const [verb,desc] of [["start","Start Bob in the background"],["stop","Stop Bob"],["restart","Restart Bob"],["status","Show Bob service status"]] as const)
+  cli.command(verb).description(desc).action(() => {
     const s = state();
     try {
       systemctl(s, verb);
@@ -277,7 +280,7 @@ for (const verb of ["start", "stop", "status"])
       s.close();
     }
   });
-cli.command('login').description('Bob-owned ChatGPT subscription OAuth; no unrelated credential import').option('--provider <id>','Supported subscription provider','openai').requiredOption('--model <id>').action(async o=>{
+cli.command('login').description('Sign in with your OpenAI ChatGPT subscription').option('--provider <id>','Supported subscription provider','openai').requiredOption('--model <id>').action(async o=>{
  const {createBackendModels}=await import('./backend-models.js');
  const s=state();
  try{
@@ -294,7 +297,7 @@ cli.command('login').description('Bob-owned ChatGPT subscription OAuth; no unrel
  }finally{s.close();}
 });
 cli.command("doctor")
- .description('Inspect existing local state without initializing it; JSON, no network or repairs')
+ .description('Check Bob health and local configuration (read-only)')
  .option('--check','Exit 1 for configuration errors (warnings alone exit 0)',false)
  .action(async o=>{
   const {diagnose}=await import('./doctor.js');
@@ -302,7 +305,49 @@ cli.command("doctor")
   console.log(JSON.stringify(report,null,2));
   if(o.check&&report.status==='error')process.exitCode=1;
  });
-cli.command("backup <destination>").action(async (path) => {
+const extras=cli.command('extras')
+ .description('Get optional extras (Android APK QR/download, Tailscale, Mosh, browser, modules, AGY)')
+ .option('--list','List extras and their status without prompting',false)
+ .option('--json','Output extras status as JSON',false)
+ .action(async o=>{
+  const {extrasOnTerminal,inspectExtras,formatExtrasList}=await import('./cli-extras.js');
+  const dir=resolve(cli.opts().state);
+  if(o.json){console.log(JSON.stringify(inspectExtras(dir),null,2));return;}
+  if(o.list){console.log(formatExtrasList(inspectExtras(dir)));return;}
+  await extrasOnTerminal(dir);
+ });
+extras.command('install <name>')
+ .description('Install or download a specific extra (apk, tailscale, mosh, browser, agy, or a module)')
+ .option('--download','For apk: also download the APK file locally',false)
+ .option('--output <path>','For apk --download: destination file path')
+ .option('-y, --yes','Skip confirmation prompt',false)
+ .action(async (name,o)=>{
+  const {installExtra}=await import('./cli-extras.js');
+  await installExtra(name,resolve(cli.opts().state),o);
+ });
+cli.command('advanced')
+ .description('List power-user and low-level plumbing commands')
+ .action(()=>{
+  console.log([
+   'Advanced / power-user commands (run `bob <command> --help` for details):',
+   '',
+   '  menu              Interactive terminal dashboard',
+   '  provider          Configure API key provider from stdin',
+   '  serve             Run the Bob HTTP/HTTPS server in the foreground',
+   '  discover          Find and verify an existing local Bob backend',
+   '  service-install   Write the systemd user service unit file',
+   '  list / revoke     List or revoke paired devices',
+   '  updates           Install supervised auto-update service',
+   '  update            Offline verified tarball release upgrade',
+   '  backup / restore  Back up or restore Bob state',
+   '  export / migrate  Export full backup or run schema migration',
+   '  mcp               Manage MCP server connections & OAuth',
+   '  module            Manage Bob runtime modules',
+   '  peer              Manage backend-to-backend peer links',
+   '  delegation        Configure subagent routing, profiles & bounds',
+  ].join('\n'));
+ });
+cli.command("backup <destination>",{hidden:true}).description("Back up Bob state").action(async (path) => {
   const {backupState}=await import("./recovery.js");
   const s = state();
   try {
@@ -311,14 +356,14 @@ cli.command("backup <destination>").action(async (path) => {
     s.close();
   }
 });
-cli.command("restore <source> <destination>").action(async (source, destination) => {
+cli.command("restore <source> <destination>",{hidden:true}).description("Restore Bob state from backup").action(async (source, destination) => {
   const {restoreState}=await import("./recovery.js");
   console.log(
     JSON.stringify(restoreState(resolve(source), resolve(destination)), null, 2)
   );
 });
 cli
-  .command("export <destination>")
+  .command("export <destination>",{hidden:true})
   .description("Full sensitive backup export; see explicit manifest coverage")
   .action(async (path) => {
     const {backupState}=await import("./recovery.js");
@@ -330,7 +375,7 @@ cli
     }
   });
 cli
-  .command("update")
+  .command("update",{hidden:true})
   .requiredOption("--version <exact>")
   .requiredOption('--package <archive>','Locally supplied release archive; never downloaded')
   .requiredOption('--sha256 <hash>','Trusted exact archive checksum')
@@ -342,9 +387,9 @@ cli
     const {updateRelease}=await import('./update.js');
     const s=state();try{console.log(JSON.stringify(await updateRelease(s,o),null,2));}finally{s.close();}
   });
-cli.command('migrate').description('Explicit control-schema migration; requires settled state and verified backup')
+cli.command('migrate',{hidden:true}).description('Explicit control-schema migration; requires settled state and verified backup')
   .requiredOption('--backup <directory>').action(async o=>{const {migrateState}=await import('./update.js');const s=state();try{console.log(JSON.stringify(await migrateState(s,resolve(o.backup))));}finally{s.close();}});
-const mcp=cli.command('mcp').description('Explicit MCP connections; credentials stay on this backend');
+const mcp=cli.command('mcp',{hidden:true}).description('Explicit MCP connections; credentials stay on this backend');
 mcp.command('list').action(async()=>{
   const {hasMcpCredential,mcpAuthType}=await import('./mcp-oauth.js');
   const s=state();try{console.log(JSON.stringify((s.get<McpConnectionConfig[]>('mcpConnections')??[]).map(c=>({...c,credentialPresent:hasMcpCredential(s,c.id,c.endpoint),authType:mcpAuthType(s,c.id,c.endpoint)})),null,2));}finally{s.close();}
@@ -408,7 +453,7 @@ for(const action of ['enable','disable','remove'] as const)mcp.command(`${action
   const {clearMcpCredentials}=await import('./mcp-oauth.js');
   McpConnection.shape.id.parse(id);const s=state();try{const entries=s.get<McpConnectionConfig[]>('mcpConnections')??[];if(!entries.some(c=>c.id===id))throw Error('Unknown MCP connection');s.set('mcpConnections',action==='remove'?entries.filter(c=>c.id!==id):entries.map(c=>c.id===id?{...c,enabled:action==='enable'}:c));if(action==='remove')clearMcpCredentials(s,id);console.log(`${action}: ${id}`);}finally{s.close();}
 });
-const modules=cli.command('module').description('Validated separate Durable packages; installation, defaults and conversation selections are distinct');
+const modules=cli.command('module',{hidden:true}).description('Validated separate Durable packages; installation, defaults and conversation selections are distinct');
 modules.command('migrate <id> <directory>').description('Explicit native document migration on a new staged state; original and backup retained').requiredOption('--replace <exact-previous-version>').requiredOption('--backup <new-directory>').requiredOption('--destination <new-directory>').option('--trust-backend-code','Explicitly trust unrestricted backend-account code',false).action(async(id,directory,o)=>{
  if(!o.trustBackendCode)throw Error('Explicit --trust-backend-code is required');
  const {migrateCustomModule}=await import('./custom-migration.js');
@@ -424,7 +469,7 @@ for(const action of ['install','remove','enable','disable'] as const)modules.com
  const {moduleCatalog,changeModule}=await import('./modules.js'),{openRuntime}=await import('./runtime.js');
  const s=state();try{if(moduleCatalog(s).find(m=>m.id===id)?.version!==o.version)throw Error('Unvalidated module version; no change made');const runtime=await openRuntime(s,undefined,undefined,{resume:false});try{console.log(JSON.stringify(await changeModule(s,runtime,action,id)));}finally{await runtime.close();}}finally{s.close();}
 });
-const peers=cli.command('peer').description('Explicit one-way backend trust; unrelated to device pairing or native child ownership');
+const peers=cli.command('peer',{hidden:true}).description('Explicit one-way backend trust; unrelated to device pairing or native child ownership');
 peers.command('list').action(async()=>{const {listPeers}=await import('./peer-config.js');const s=state();try{console.log(JSON.stringify(listPeers(s),null,2));}finally{s.close();}});
 peers.command('grant <origin-backend-id>').requiredOption('--name <name>').requiredOption('--endpoint <origin>','This destination backend HTTPS origin').requiredOption('--output <file>','New owner-only credential handoff file').option('--read <ids>','Comma-separated readable conversation IDs','').option('--message <ids>','Comma-separated writable conversation IDs','').option('--dev-loopback','Isolated loopback test only',false).action(async(peerId,o)=>{
  const {grantPeer}=await import('./peer-config.js');
@@ -433,7 +478,7 @@ peers.command('grant <origin-backend-id>').requiredOption('--name <name>').requi
 });
 peers.command('connect <handoff-file>').requiredOption('--name <name>').option('--dev-loopback','Isolated loopback test only',false).action(async(file,o)=>{const {connectPeer}=await import('./peer-config.js');const s=state();try{console.log(JSON.stringify(connectPeer(s,resolve(file),o.name,o.devLoopback)));}finally{s.close();}});
 peers.command('revoke <id>').requiredOption('--direction <direction>','inbound or outbound').action(async(id,o)=>{if(!['inbound','outbound'].includes(o.direction))throw Error('Specify inbound or outbound');const {revokePeer}=await import('./peer-config.js');const s=state();try{console.log(JSON.stringify(revokePeer(s,id,o.direction)));}finally{s.close();}});
-const delegation=cli.command('delegation').description('Bob-native Advanced Delegation; validated settings apply to new chats');
+const delegation=cli.command('delegation',{hidden:true}).description('Bob-native Advanced Delegation; validated settings apply to new chats');
 delegation.command('config').option('--show','Show configured mode/routes, never credentials').option('--set <file>','Merge a validated JSON configuration patch; - reads stdin').option('--mode <mode>','default, model_map or profile_routes').action(async o=>{
  const {describeDelegation,readDelegationConfig,saveDelegationConfig}=await import('./delegation-config.js');
  const s=state();try{

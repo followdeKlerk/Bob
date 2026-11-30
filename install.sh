@@ -57,10 +57,10 @@ confirm() {
   if ! { exec 3<>/dev/tty; } 2>/dev/null; then
     die 'An interactive terminal is required; inspect with --check, then rerun in a terminal.'
   fi
-  printf '%s [y/N] ' "$1" >&3
-  if ! IFS= read -r reply <&3; then reply=''; fi
+  printf '%s [Y/n] ' "$1" >&3
+  if ! IFS= read -r reply <&3; then reply='n'; fi
   exec 3>&-
-  case "$reply" in y|Y|yes|YES) return 0 ;; *) die 'Declined; no further changes will be made.' ;; esac
+  case "$reply" in ''|y|Y|yes|YES) return 0 ;; *) die 'Declined; no further changes will be made.' ;; esac
 }
 make_tmp() {
   if [[ -z "$tmp" ]]; then
@@ -114,23 +114,24 @@ if [[ -z "$source_override" ]] && command -v git >/dev/null 2>&1; then
   elif [[ -n "$cwd_root" ]] && is_checkout "$cwd_root"; then source_dir=$cwd_root
   fi
 fi
-say 'Bob bootstrap — trust and planned paths'
-say "Repository: $REPOSITORY (code and dependencies run with your user permissions)"
-say "Source: $source_dir (existing Bob checkout is NEVER pulled, reset or rebuilt if dist/cli.js exists)"
-say "Node: ${node:-private download required: $private_node}"
-say "Launcher: $launcher (no shell-profile edits)"
-say 'No Android SDK, Java, NDK, service installation, or global Node changes.'
+say ''
+say 'Bob Installer'
+say '-------------'
+say "  Source: $source_dir"
+say "  Node: ${node:-private download required: $private_node}"
+say "  Command: $launcher"
 missing=()
 for tool in git curl tar xz sha256sum; do
   if ! command -v "$tool" >/dev/null 2>&1; then missing+=("$tool"); fi
 done
-if ((${#missing[@]})); then say "Missing tools: ${missing[*]}"; else say 'Bootstrap tools: present'; fi
+if ((${#missing[@]})); then say "  Missing:  ${missing[*]}"; else say '  Tools:    all set'; fi
 if [[ -f "$source_dir/dist/cli.js" ]]; then
-  say 'Build: reuse existing dist/cli.js; no dependency install or build.'
+  say '  Build:    reusing existing build'
 else
-  say 'Build: npm ci, then npm run build (repository/dependency scripts; separate consent required).'
+  say '  Build:    will install dependencies and build Bob'
 fi
-if [[ -e "$launcher" || -L "$launcher" ]]; then say 'Launcher already exists; only an identical bootstrap launcher can be reused.'; fi
+if [[ -e "$launcher" || -L "$launcher" ]]; then say '  Note:     existing launcher found (reused only if identical)'; fi
+say ''
 if $check_only; then
   say 'Read-only check complete; no downloads, package installs, directories or files created.'
   exit 0
@@ -253,8 +254,13 @@ else
   (set -o noclobber; launcher_text > "$launcher") || die 'Launcher appeared during installation; refusing to overwrite.'
   chmod 755 -- "$launcher"
 fi
-say "Launcher ready: $launcher (add $HOME/.local/bin to PATH yourself if needed)."
-say 'Entering guided setup. No existing service or state has been changed by this bootstrap.'
+say "Bob installed at $launcher"
+case ":${PATH:-}:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) say "Tip: add ~/.local/bin to your PATH so you can run 'bob' anywhere:"
+     say '  export PATH="$HOME/.local/bin:$PATH"' ;;
+esac
+say 'Starting setup...'
 # exec does not run EXIT traps: remove temporary downloads before handing off.
 cleanup
 tmp=''

@@ -31,7 +31,7 @@ test('configured offline state reuses credentials and does not call configuratio
 });
 test('failed readiness cannot produce a QR or claim readiness',async()=>{
  const f=fixture();f.port.verify=async()=>{throw Error('TLS failed');};
- await assert.rejects(guidedSetup('/state',f.port),/TLS failed/);assert.ok(!f.calls.includes('pair'));assert.ok(!f.messages.some(s=>s.startsWith('Backend identity and trusted')));
+ await assert.rejects(guidedSetup('/state',f.port),/TLS failed/);assert.ok(!f.calls.includes('pair'));assert.ok(!f.messages.some(s=>s.startsWith('Bob is up and reachable')));
 });
 for(const step of ['network','service'] as const)test(`declining ${step} preserves partial configuration but does not verify/pair`,async()=>{
  const f=fixture();if(step==='network')f.port.prepareNetwork=async()=>undefined;else f.port.startService=async()=>false;
@@ -47,8 +47,8 @@ test('an incomplete credential step does not advance or silently retry',async()=
 });
 
 test('new setup reports ordered progress steps without changing effect boundaries',async()=>{
- const f=fixture();const steps:number[]=[];f.port.step=(number,total,title)=>{assert.equal(total,6);assert.ok(title);steps.push(number);};
- await guidedSetup('/state',f.port);assert.deepEqual(steps,[1,2,3,4,5,6]);
+ const f=fixture();const steps:number[]=[];f.port.step=(number,total,title)=>{assert.equal(total,3);assert.ok(title);steps.push(number);};
+ await guidedSetup('/state',f.port);assert.deepEqual(steps,[1,2,3]);
 });
 
 test('running standalone setup explicitly explains that pairing does not install updates',async()=>{

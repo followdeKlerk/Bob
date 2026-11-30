@@ -15,38 +15,38 @@ export type SetupPort={
 };
 /** Effects are explicit ports: the wizard never treats a failed/partial step as readiness. */
 export async function guidedSetup(defaultState:string,port:SetupPort){
- port.say('Bob guided setup — Linux backend with supervised updates. Android build tools are optional and are not required for backend updates.\nAgents run with this OS account’s permissions; model providers receive prompts and may charge for use.\nExisting state, credentials and services are preserved. No live model request is sent by this wizard.');
- port.step?.(1,6,'Inspect backend');
- const state=resolve(await port.ask('Backend state directory',defaultState));
+ port.say('Welcome to Bob setup.\nBob runs on this Linux machine under your user account and talks to your own AI providers.');
+ const state=resolve(defaultState);
  let inspection=await port.inspect(state);
- port.say(inspection.exists?`Existing Bob backend: ${inspection.backendId}\nState: ${state}`:`New backend location: ${state}`);
  let endpoint:string|undefined;
  if(inspection.managed||inspection.owned){
-  if(!inspection.managed)port.say('This running backend has no update supervisor. Pairing will not add one. For an explicit conversion from an independent maintenance process, see bob updates install --help and INSTALL.md.');
-  port.say('This backend is already running or supervisor-managed. Setup will not reconfigure it, install another service, or restart it. Only verified pairing is offered.');
-  if(!await port.confirm('Check its existing HTTPS endpoint and optionally pair a phone?'))return {state,status:'unchanged' as const};
-  endpoint=validateEndpoint(await port.ask('Existing Tailscale HTTPS endpoint',inspection.endpoint));
+  port.step?.(1,3,'Check running Bob backend');
+  if(!inspection.managed)port.say('Bob is already running here (standalone service, no update supervisor). For supervised updates later, see bob updates install --help.');
+  else port.say(`Bob is already running (${inspection.backendId}). Nothing will be changed or restarted.`);
+  if(!await port.confirm('Verify your HTTPS connection and pair a phone?'))return {state,status:'unchanged' as const};
+  endpoint=validateEndpoint(await port.ask('Your Tailscale HTTPS URL',inspection.endpoint));
+  port.step?.(2,3,'Verify connection');
+  await port.verify(endpoint,inspection.backendId!);
  }else{
-  port.step?.(2,6,'Workspace & model account');
+  port.step?.(1,3,'Connect your AI provider');
   if(!inspection.configurationReady){
-   if(!await port.confirm(inspection.exists?'Complete missing configuration for this offline backend? Existing credentials will be kept.':'Create and configure this new backend?'))return {state,status:'unchanged' as const};
+   if(!await port.confirm(inspection.exists?'Finish setting up your existing Bob backend?':'Set up Bob on this machine?'))return {state,status:'unchanged' as const};
    inspection=await port.configure(state,inspection);
-   if(!inspection.configurationReady)throw Error('Configuration is incomplete; no service or pairing was started. Rerun setup to continue.');
-  }else port.say('Working folder and provider configuration found; reusing them without replacement.');
-  port.step?.(3,6,'Private network & HTTPS');
+   if(!inspection.configurationReady)throw Error('Setup is incomplete; rerun bob setup to continue.');
+  }else port.say('Using your existing workspace and AI provider settings.');
+  port.step?.(2,3,'Start Bob on Tailscale');
   endpoint=await port.prepareNetwork(state,inspection);
-  if(!endpoint){port.say('Configuration kept. Networking is incomplete; no service or QR invitation was started. Rerun setup to continue.');return {state,status:'incomplete' as const};}
+  if(!endpoint){port.say('Saved your settings. Finish Tailscale setup and rerun bob setup to continue.');return {state,status:'incomplete' as const};}
   endpoint=validateEndpoint(endpoint);
-  port.step?.(4,6,'Background service');
-  if(!await port.startService(state,inspection,endpoint)){port.say('Configuration kept. Service setup was declined; no QR invitation issued.');return {state,status:'incomplete' as const};}
+  if(!await port.startService(state,inspection,endpoint)){port.say('Saved your settings. Background service was skipped; rerun bob setup anytime.');return {state,status:'incomplete' as const};}
+  if(!inspection.backendId)throw Error('Backend identity is missing.');
+  await port.verify(endpoint,inspection.backendId);
  }
  if(!inspection.backendId)throw Error('Backend identity is missing.');
- port.step?.(5,6,'Verify trusted connection');
- await port.verify(endpoint,inspection.backendId);
- port.say(`Backend identity and trusted HTTPS verified: ${endpoint}\nThis is a local readiness check, not proof that the phone can reach it or that provider inference works.`);
- port.step?.(6,6,'Pair your phone');
- if(!await port.confirm('Pair the Android app now? The QR invitation is private, single-use and expires shortly.'))return {state,endpoint,status:'ready-unpaired' as const};
+ port.say(`Bob is up and reachable at ${endpoint}.`);
+ port.step?.(3,3,'Pair your Android phone');
+ if(!await port.confirm('Show a QR code to pair the Bob Android app now?'))return {state,endpoint,status:'ready-unpaired' as const};
  await port.pair(state,endpoint);
- port.say('Scan the QR code in Bob on your phone. Install/sign in to Tailscale on the phone too.\nThen send a short message and reconnect to verify the full path. Displaying an invitation does not confirm pairing.');
+ port.say('Scan the QR code in the Bob Android app (with Tailscale signed in on your phone).\nDisplaying the QR code does not confirm pairing—send a quick message in the app to test it.\nTip: run "bob extras" anytime for the Android APK, Mosh terminal, browser tools, and optional modules.');
  return {state,endpoint,status:'invitation-issued' as const};
 }
