@@ -9,7 +9,7 @@ test('npm test builds first, bounds fixture concurrency, covers every file and p
  const root=process.cwd(),scripts=JSON.parse(readFileSync(join(root,'package.json'),'utf8')).scripts;
  const [command,...args]=scripts['test:run'].split(' ');
  assert.equal(scripts.pretest,'npm run build');assert.equal(scripts.test,'npm run test:run');assert.equal(command,'node');
- assert.deepEqual(args,['--import','./test/runner-environment.mjs','--import','tsx','--import','./test/environment.mjs','--test','--test-concurrency=6','test/*.test.ts']);
+ assert.deepEqual(args,['--import','./test/runner-environment.mjs','--import','tsx','--import','./test/environment.mjs','--test','--test-concurrency=4','test/*.test.ts']);
  const dir=mkdtempSync(join(tmpdir(),'bob-test-runner-'));
  try{
   mkdirSync(join(dir,'test'));symlinkSync(join(root,'node_modules'),join(dir,'node_modules'),'dir');
