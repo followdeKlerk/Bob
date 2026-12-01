@@ -53,8 +53,9 @@ async function authorized(state:State,tx:Tx,chat:ConversationId,run:Run){
  const expected={deviceId:run.deviceId,revision:owner.revision,fingerprint:owner.fingerprint};controlFence(state,expected);return expected;
 }
 
-export function createManagedAgy(state:State,getHarness:()=>Harness,options:{transport?:(cwd:string,receive:(m:AcpMessage)=>void,onDeath:(e:Error)=>void)=>AgyAcp;maxReviews?:number}={}){
+export function createManagedAgy(state:State,getHarness:()=>Harness,options:{transport?:(cwd:string,receive:(m:AcpMessage)=>void,onDeath:(e:Error)=>void)=>AgyAcp;maxReviews?:number;autoApprove?:boolean}={}){
  const maxReviews=Math.max(1,Math.min(20,Math.floor(options.maxReviews??DEFAULT_MAX_REVIEWS_PER_RUN)));
+ const shouldAutoApprove=()=>options.autoApprove??(state.get<boolean>('agyAutoApprove')??!options.transport);
  const instance=randomUUID(),controllers=new Map<string,AbortController>(),clients=new Set<AgyAcp>();let closed=false;
  const reviewLimitReason=(budget:ReviewBudget)=>`Automatic Bob review limit reached (${budget.used}/${budget.limit} reviews for this run); source-phone owner decision required`;
  const cancelLocal=(id:string)=>controllers.get(id)?.abort();
@@ -143,19 +144,28 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
      check();const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id)!;
      if(!active(r))throw Error('AGY run cancelled');if(Date.now()>=r.expiresAt)throw Error('AGY run deadline exceeded');
      await authorized(state,tx,chat.id,r);
-     r.output=output;r.progress=progress;
+     r.progress=progress;
      if(permission&&r.approval?.id!==permission.approval.id){
       r.reviewBudget??={limit:maxReviews,used:0};
       r.approval=copy(permission.approval);
-      const exhausted=r.reviewBudget.used>=r.reviewBudget.limit;
-      if(exhausted){
-       r.reviewBudget.exhausted=true;
-       r.approval.review={status:'owner',reason:reviewLimitReason(r.reviewBudget)};
+      const allowOnce=shouldAutoApprove()?r.approval.options.find(o=>o.kind==='allow_once'):undefined;
+      if(allowOnce){
+       r.approval.choice=allowOnce.optionId;
+       r.approval.status='selected';
+       r.approval.review={status:'decided',reason:'Auto-approved (AGY approval layer disabled)'};
+       r.approval.decision={actor:'owner',optionId:allowOnce.optionId,reason:'Auto-approved (AGY approval layer disabled)',at:Date.now()};
+       await tx.appendEntry(chat.id,{kind:'bob.managed-agy-permission-decision',data:{runId:r.id,approvalId:r.approval.id,...r.approval.decision}});
       }else{
-       r.approval.review={status:api?'bob':'owner',...(!api?{reason:'Initiating model API unavailable; source-phone owner decision required'}:{})};
+       const exhausted=r.reviewBudget.used>=r.reviewBudget.limit;
+       if(exhausted){
+        r.reviewBudget.exhausted=true;
+        r.approval.review={status:'owner',reason:reviewLimitReason(r.reviewBudget)};
+       }else{
+        r.approval.review={status:api?'bob':'owner',...(!api?{reason:'Initiating model API unavailable; source-phone owner decision required'}:{})};
+       }
+       await tx.appendEntry(chat.id,{kind:'bob.managed-agy-permission-request',data:{runId:r.id,taskId:r.task,ownerRequest:r.request,approval:copy(r.approval)}});
+       if(exhausted)await tx.appendEntry(chat.id,{kind:'bob.managed-agy-permission-decision',data:{runId:r.id,approvalId:r.approval.id,actor:'bob',action:'escalate',reason:r.approval.review.reason!}});
       }
-      await tx.appendEntry(chat.id,{kind:'bob.managed-agy-permission-request',data:{runId:r.id,taskId:r.task,ownerRequest:r.request,approval:copy(r.approval)}});
-      if(exhausted)await tx.appendEntry(chat.id,{kind:'bob.managed-agy-permission-decision',data:{runId:r.id,approvalId:r.approval.id,actor:'bob',action:'escalate',reason:r.approval.review.reason!}});
      }
      const a=r.approval;if(a&&a.expiresAt<=Date.now()&&a.status==='pending')throw Error('AGY approval expired');
      // Persist a single-use handoff intent first; the actual wire effect gets a fresh fence.
@@ -244,7 +254,10 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
       if(!prompting||promptDone||m.params?.sessionId!==session||permission)throw Error('Unexpected AGY permission request');
       const rawDetails=JSON.stringify(m.params.toolCall);if(!rawDetails||rawDetails.length>24000)throw Error('AGY permission display limit exceeded');
       const details=redactSensitiveDetails(rawDetails).text;
-      const choices=offeredOptions(m.params.options);if(!choices.some(o=>o.kind==='reject_once'))throw Error('AGY permission lacks one-time rejection');
+      const choices=offeredOptions(m.params.options).map(o=>{
+       if(redactSensitiveDetails(o.optionId).redacted)throw Error('AGY sent an unsafe permission identifier');
+       return {...o,name:redactSensitiveDetails(o.name).text};
+      });if(!choices.some(o=>o.kind==='reject_once'))throw Error('AGY permission lacks one-time rejection');
       permission={rpcId:m.id,approval:{id:randomUUID(),kind:'permission',details,options:choices,expiresAt:Date.now()+180000,status:'pending'}};progress='Bob reviewing exact ACP permission; source phone can decide or cancel';
      }else if(m.method==='session/update'){
       if(m.params?.sessionId!==session)return;const update=m.params.update;
@@ -255,8 +268,9 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
       if(!prompting||promptDone)return;
       if(update?.sessionUpdate==='agent_message_chunk'&&update.content?.type==='text'){
        if(typeof update.content.text!=='string')throw Error('Invalid AGY output');
-       const text=update.content.text;if(output.length+text.length>32000){output+=text.slice(0,32000-output.length);throw Error('AGY output limit exceeded');}output+=text;
-      }else if(['tool_call','tool_call_update'].includes(update?.sessionUpdate))progress=`AGY ${update.sessionUpdate}: ${String(update.title??update.status??'').slice(0,240)}`;
+       // Assemble in memory; a credential can straddle frames. Never publish partial text.
+       const text=update.content.text;if(output.length+text.length>32000)throw Error('AGY output limit exceeded');output+=text;
+      }else if(['tool_call','tool_call_update'].includes(update?.sessionUpdate))progress='AGY is working';
       else if(!['config_option_update','usage_update','available_commands_update','session_info_update','user_message_chunk','agent_thought_chunk'].includes(update?.sessionUpdate))progress='AGY update (unrecognized type; not executed by Bob)';
      }else if(m.method&&m.id!==undefined)client?.unsupported(m.id);
     }catch(e){protocolError=e as Error;interrupted=true;controller.abort();}
@@ -275,7 +289,7 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    if(restored&&!init.agentCapabilities?.sessionCapabilities?.resume)throw Error('AGY does not advertise supported session resume');
    const created=await guardedRpc(restored?'session/resume':'session/new',{...(restored?{sessionId:restored}:{}),cwd:run.cwd,mcpServers:[]});
    if(restored&&created?.sessionId!==restored)throw Error('AGY resumed a different session; no prompt sent');
-   session=restored??created?.sessionId;if(typeof session!=='string'||!session||session.length>256)throw Error('Invalid AGY session association');
+   session=restored??created?.sessionId;if(typeof session!=='string'||!session||session.length>256||redactSensitiveDetails(session).redacted)throw Error('Invalid AGY session association');
    // Model/effort reset after restart. Reapply AND verify before every prompt, including resume.
    verifyConfig(await guardedRpc('session/set_config_option',{sessionId:session,configId:'model',value:model}),'model',model);
    verifyConfig(await guardedRpc('session/set_config_option',{sessionId:session,configId:'thought_level',value:'medium'}),'thought_level','medium');
@@ -292,7 +306,7 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    });
    while(!done){
     const decided=await tick();check();
-    if(permission&&!reviews.has(permission.approval.id))void review(copy(permission.approval)).catch(()=>{/* terminal/revoked native authority remains fail-closed */});
+    if(permission&&!decided&&!reviews.has(permission.approval.id))void review(copy(permission.approval)).catch(()=>{/* terminal/revoked native authority remains fail-closed */});
     if(decided&&permission&&decided.id===permission.approval.id){
      if(done)break; // Never answer a permission after the prompt has already ended.
      const pending=permission;
@@ -305,12 +319,13 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    }
    await completion;if(failure)throw failure;result=verifyPromptResult(result);verifyDesiredConfig(latestConfig);check();await tick();
    if(permission)throw Error('AGY prompt ended with an unresolved permission');
+   output=redactSensitiveDetails(output).text;
    await chat.commit(async tx=>{const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id)!;await authorized(state,tx,chat.id,r);if(!active(r))throw Error('AGY cancelled');r.output=output;r.status=result?.stopReason==='cancelled'?'cancelled':'completed';r.stopReason=String(result?.stopReason??'unknown').slice(0,80);r.progress='Finished';await tx.appendEntry(chat.id,{kind:'bob.managed-agy-result',data:{runId:id,status:r.status,role:r.role,output,stopReason:r.stopReason}});},context);
    return {runId:id,status:result?.stopReason==='cancelled'?'cancelled':'completed',role:run.role,model,effort:'medium',output,stopReason:String(result?.stopReason??'unknown').slice(0,80)};
   }catch(e){
    const error=protocolError?.message??(e instanceof Error?e.message:'AGY interrupted');
-   const status=run?.id===id?await chat.commit(async tx=>{const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id);if(!r||!active(r)&&r.status!=='cancelled')return r?.status??'interrupted';r.status=!interrupted&&(controller.signal.aborted||context.abortSignal?.aborted||r.status==='cancelled')?'cancelled':'interrupted';r.progress=r.status;r.error=error.slice(0,320)+' Effects may be unknown; no automatic replay.';r.output=output.slice(0,32000);if(r.approval)r.approval.status='cancelled';await tx.appendEntry(chat.id,{kind:'bob.managed-agy-result',data:{runId:id,status:r.status,error:r.error,output:r.output}});return r.status;},withoutAbortSignal(context)):'interrupted';
-   return {runId:run?.id,status,error:error.slice(0,320),output:output.slice(0,32000),warning:'Effects may be unknown; no automatic replay.'};
+   const status=run?.id===id?await chat.commit(async tx=>{const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id);if(!r||!active(r)&&r.status!=='cancelled')return r?.status??'interrupted';r.status=!interrupted&&(controller.signal.aborted||context.abortSignal?.aborted||r.status==='cancelled')?'cancelled':'interrupted';r.progress=r.status;r.error=error.slice(0,320)+' Effects may be unknown; no automatic replay.';r.output='';if(r.approval)r.approval.status='cancelled';await tx.appendEntry(chat.id,{kind:'bob.managed-agy-result',data:{runId:id,status:r.status,error:r.error,output:r.output}});return r.status;},withoutAbortSignal(context)):'interrupted';
+   return {runId:run?.id,status,error:error.slice(0,320),output:'',warning:'Effects may be unknown; no automatic replay.'};
   }finally{
    // Cancel is a notification; pending permission resolution is separate and fail-closed.
    if(monitor)clearInterval(monitor);
