@@ -41,7 +41,7 @@ function CodeBlock({content,info}:{content:string;info?:unknown}) {
   </View>
   {wrapped
    ?<View style={layout.codeContent}><Text typography="mono" selectable style={[layout.codeText,layout.codeTextWrapped]}>{rendered}</Text></View>
-   :<ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator persistentScrollbar keyboardShouldPersistTaps="handled" style={layout.horizontal} contentContainerStyle={layout.codeContent}>
+   :<ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator keyboardShouldPersistTaps="handled" style={layout.horizontal} contentContainerStyle={layout.codeContent}>
     <View onStartShouldSetResponder={()=>true} onResponderTerminationRequest={()=>true}>
      <Text typography="mono" selectable style={layout.codeText}>{rendered}</Text>
     </View>
@@ -77,7 +77,6 @@ function MarkdownTable({tableWidth,viewportWidth,children}:{tableWidth:number;vi
    nestedScrollEnabled
    directionalLockEnabled
    showsHorizontalScrollIndicator
-   persistentScrollbar
    keyboardShouldPersistTaps="handled"
    scrollEventThrottle={32}
    onScroll={event=>{

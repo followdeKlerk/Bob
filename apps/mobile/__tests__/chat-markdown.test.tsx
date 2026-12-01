@@ -58,7 +58,7 @@ test('table sections stack inside one scroll child and share fixed column widths
  expect(narrowGrid.props.onStartShouldSetResponder()).toBe(true);
  expect(narrowGrid.props.onResponderTerminationRequest()).toBe(true);
  expect(tree.root.findAllByType(ScrollView)[0].props.contentContainerStyle).toEqual({minWidth:narrow});
- expect(tree.root.findAllByType(ScrollView)[0].props.persistentScrollbar).toBe(true);
+ expect(tree.root.findAllByType(ScrollView)[0].props.persistentScrollbar).toBeFalsy();
  expect(tree.root.findByProps({testID:'markdown-table-scroll-right'}).props.disabled).toBe(false);
  expect(tree.root.findByProps({testID:'markdown-table-scroll-left'}).props.disabled).toBe(true);
  await act(async()=>tree.root.findByProps({testID:'markdown-content'}).props.onLayout({nativeEvent:{layout:{width:900}}}));
