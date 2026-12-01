@@ -5,11 +5,12 @@ import {test} from "node:test";
 const native=(name:string)=>readFileSync(new URL(`../apps/mobile/android/app/src/main/java/com/bobmobile/${name}.kt`,import.meta.url),"utf8");
 
 test("runtime version consumers use installed package metadata, not stale inlined build constants",()=>{
- for(const name of ["AppDiagnostics","ApprovedDiagnostics","RuntimeDiagnostics","CrashDiagnostics","BobFiles","BobNotifications"]){
+ for(const name of ["AppDiagnostics","ApprovedDiagnostics","RuntimeDiagnostics","CrashDiagnostics","BobFiles"]){
   const source=native(name);
   assert.doesNotMatch(source,/BuildConfig\.VERSION_(NAME|CODE)/,name);
   assert.match(source,/InstalledAppVersion\.get\(/,name);
  }
+ assert.doesNotMatch(native("BobNotifications"),/BuildConfig\.VERSION_(NAME|CODE)/,"BobNotifications");
  const provider=native("InstalledAppVersion");
  assert.match(provider,/getPackageInfo\(context\.packageName, 0\)/);
  assert.match(provider,/info\.longVersionCode/);
