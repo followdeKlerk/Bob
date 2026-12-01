@@ -1,7 +1,7 @@
 import {APP_FONT_FAMILY,APP_MONO_FONT_FAMILY} from '../typography';
 import {Text} from './app-text';
-import React,{memo,useMemo,useState} from 'react';
-import {Linking,ScrollView,StyleSheet,View,useWindowDimensions} from 'react-native';
+import React,{memo,useMemo,useRef,useState} from 'react';
+import {Linking,Pressable,ScrollView,StyleSheet,View,useWindowDimensions} from 'react-native';
 import Markdown,{type ASTNode,type RenderRules} from 'react-native-markdown-display';
 import {WrapText} from 'lucide-react-native';
 import {themed,useTheme,useThemedValue} from '../theme';
@@ -41,9 +41,54 @@ function CodeBlock({content,info}:{content:string;info?:unknown}) {
   </View>
   {wrapped
    ?<View style={layout.codeContent}><Text typography="mono" selectable style={[layout.codeText,layout.codeTextWrapped]}>{rendered}</Text></View>
-   :<ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator style={layout.horizontal} contentContainerStyle={layout.codeContent}>
-    <Text typography="mono" selectable style={layout.codeText}>{rendered}</Text>
+   :<ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator persistentScrollbar keyboardShouldPersistTaps="handled" style={layout.horizontal} contentContainerStyle={layout.codeContent}>
+    <View onStartShouldSetResponder={()=>true} onResponderTerminationRequest={()=>true}>
+     <Text typography="mono" selectable style={layout.codeText}>{rendered}</Text>
+    </View>
    </ScrollView>}
+ </View>;
+}
+function MarkdownTable({tableWidth,viewportWidth,children}:{tableWidth:number;viewportWidth:number;children:React.ReactNode}){
+ const layout=useThemedValue(layoutTheme);
+ const scrollRef=useRef<React.ComponentRef<typeof ScrollView>>(null);
+ const [scrollX,setScrollX]=useState(0);
+ const overflow=tableWidth>viewportWidth;
+ const gridWidth=tableWidth+2;
+ const maxScroll=Math.max(0,gridWidth-viewportWidth);
+ const canLeft=scrollX>4;
+ const canRight=scrollX<maxScroll-4;
+ const step=Math.max(120,Math.round(viewportWidth*0.75));
+ const nudge=(delta:number)=>{
+  const next=Math.max(0,Math.min(maxScroll,scrollX+delta));
+  setScrollX(next);
+  scrollRef.current?.scrollTo({x:next,animated:true});
+ };
+ return <View testID="markdown-table" style={layout.tableBlock}>
+  {overflow&&<View style={layout.hintRow}>
+   <Text style={layout.hint}>Swipe horizontally for more columns</Text>
+   <View style={layout.nudgeGroup}>
+    <Pressable testID="markdown-table-scroll-left" accessibilityRole="button" accessibilityLabel="Scroll table left" disabled={!canLeft} onPress={()=>nudge(-step)} style={[layout.nudgeBtn,!canLeft&&layout.nudgeDisabled]}><Text style={layout.nudgeText}>‹</Text></Pressable>
+    <Pressable testID="markdown-table-scroll-right" accessibilityRole="button" accessibilityLabel="Scroll table right" disabled={!canRight} onPress={()=>nudge(step)} style={[layout.nudgeBtn,!canRight&&layout.nudgeDisabled]}><Text style={layout.nudgeText}>›</Text></Pressable>
+   </View>
+  </View>}
+  <ScrollView
+   ref={scrollRef}
+   horizontal
+   nestedScrollEnabled
+   directionalLockEnabled
+   showsHorizontalScrollIndicator
+   persistentScrollbar
+   keyboardShouldPersistTaps="handled"
+   scrollEventThrottle={32}
+   onScroll={event=>{
+    const x=event.nativeEvent.contentOffset.x;
+    if(Number.isFinite(x))setScrollX(x);
+   }}
+   style={layout.horizontal}
+   contentContainerStyle={{minWidth:gridWidth}}
+  >
+   <View testID="markdown-table-grid" onStartShouldSetResponder={()=>true} onResponderTerminationRequest={()=>true} style={[layout.table,{width:gridWidth}]}>{children}</View>
+  </ScrollView>
  </View>;
 }
 function astHasTable(nodes:readonly ASTNode[]):boolean{
@@ -92,12 +137,7 @@ export const ChatMarkdown=memo(function ChatMarkdown({text,linkPreviews=false}:{
    image:node=><Text key={node.key} style={styles.body}>[Image: {node.attributes.alt||'image'}]</Text>,
    table:(node,children)=>{
     const tableWidth=widths(node).reduce((sum,column)=>sum+column,0);
-    return <View key={node.key} testID="markdown-table" style={layout.tableBlock}>
-     {tableWidth>width&&<Text style={layout.hint}>Swipe horizontally for more columns</Text>}
-     <ScrollView horizontal nestedScrollEnabled directionalLockEnabled showsHorizontalScrollIndicator style={layout.horizontal}>
-      <View testID="markdown-table-grid" style={[layout.table,{width:tableWidth+2}]}>{children}</View>
-     </ScrollView>
-    </View>;
+    return <MarkdownTable key={node.key} tableWidth={tableWidth} viewportWidth={width}>{children}</MarkdownTable>;
    },
    // A horizontal ScrollView lays out direct children side by side. Keep both
    // sections inside ONE column-oriented table, and every cell inside a row.
@@ -118,7 +158,12 @@ const layoutTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  textGroup:{flexShrink:1},
  horizontal:{width:'100%',flexGrow:0},
  tableBlock:{width:'100%',minWidth:0,marginVertical:10},
- hint:{color:colors.muted,fontSize:11,lineHeight:18,marginBottom:6},
+ hintRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,marginBottom:6},
+ hint:{color:colors.muted,fontSize:11,lineHeight:18,flexShrink:1},
+ nudgeGroup:{flexDirection:'row',alignItems:'center',gap:6,flexShrink:0},
+ nudgeBtn:{minWidth:32,minHeight:28,paddingHorizontal:8,borderRadius:8,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,alignItems:'center',justifyContent:'center'},
+ nudgeDisabled:{opacity:0.35},
+ nudgeText:{color:colors.foreground,fontSize:16,lineHeight:18,fontWeight:'600'},
  table:{flexDirection:'column',borderWidth:1,borderColor:colors.border,borderRadius:8,overflow:'hidden'},
  section:{flexDirection:'column'},
  row:{flexDirection:'row',alignItems:'stretch',borderBottomWidth:1,borderColor:colors.border},

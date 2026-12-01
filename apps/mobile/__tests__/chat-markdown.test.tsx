@@ -52,11 +52,19 @@ test('table sections stack inside one scroll child and share fixed column widths
  expect(tree.root.findAllByType(ScrollView)[0].props.horizontal).toBe(true);
  // Actual parent width, not the device width, controls layout; width changes rebuild columns.
  await act(async()=>tree.root.findByProps({testID:'markdown-content'}).props.onLayout({nativeEvent:{layout:{width:265}}}));
- const narrow=StyleSheet.flatten(nodes(tree,'markdown-table-grid')[0].props.style).width;
+ const narrowGrid=nodes(tree,'markdown-table-grid')[0];
+ const narrow=StyleSheet.flatten(narrowGrid.props.style).width;
  expect(narrow).toBeGreaterThan(265);expect(flatten(tree.toJSON())).toContain('Swipe horizontally');
+ expect(narrowGrid.props.onStartShouldSetResponder()).toBe(true);
+ expect(narrowGrid.props.onResponderTerminationRequest()).toBe(true);
+ expect(tree.root.findAllByType(ScrollView)[0].props.contentContainerStyle).toEqual({minWidth:narrow});
+ expect(tree.root.findAllByType(ScrollView)[0].props.persistentScrollbar).toBe(true);
+ expect(tree.root.findByProps({testID:'markdown-table-scroll-right'}).props.disabled).toBe(false);
+ expect(tree.root.findByProps({testID:'markdown-table-scroll-left'}).props.disabled).toBe(true);
  await act(async()=>tree.root.findByProps({testID:'markdown-content'}).props.onLayout({nativeEvent:{layout:{width:900}}}));
  expect(StyleSheet.flatten(nodes(tree,'markdown-table-grid')[0].props.style).width).toBeCloseTo(900);
  expect(flatten(tree.toJSON())).not.toContain('Swipe horizontally');
+ expect(tree.root.findAllByProps({testID:'markdown-table-scroll-right'})).toHaveLength(0);
  await act(async()=>tree.unmount());
 });
 test('separate tables have independent column counts and Markdown inside cells remains formatted',async()=>{

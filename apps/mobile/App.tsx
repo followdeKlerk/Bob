@@ -84,7 +84,7 @@ import {PhoneToolsSettings} from './components/phone-tools-settings';
 import {KeepConnectedSettings} from './components/keep-connected-settings';
 import {copyAppDiagnostics} from './app-diagnostics';
 import {ModelContent} from './components/model-content';
-import {ChatBubble} from './components/chat-bubble';
+import {ChatBubble,needsWideBubble} from './components/chat-bubble';
 import {PeerAdmission} from './components/peer-admission';
 import {AttachmentPicker} from './components/attachment-picker';
 import {PlusMenu} from './components/plus-menu';
@@ -241,7 +241,7 @@ const TranscriptRow=React.memo(function TranscriptRow({item,dateLabel,isChild,ba
   const failed=optimistic?.rejected?optimistic:undefined;
   const assistant=item.kind==='pi.assistant'||item.model?.some(m=>m.role==='assistant');
   const copyableText=originalText!==undefined?originalText:assistant&&item.model?.length?item.model.filter(m=>m.role==='assistant').map(m=>textOf(m.content)).filter(Boolean).join('\n').trim():undefined;
-  const onBubbleLongPress=copyableText?()=>actionsRef.current.openMessageActions({text:copyableText,timestamp:entryTimestamp(item),canBtw:ordinaryChat&&!isChild}):undefined;
+  const onBubbleLongPress=copyableText&&!(assistant&&needsWideBubble(copyableText))?()=>actionsRef.current.openMessageActions({text:copyableText,timestamp:entryTimestamp(item),canBtw:ordinaryChat&&!isChild}):undefined;
   return <View testID={`history-entry-${item.id}`}>
     {!!dateLabel&&<View testID={`chat-date-divider-${item.id}`} style={{alignItems:'center',paddingVertical:10}}><View style={{paddingHorizontal:12,paddingVertical:4,borderRadius:999,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border}}><Text typography="ui" style={{fontSize:11,lineHeight:16,color:colors.muted}}>{dateLabel}</Text></View></View>}
     {memoryStatus!==undefined?<HindsightActivity entry={item}/>:learningStatus!==undefined?<LearningActivity entry={item}/>:item.kind==='bob.subagent-report'?<AgentReportActivity entry={item}>{body}</AgentReportActivity>:hasInlineChatContent(item)&&<MessageEntrance registry={messageEntrances} id={item.kind==='bob.user'?(item.data as {requestId?:string}|undefined)?.requestId:undefined}><ChatBubble onLongPress={onBubbleLongPress} style={imageGroup||(messageImages&&messageImages.length>1)?{width:'100%'}:undefined} variant={user?'owner':artifact&&item.kind==='bob.artifact'?'upload':'activity'}>{user||assistant||artifact||peerAdmission||scheduleReceipt||scheduleAlert?body:<Disclosure label={attribution.label??item.kind.replace(/^(pi|bob)\./,'').replaceAll('-',' ')}>{body}</Disclosure>}{!!messageImages?.length&&backend&&<ImageAttachments backend={backend} artifacts={messageImages} pendingAttachments={optimistic&&optimistic.files.length>0?<OutgoingAttachments inline item={optimistic} remoteArtifactIds={remoteArtifactIds}/>:undefined} active={mediaActive} fromBob={false} onOpen={image=>actionsRef.current.attachmentAction('preview',image)}/>}
