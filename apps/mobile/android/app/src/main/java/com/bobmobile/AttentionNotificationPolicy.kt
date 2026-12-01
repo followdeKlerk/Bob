@@ -34,7 +34,13 @@ internal object AttentionNotificationPolicy {
     }
     fun label(value: String, limit: Int): String = value.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ").replace(Regex("\\s+"), " ").trim().take(limit)
     fun tag(identity: String, chat: Long, updates: Boolean) = "$TAG:$identity:" + if (chat > 0) chat.toString() else if (updates) "updates" else "sessions"
+    fun preferredChannel(sources: Set<String>): String = when {
+        "question" in sources -> CHANNEL
+        "schedule" in sources -> "bob-schedules"
+        "reply" in sources -> "bob-completions-quiet"
+        else -> CHANNEL
+    }
     fun migrate(tag: String?, channel: String?, remoteInput: Boolean, inputHistory: Boolean): Boolean =
-        tag != TAG && tag?.startsWith("$TAG:") != true && !NotificationReplyPolicy.isReplyStatusTag(tag) && !remoteInput && !inputHistory &&
-            (tag?.startsWith("conversation:") == true || channel in setOf("bob-updates", "bob-schedules", CHANNEL, "bob-completions-quiet"))
+        tag == null && !remoteInput && !inputHistory &&
+            channel in setOf("bob-updates", "bob-schedules", CHANNEL, "bob-completions-quiet")
 }

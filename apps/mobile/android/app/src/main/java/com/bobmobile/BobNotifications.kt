@@ -25,6 +25,7 @@ internal object NotificationRuntime {
 private fun notificationConstraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 internal fun scheduleNotificationCheck(context: Context, identity: String) {
     val request = OneTimeWorkRequestBuilder<BobNotificationWorker>()
+        .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         .setInputData(Data.Builder().putString("identity", identity).build()).setConstraints(notificationConstraints())
         .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS).build()
     WorkManager.getInstance(context).enqueueUniqueWork("bob-notifications:$identity", ExistingWorkPolicy.REPLACE, request)
@@ -199,23 +200,16 @@ class BobNotificationWorker(context: Context, parameters: WorkerParameters) : Wo
 }
 
 private class NotificationChecks(private val context: Context, private val identity: String, private val current: () -> Boolean) {
-    private fun publish(): Boolean = AttentionNotifications.post(context, identity, updates = true, current = current, sourceChannel = "bob-updates") != ConversationPostResult.RETRY
-    private fun noticeOnce(prefs: SharedPreferences, bucket: String, receipt: String): Boolean {
+    private fun conversationOnce(prefs: SharedPreferences, bucket: String, receipt: String, channel: String, chat: Long, event: ConversationNotice, title: String?, reply: Boolean, questionPending: Boolean?): Boolean {
         synchronized(NotificationWatchStore) {
             val seen = prefs.getStringSet(bucket, emptySet())!!.toMutableSet()
             if (seen.contains(receipt)) return true
-            if (publish()) {
-                seen.add(receipt); prefs.edit().putStringSet(bucket, seen.toList().takeLast(256).toSet()).commit()
-                return true
+            val result = if (event.text.isNotBlank()) {
+                ConversationNotifications.post(context, identity, chat, event, title, channel, reply, current, questionPending)
+            } else {
+                AttentionNotifications.post(context, identity, chat, current = current, sourceChannel = channel)
             }
-        }
-        return false
-    }
-    private fun attentionOnce(prefs: SharedPreferences, bucket: String, receipt: String, channel: String, chat: Long): Boolean {
-        synchronized(NotificationWatchStore) {
-            val seen = prefs.getStringSet(bucket, emptySet())!!.toMutableSet()
-            if (seen.contains(receipt)) return true
-            when (AttentionNotifications.post(context, identity, chat, current = current, sourceChannel = channel)) {
+            when (result) {
                 ConversationPostResult.RETRY -> return false
                 ConversationPostResult.VIEWED -> return true
                 ConversationPostResult.POSTED -> Unit
@@ -224,10 +218,11 @@ private class NotificationChecks(private val context: Context, private val ident
             return prefs.edit().putStringSet(bucket, seen.toList().takeLast(256).toSet()).commit()
         }
     }
-    private fun question(prefs: SharedPreferences, identity: String, chat: Long, value: JSONObject?): Boolean {
+    private fun question(prefs: SharedPreferences, identity: String, chat: Long, value: JSONObject?, title: String?): Boolean {
         val id = value?.optString("id") ?: return true
         if (id.isBlank() || NotificationRuntime.viewing(identity, chat)) return true
-        return attentionOnce(prefs, "questions", "$identity:$chat:$id", "bob-attention", chat)
+        val text = value.optString("text").trim()
+        return conversationOnce(prefs, "questions", "$identity:$chat:$id", ConversationNotifications.CHANNEL_ATTENTION, chat, ConversationNotice("q:$id", text, System.currentTimeMillis()), title, reply = false, questionPending = true)
     }
     private fun get(config: JSONObject, suffix: String): JSONObject {
         val connection = URI(config.getString("endpoint") + suffix).toURL().openConnection() as HttpURLConnection
@@ -255,7 +250,11 @@ private class NotificationChecks(private val context: Context, private val ident
             val item = alerts.getJSONObject(i)
             val sequence = item.getLong("sequence"); val chat = item.getLong("conversationId")
             require(sequence > next && chat > 0)
-            val delivered = NotificationRuntime.viewing(identity, chat) || attentionOnce(prefs, "alerts", "$identity:$sequence", "bob-schedules", chat)
+            val sTitle = item.optString("title").trim()
+            val sText = item.optString("text").trim()
+            val body = if (sTitle.isNotBlank() && sTitle != sText) "$sTitle: $sText" else sText.ifBlank { sTitle }
+            val at = item.optLong("at", System.currentTimeMillis())
+            val delivered = NotificationRuntime.viewing(identity, chat) || conversationOnce(prefs, "alerts", "$identity:$sequence", ConversationNotifications.CHANNEL_SCHEDULES, chat, ConversationNotice("s:$sequence", body, at), sTitle.ifBlank { null }, reply = true, questionPending = false)
             // Disabled channel or revoked permission is not delivery. Leave it retryable.
             if (!delivered) return
             next = sequence
@@ -281,39 +280,32 @@ private class NotificationChecks(private val context: Context, private val ident
                 val operation = get(value, "/v1/chats/$chat/operations/$request")
                 val status = operation.optJSONObject("admission")?.optString("status")
                 val pending = operation.optJSONObject("question")
+                val conversationTitle = operation.optString("conversationTitle").takeIf { it.isNotBlank() }
                 if (!current()) return false
                 if (status == "done" || status == "unanswered") {
-                    if (!pending?.optString("id").isNullOrEmpty()) { if (!question(prefs, identity, chat, pending)) continue }
+                    if (!pending?.optString("id").isNullOrEmpty()) { if (!question(prefs, identity, chat, pending, conversationTitle)) continue }
                     else if (status == "done" && context.getSharedPreferences("bob-notification-preferences", Context.MODE_PRIVATE).getBoolean("replies", true) && !NotificationRuntime.viewing(identity, chat)) {
                         val reply = operation.optJSONObject("reply")
-                        val receipt = "$identity:$chat:" + (reply?.optLong("id", 0)?.takeIf { it > 0 }?.toString() ?: request)
-                        if (!attentionOnce(prefs, "replies", receipt, "bob-completions-quiet", chat)) continue
+                        val replyId = reply?.optLong("id", 0)?.takeIf { it > 0 }?.toString() ?: request
+                        val replyText = reply?.optString("text").orEmpty().trim()
+                        val receipt = "$identity:$chat:$replyId"
+                        if (!conversationOnce(prefs, "replies", receipt, ConversationNotifications.CHANNEL_REPLIES_QUIET, chat, ConversationNotice("r:$replyId", replyText, System.currentTimeMillis()), conversationTitle, reply = true, questionPending = false)) continue
                     }
                     NotificationWatchStore.ifCurrent(context, identity, value.getString("revision")) {
                         val completed = prefs.getStringSet("settled", emptySet())!!.toMutableSet(); completed.add(key)
                         prefs.edit().putStringSet("settled", completed.toList().takeLast(256).toSet()).apply()
                         NotificationWatchStore.update(context, identity) { it.optJSONObject("work")?.remove(key) }
                     }
-                } else question(prefs, identity, chat, pending)
+                } else question(prefs, identity, chat, pending, conversationTitle)
             } catch (e: SecurityException) { throw e } catch (_: Exception) { /* Retain unfinished checks. */ }
         }
         // Reuse the existing encrypted per-backend watch and OS periodic work.
-        // An old backend may not have this additive endpoint yet; update checks still work.
+        // An old backend may not have this additive endpoint yet; schedule checks still work.
         if (value.optBoolean("updates") && current()) {
             try { checkSchedules(identity, value) }
             catch (e: SecurityException) { throw e }
             catch (_: Exception) { /* No cursor advance on failed reads; retry on the next OS check. */ }
         }
-        if (!value.optBoolean("updates") || !current()) return false
-        val status = get(value, "/v1/updates")
-        val jobs = status.optJSONArray("jobs")
-        val activeBuild = jobs != null && (0 until jobs.length()).any { NotificationSchedulePolicy.activeStatus(jobs.optJSONObject(it)?.optString("status") ?: "") }
-        val apk = status.optJSONObject("apk") ?: return activeBuild
-        val installedVersion = InstalledAppVersion.get(context).code
-        if (installedVersion <= 0 || apk.optLong("versionCode", 0) <= installedVersion || NotificationRuntime.appVisible || !current()) return activeBuild
-        val release = apk.optString("releaseId"); val sha = apk.optString("sha256")
-        if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(release) || !Regex("^[a-f0-9]{64}$").matches(sha)) return activeBuild
-        noticeOnce(context.getSharedPreferences("bob-update-notification-receipts", Context.MODE_PRIVATE), "ready", "$identity:$sha")
-        return activeBuild
+        return false
     }
 }

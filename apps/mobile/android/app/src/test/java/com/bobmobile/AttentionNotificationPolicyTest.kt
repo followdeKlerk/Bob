@@ -62,18 +62,20 @@ class AttentionNotificationPolicyTest {
         assertTrue(AttentionNotificationPolicy.anyEnabled(setOf("update", "schedule"), false) { it == "bob-schedules" })
         assertFalse(AttentionNotificationPolicy.anyEnabled(setOf("unknown"), true) { true })
     }
-    @Test fun migrationNeverDeletesPotentialRemoteInputOrOutboxFeedback() {
-        for (tag in listOf("conversation:$backend:1", null)) {
-            assertTrue(AttentionNotificationPolicy.migrate(tag, "bob-updates", false, false))
-            assertFalse(AttentionNotificationPolicy.migrate(tag, "bob-updates", true, false))
-            assertFalse(AttentionNotificationPolicy.migrate(tag, "bob-updates", false, true))
-        }
+    @Test fun migrationNeverDeletesConversationNoticesOrRemoteInputOrOutboxFeedback() {
+        assertFalse(AttentionNotificationPolicy.migrate("conversation:$backend:1", "bob-updates", false, false))
+        assertTrue(AttentionNotificationPolicy.migrate(null, "bob-updates", false, false))
+        assertFalse(AttentionNotificationPolicy.migrate(null, "bob-updates", true, false))
+        assertFalse(AttentionNotificationPolicy.migrate(null, "bob-updates", false, true))
         for (tag in listOf("reply-status:request", "reply-feedback:request", AttentionNotificationPolicy.TAG))
             assertFalse(AttentionNotificationPolicy.migrate(tag, "bob-attention", false, false))
         assertFalse(AttentionNotificationPolicy.migrate(null, "bob-location", false, false))
         assertFalse(AttentionNotificationPolicy.migrate(null, "bob-reply-status", false, false))
+        assertEquals("bob-attention", AttentionNotificationPolicy.preferredChannel(setOf("question", "reply")))
+        assertEquals("bob-schedules", AttentionNotificationPolicy.preferredChannel(setOf("schedule", "reply")))
+        assertEquals("bob-completions-quiet", AttentionNotificationPolicy.preferredChannel(setOf("reply")))
     }
-    @Test fun scopedPresentationContainsWorkstationAndSessionButNoMessagePreviewOrReply() {
+    @Test fun richConversationNotificationsArePrimaryWithSafeOfflineAttentionFallback() {
         val attention = source("AttentionNotifications")
         assertTrue(attention.contains("setContentText(AttentionNotificationPolicy.BODY)"))
         assertEquals("Bob needs your attention", AttentionNotificationPolicy.BODY)
@@ -81,8 +83,7 @@ class AttentionNotificationPolicyTest {
         assertTrue(attention.contains("manager.notify(AttentionNotificationPolicy.tag(identity, chat, updates), AttentionNotificationPolicy.ID"))
         for (forbidden in listOf("MessagingStyle", "BigTextStyle", "addAction(", "RemoteInput.Builder", "HttpURLConnection", "OkHttpClient")) assertFalse(forbidden, attention.contains(forbidden))
         val checks = source("BobNotifications").substringAfter("private class NotificationChecks")
-        assertTrue(checks.contains("AttentionNotifications.post(context, identity, chat, current = current, sourceChannel = channel)"))
-        assertFalse(checks.contains("ConversationNotifications.post(")); assertFalse(checks.contains("optString(\"text\")"))
+        assertTrue(checks.contains("ConversationNotifications.post("))
         assertTrue(checks.contains("if (!delivered) return"))
         assertTrue(checks.indexOf("if (!delivered) return") < checks.indexOf("putLong(\"cursor:"))
         assertTrue(checks.contains("ConversationPostResult.RETRY -> return false"))
@@ -95,11 +96,13 @@ class AttentionNotificationPolicyTest {
         assertTrue(attention.contains("if (sources != null && !sourcesEnabled(context, sources))"))
         assertTrue(source("BobNotifications").contains("setReplyNotifications(enabled: Boolean) { synchronized(NotificationWatchStore)"))
         assertTrue(attention.contains("getNotificationChannel(AttentionNotificationPolicy.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE"))
-        assertTrue(attention.contains("getNotificationChannel(sourceChannel)?.importance == NotificationManager.IMPORTANCE_NONE"))
+        assertTrue(attention.contains("getNotificationChannel(targetChannel)?.importance == NotificationManager.IMPORTANCE_NONE"))
         val service = source("BobPush").substringAfter("class BobMessagingService").substringBefore("class BobPushRegistrationWorker")
         assertTrue(service.contains("BobPush.registered(applicationContext)"))
         assertTrue(service.contains("identity in BobPush.registered(applicationContext)"))
-        assertFalse(service.contains("Tasks.await")); assertFalse(service.contains(".execute()"))
+        assertTrue(service.contains("notification-preview"))
+        assertTrue(service.contains("ConversationNotifications.post("))
+        assertFalse(service.contains("Tasks.await"))
         val push = source("BobPush")
         assertTrue(push.contains("it.put(\"paired\", false).put(\"registered\", false)"))
         assertTrue(push.contains("it.optBoolean(\"registered\") && it.optBoolean(\"paired\")"))

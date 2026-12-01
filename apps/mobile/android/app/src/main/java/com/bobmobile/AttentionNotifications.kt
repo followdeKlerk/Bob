@@ -50,13 +50,10 @@ internal object AttentionNotifications {
             if (sources != null && !sourcesEnabled(context, sources)) return@run ConversationPostResult.RETRY
             if (sourceChannel == "bob-completions-quiet" && !sourcesEnabled(context, setOf("reply"))) return@run ConversationPostResult.RETRY
             val manager = manager(context)
+            val targetChannel = sourceChannel ?: sources?.let { AttentionNotificationPolicy.preferredChannel(it) } ?: AttentionNotificationPolicy.CHANNEL
             if (Build.VERSION.SDK_INT >= 26) {
-                // Polling retains each source category's user-disabled policy, even
-                // though enabled categories share the attention channel.
-                if (sourceChannel != null && manager.getNotificationChannel(sourceChannel)?.importance == NotificationManager.IMPORTANCE_NONE) return@run ConversationPostResult.RETRY
-                // Reuse the existing attention channel so its user's disabled policy survives.
-                manager.createNotificationChannel(NotificationChannel(AttentionNotificationPolicy.CHANNEL, "Bob attention", NotificationManager.IMPORTANCE_DEFAULT))
-                if (manager.getNotificationChannel(AttentionNotificationPolicy.CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return@run ConversationPostResult.RETRY
+                ConversationNotifications.ensureChannels(context)
+                if (manager.getNotificationChannel(targetChannel)?.importance == NotificationManager.IMPORTANCE_NONE) return@run ConversationPostResult.RETRY
             }
             val workstation = NotificationDisplayLabels.workstation(context, identity)
             val session = if (chat > 0) NotificationDisplayLabels.session(context, identity, chat) else if (updates) "App update ready" else "Sessions need attention"
@@ -64,7 +61,7 @@ internal object AttentionNotifications {
             val intent = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP).setData(android.net.Uri.parse(destination))
             val open = PendingIntent.getActivity(context, 4101, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val builder = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, AttentionNotificationPolicy.CHANNEL) else Notification.Builder(context))
+            val builder = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, targetChannel) else Notification.Builder(context))
                 .setSmallIcon(R.drawable.ic_stat_bob).setContentTitle("$workstation · $session").setContentText(AttentionNotificationPolicy.BODY)
                 .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
             if (chat > 0) builder.setSubText("Session #$chat")

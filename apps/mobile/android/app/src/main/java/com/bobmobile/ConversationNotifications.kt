@@ -1,6 +1,7 @@
 package com.bobmobile
 
 import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Person
@@ -18,6 +19,25 @@ import java.security.MessageDigest
 /** Bounded, encrypted preview cache inside the existing watch. Not a new notification feed. */
 internal object ConversationNotifications {
     private const val HISTORY = "conversationNotifications"
+    const val CHANNEL_ATTENTION = "bob-attention"
+    const val CHANNEL_SCHEDULES = "bob-schedules"
+    const val CHANNEL_REPLIES_QUIET = "bob-completions-quiet"
+    fun ensureChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = manager(context)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ATTENTION, "Questions & approvals", NotificationManager.IMPORTANCE_HIGH)
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_SCHEDULES, "Schedule reminders", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_REPLIES_QUIET, "Chat replies", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
+        )
+    }
     fun tag(identity: String, chat: Long) = ConversationNotificationPolicy.tag(identity, chat)
     private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)
     private fun history(value: JSONObject) = value.optJSONArray(HISTORY) ?: JSONArray()
@@ -31,6 +51,7 @@ internal object ConversationNotifications {
         if (identity.isBlank() || chat <= 0) return
         synchronized(NotificationWatchStore) {
             AttentionNotifications.migrate(context)
+            manager(context).cancel(tag(identity, chat), 0)
             // Clear notices posted before conversation-style notifications were introduced.
             for (kind in listOf("reply", "question", "schedule")) manager(context).cancel(("$kind:$identity:$chat").hashCode())
             val value = NotificationWatchStore.read(context, identity) ?: return
@@ -40,6 +61,7 @@ internal object ConversationNotifications {
     }
     fun clearBackend(context: Context, identity: String) {
         synchronized(NotificationWatchStore) {
+            try { manager(context).activeNotifications.filter { it.tag?.startsWith("conversation:$identity:") == true }.forEach { manager(context).cancel(it.tag, it.id) } } catch (_: Exception) {}
             val value = NotificationWatchStore.read(context, identity)
             if (value != null) {
                 AttentionNotifications.migrate(context)
@@ -74,6 +96,7 @@ internal object ConversationNotifications {
             val watch = NotificationWatchStore.read(context, identity) ?: return ConversationPostResult.RETRY
             if (NotificationRuntime.viewing(identity, chat)) return ConversationPostResult.VIEWED
             val manager = manager(context)
+            ensureChannels(context)
             if (!current() || !manager.areNotificationsEnabled()) return ConversationPostResult.RETRY
             if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return ConversationPostResult.RETRY
             val all = rows(history(watch)).filter { it.optLong("chat") > 0 }
@@ -114,6 +137,7 @@ internal object ConversationNotifications {
             if (NotificationRuntime.viewing(identity, chat)) return ConversationPostResult.VIEWED
             return try {
                 manager.notify(tag(identity, chat), 0, builder.build())
+                AttentionNotifications.clearSession(context, identity, chat)
                 NotificationWatchStore.update(context, identity) { it.put(HISTORY, JSONArray(retained)) }
                 for (kind in listOf("reply", "question", "schedule")) manager.cancel(("$kind:$identity:$chat").hashCode())
                 ConversationPostResult.POSTED // Accepted by Android, not a receipt that the person saw it.

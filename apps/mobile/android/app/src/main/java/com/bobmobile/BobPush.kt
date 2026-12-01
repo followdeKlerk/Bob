@@ -68,8 +68,9 @@ internal object BobPush {
 
 }
 
-/** FCM data-only callback: no backend reads, content parsing, React startup or
- * blocking registration before rendering. Unknown/notification payloads ignored. */
+/** FCM data-only wake-up callback: never carries message text through FCM.
+ * Immediately fetches bounded preview directly over Tailscale to render rich
+ * MessagingStyle + Quick Reply notifications, falling back to generic notice if offline. */
 class BobMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) { BobPush.refresh(applicationContext) }
     override fun onMessageReceived(message: RemoteMessage) {
@@ -78,10 +79,81 @@ class BobMessagingService : FirebaseMessagingService() {
         val identity = message.data.getValue("backendId")
         val sources = AttentionNotificationPolicy.sources(message.data.getValue("sources")) ?: return
         val targets = message.data["context"]?.let { AttentionNotificationPolicy.targets(it) } ?: sources.map { AttentionNotificationPolicy.Target(it, 0) }
+        val isCurrent = { identity in BobPush.registered(applicationContext) }
         targets.groupBy { it.chat }.forEach { (chat, rows) ->
             val categories = rows.map { it.source }.toSet()
-            AttentionNotifications.post(applicationContext, identity, chat, updates = chat == 0L && categories == setOf("update"), current = { identity in BobPush.registered(applicationContext) }, sources = categories)
+            // Skip background app-update notification spam; in-app update UI handles updates.
+            if (chat == 0L && categories == setOf("update")) return@forEach
+            val activeCategories = categories - "update"
+            if (activeCategories.isEmpty()) return@forEach
+            if (!AttentionNotifications.sourcesEnabled(applicationContext, activeCategories)) return@forEach
+            if (chat > 0L && NotificationRuntime.viewing(identity, chat)) return@forEach
+            if (chat > 0L && postRichFromBackend(identity, chat, activeCategories, isCurrent)) return@forEach
+            AttentionNotifications.post(applicationContext, identity, chat, updates = false, current = isCurrent, sources = activeCategories)
         }
+    }
+
+    private fun postRichFromBackend(identity: String, chat: Long, categories: Set<String>, current: () -> Boolean): Boolean {
+        val preview = fetchPreview(identity, chat) ?: return false
+        if (!current()) return false
+        val title = preview.optString("conversationTitle").takeIf { it.isNotBlank() }
+        val now = System.currentTimeMillis()
+        val question = preview.optJSONObject("question")
+        val schedule = preview.optJSONObject("schedule")
+        val reply = preview.optJSONObject("reply")
+        val (event, channel, allowReply, questionPending) = when {
+            "question" in categories && question != null && question.optString("text").isNotBlank() ->
+                Quad(ConversationNotice("q:${question.optString("id").ifBlank { "$chat:$now" }}", question.optString("text"), now), ConversationNotifications.CHANNEL_ATTENTION, false, true)
+            "schedule" in categories && schedule != null && schedule.optString("text").isNotBlank() -> {
+                val sTitle = schedule.optString("title").trim()
+                val sText = schedule.optString("text").trim()
+                val body = if (sTitle.isNotBlank() && sTitle != sText) "$sTitle: $sText" else sText
+                Quad(ConversationNotice("s:${schedule.optLong("id", now)}", body, now), ConversationNotifications.CHANNEL_SCHEDULES, true, false)
+            }
+            "reply" in categories && reply != null && reply.optString("text").isNotBlank() ->
+                Quad(ConversationNotice("r:${reply.optLong("id", now)}", reply.optString("text"), now), ConversationNotifications.CHANNEL_REPLIES_QUIET, true, false)
+            else -> return false
+        }
+        val result = ConversationNotifications.post(applicationContext, identity, chat, event, title, channel, allowReply, current, questionPending)
+        return result != ConversationPostResult.RETRY
+    }
+
+    private fun fetchPreview(identity: String, chat: Long): JSONObject? {
+        return try {
+            val pushConfig = BobPushStore.read(applicationContext, identity) ?: return null
+            if (!pushConfig.optBoolean("paired") || !pushConfig.optBoolean("registered")) return null
+            val endpoint = PhoneLocationPolicy.endpoint(pushConfig.getString("endpoint"), BuildConfig.DEBUG)
+            val credential = pushConfig.getString("token"); require(credential.matches(Regex("[A-Za-z0-9_-]{32,128}")))
+            // Ensure NotificationWatchStore has this pairing so ConversationNotifications and Quick Reply work immediately.
+            synchronized(NotificationWatchStore) {
+                val watch = NotificationWatchStore.read(applicationContext, identity)
+                if (watch == null || ConversationNotificationPolicy.changedPairing(watch.optString("endpoint"), watch.optString("token"), endpoint, credential)) {
+                    NotificationWatchStore.update(applicationContext, identity) {
+                        it.put("endpoint", endpoint).put("token", credential)
+                        if (it.optString("revision").isBlank()) it.put("revision", UUID.randomUUID().toString())
+                    }
+                }
+            }
+            val request = Request.Builder().url("$endpoint/v1/chats/$chat/notification-preview")
+                .header("Authorization", "Bearer $credential").header("x-bob-backend", identity).header("Accept", "application/json").build()
+            previewClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body ?: return null
+                val bytes = body.byteStream().use { input ->
+                    val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
+                    while (true) { val n = input.read(buffer); if (n < 0) break; require(output.size() + n <= 65536); output.write(buffer, 0, n) }
+                    output.toByteArray()
+                }
+                JSONObject(String(bytes, Charsets.UTF_8))
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private data class Quad(val event: ConversationNotice, val channel: String, val allowReply: Boolean, val questionPending: Boolean?)
+
+    companion object {
+        private val previewClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            .connectTimeout(3500, TimeUnit.MILLISECONDS).readTimeout(3500, TimeUnit.MILLISECONDS).callTimeout(6, TimeUnit.SECONDS).build()
     }
 }
 

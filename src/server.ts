@@ -72,7 +72,7 @@ import {
   Model,
 } from "./contracts.js";
 import {updateStatus,updateJob,queueUpdate,withMaintenance,downloadUpdate} from './maintenance-port.js';
-import {notificationReply,notificationConversationTitle} from './notification-preview.js';
+import {notificationReply,notificationConversationTitle,notificationScheduleAlert} from './notification-preview.js';
 import {HttpError} from "./errors.js";
 function validateDirectory(cwd: string | undefined) {
   if (cwd === undefined) return;
@@ -809,6 +809,35 @@ export async function serve(
           if(state.get('maintenanceHome')&&withMaintenance(state,store=>store.get('draining')))throw new HttpError(503,'Voice audio is waiting for the backend update; no stream started');
           await voiceAudio.stream(res,deviceId,id,op,text,()=>String(state.authenticate(token)?.id??'')===deviceId);
           return;
+        }
+        if (action === "notification-preview" && req.method === "GET") {
+          const [questionDoc, meta, page] = await Promise.all([
+            h.snapshot(Questions, id, ctx),
+            h.snapshot(ChatMeta, id, ctx),
+            chat.entries({ order: "descending" }, 10, undefined, ctx),
+          ]);
+          const question = questionDoc?.pending;
+          const title = notificationConversationTitle(meta?.title, id);
+          let reply: { id: number; text: string } | null = null;
+          let schedule: { id: number; title: string; text: string } | null = null;
+          for (const entry of page.items) {
+            if (!reply) {
+              const candidate = notificationReply(entry, id);
+              if (candidate) reply = candidate;
+            }
+            if (!schedule) {
+              const candidate = notificationScheduleAlert(entry, id);
+              if (candidate) schedule = candidate;
+            }
+            if (reply && schedule) break;
+          }
+          return send(res, 200, {
+            conversationId: Number(id),
+            conversationTitle: title,
+            question: question ? { id: question.id, text: question.text.slice(0, 1000) } : null,
+            reply,
+            schedule,
+          });
         }
         if (action.startsWith("operations/") && req.method === "GET") {
           const {found,answer}=await operationAnswer(id,action.slice(11),String(state.authenticate(token)!.id));

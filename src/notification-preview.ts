@@ -24,3 +24,13 @@ export function notificationConversationTitle(title:unknown,id:number){
  const text=typeof title==='string'?title.replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/\s+/g,' ').trim().slice(0,160):'';
  return text||`Conversation ${id}`;
 }
+
+/** Bounded preview of a schedule alert entry for notification rendering. */
+export function notificationScheduleAlert(entry:EntryRecord|undefined,conversationId:number){
+ if(!entry||entry.conversationId!==conversationId||entry.kind!=='bob.schedule-alert')return null;
+ const data=entry.data&&typeof entry.data==='object'?entry.data as {title?:unknown;text?:unknown}:undefined;
+ const title=typeof data?.title==='string'?data.title.replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/\s+/g,' ').trim().slice(0,160):'';
+ const text=typeof data?.text==='string'?data.text.trim().slice(0,1000):'';
+ if(!title&&!text)return null;
+ return {id:entry.id,title:title||'Scheduled reminder',text:text||title};
+}
