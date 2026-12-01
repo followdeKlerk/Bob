@@ -289,7 +289,7 @@ test('full Android build runs backend and Android lanes in parallel after npm ru
   const stages:string[]=[];
   const origPatch=f.store.patch.bind(f.store);
   f.store.patch=(id,change)=>{if(change.stage)stages.push(change.stage);return origPatch(id,change);};
-  f.settings({delay:{'backend-tests':200,'build:interactive':200}});
+  f.settings({delay:{'backend-tests':800,'build:interactive':800}});
   await f.build('all');
   const records=f.records();
   const buildRec=records.find(r=>r.op==='build')!;
