@@ -1,6 +1,6 @@
 {
   "name": "BobMobile",
-  "version": "0.3.277",
+  "version": "0.3.278",
   "private": true,
   "scripts": {
     "android": "react-native run-android",

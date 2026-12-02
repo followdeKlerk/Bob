@@ -454,6 +454,8 @@ test('Sessions list and search remain retained across chat visits',async()=>{
   expect(first.findAllByProps({testID:'session-list'}).length).toBeGreaterThan(0);
   await act(async()=>button(first,'Back to Sessions').props.onPress());
   const agents=first.findAllByProps({testID:'session-list'})[0];expect(agents).toBeDefined();
+  expect(first.findAllByProps({accessibilityLabel:'Search sessions'})).toHaveLength(0);
+  await act(async()=>button(first,'Open session search').props.onPress());
   const search=first.findByProps({accessibilityLabel:'Search sessions'});
   await act(async()=>search.props.onChangeText('synthetic'));
   await navigateTo(app.tree,'Chat');
@@ -462,6 +464,7 @@ test('Sessions list and search remain retained across chat visits',async()=>{
   await act(async()=>button(first,'Back to Sessions').props.onPress());
   expect(first.findAllByProps({testID:'session-list'})[0]).toBe(agents);
   expect(first.findByProps({accessibilityLabel:'Search sessions'}).props.value).toBe('synthetic');
+  expect(first.findByProps({accessibilityLabel:'Search sessions'})===search).toBe(true);
  }finally{await app.close();}
 });
 

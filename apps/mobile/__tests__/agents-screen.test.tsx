@@ -1,5 +1,6 @@
 import {menuThemes} from '../menu-theme';
 import {PageSearch} from '../components/page-search';
+import {AgentCarousel} from '../components/agent-carousel';
 jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(async()=>null),setItem:jest.fn(async()=>{}),removeItem:jest.fn(async()=>{})}));
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 jest.mock('react-native-reanimated',()=>({
@@ -57,6 +58,7 @@ test('full-height list scrolls beneath fixed search, carousel and transparent to
  const p=props();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} agentProfiles={carousel()} onSchedules={jest.fn()} menu={<View testID="agents-menu-control"/>}>{null}</AgentsScreen>);});
  try{
+ act(()=>button(tree,'Open session search').props.onPress());
  const footer=tree.root.findByType(SectionActions);expect(footer.props.overlay).toBe(true);
  expect(footer.findByProps({testID:'section-footer-menu'}).findByProps({testID:'agents-menu-control'})).toBeDefined();
  expect(footer.findAllByProps({accessibilityLabel:'Search sessions'})).toHaveLength(0);
@@ -71,7 +73,7 @@ test('full-height list scrolls beneath fixed search, carousel and transparent to
  expect(tree.root.findByProps({testID:'session-agent-carousel'}).props.pointerEvents).toBe('box-none');
  expect(StyleSheet.flatten(tree.root.findByProps({testID:'sessions-scroll-region'}).props.style)).toMatchObject({flex:1,minHeight:0});
  expect(StyleSheet.flatten(list.props.style)).toMatchObject({flex:1,minHeight:0});
- expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:146,paddingBottom:208});
+ expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:196,paddingBottom:88});
  act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,168);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,236);});
  expect(tree.root.findByProps({testID:'session-list'})).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'})).toBe(search);
  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:180,paddingBottom:260,paddingHorizontal:16});
@@ -137,6 +139,7 @@ test('zero-helper rows stay compact and unknown execution is not fabricated as w
 test('keyboard inset and filter updates retain search and list; initial failures never claim an empty Trash',async()=>{
  const p=props();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} onFilterChange={jest.fn()}>{null}</AgentsScreen>);});
+ act(()=>button(tree,'Open session search').props.onPress());
  const search=tree.root.findByProps({accessibilityLabel:'Search sessions'}),list=tree.root.findByProps({testID:'session-list'});
  act(()=>search.props.onChangeText('preserved query'));
  await act(async()=>tree.update(<AgentsScreen {...p} filter="trash" bottomInset={280} sessions={[]} error="Offline" onRetry={jest.fn()}>{null}</AgentsScreen>));
@@ -151,6 +154,7 @@ test('one filter selector replaces permanent filter tabs and preserves the list 
  const render=(filter:'all'|'archived'|'trash')=><AgentsScreen {...p} filter={filter} onFilterChange={change} onNew={()=>{}} onSchedules={()=>{}}>{null}</AgentsScreen>;
  await act(async()=>{tree=Renderer.create(render('all'));});
  try{
+  act(()=>button(tree,'Open session search').props.onPress());
   const list=tree.root.findByProps({testID:'session-list'}),field=tree.root.findByProps({accessibilityLabel:'Search sessions'}),footer=tree.root.findByProps({testID:'sessions-bottom-bar'}),header=tree.root.findByProps({testID:'sessions-search-and-filters'});
   expect(header.findAllByProps({accessibilityRole:'tablist'})).toHaveLength(0);expect(header.findAllByType(PageSearch)).toHaveLength(1);
   expect(list.findAllByProps({testID:'sessions-footer-filters'})).toHaveLength(0);
@@ -173,6 +177,7 @@ test('filter cancellation, native Back and hiding the page never change membersh
  const render=(visible=true)=><AgentsScreen {...p} visible={visible} filter="archived" onFilterChange={change} onNew={()=>{}} onSchedules={()=>{}}>{null}</AgentsScreen>;
  await act(async()=>{tree=Renderer.create(render());});
  try{
+  act(()=>button(tree,'Open session search').props.onPress());
   const list=tree.root.findByProps({testID:'session-list'}),field=tree.root.findByProps({accessibilityLabel:'Search sessions'});
   act(()=>field.props.onChangeText('kept query'));
   for(const dismiss of ['Close session filters','Dismiss session filters','native Back']){
@@ -250,6 +255,7 @@ test.each([{width:390,fontScale:1,stacked:false},{width:320,fontScale:1,stacked:
  let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} sessions={data}>{null}</AgentsScreen>);});
  try{
+  act(()=>button(tree,'Open session search').props.onPress());
   const list=tree.root.findByProps({testID:'session-list'}),search=tree.root.findByProps({accessibilityLabel:'Search sessions'});
   const ids=()=>list.props.data.map((row:AgentSession)=>row.conversationId);
   expect(ids()).toEqual([7,20]);expect(list.props.data.map(list.props.keyExtractor)).toEqual(['7','20']);
@@ -358,6 +364,7 @@ test('large-text chrome remeasurement and IME changes keep one list; helper view
  const render=(bottomInset=0,helper=false,visible=true)=><AgentsScreen {...p} agentProfiles={profiles} bottomInset={bottomInset} selected={helper?selected:undefined} visible={visible} onFilterChange={()=>{}} onSchedules={()=>{}}>{clearance=><View testID="helper-clearance" style={{paddingBottom:clearance}}/>}</AgentsScreen>;
  try{
   await act(async()=>{tree=Renderer.create(render());});
+  act(()=>button(tree,'Open session search').props.onPress());
   const list=tree.root.findByProps({testID:'session-list'}),search=tree.root.findByProps({accessibilityLabel:'Search sessions'}),top=tree.root.findByProps({testID:'sessions-top-chrome'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome'});
   act(()=>{search.props.onChangeText('Build');tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,224);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,276);});
   await act(async()=>tree.update(render(280)));
@@ -387,6 +394,7 @@ test.each([{host:520,inset:280},{host:360,inset:0},{host:120,inset:0}])('measure
  const render=(bottomInset=inset)=><AgentsScreen {...p} agentProfiles={profiles} bottomInset={bottomInset} onSchedules={schedules} onFilterChange={change}>{null}</AgentsScreen>;
  try{
   await act(async()=>{tree=Renderer.create(render());});
+  act(()=>button(tree,'Open session search').props.onPress());
   const list=tree.root.findByProps({testID:'session-list'}),search=tree.root.findByProps({accessibilityLabel:'Search sessions'}),frame=tree.root.findByProps({testID:'agent-screen-content'});
   const top=tree.root.findByProps({testID:'sessions-top-chrome'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome'}),topScroll=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),bottomScroll=tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'});
   act(()=>{search.props.onChangeText('Build');frame.props.onLayout({nativeEvent:{layout:{height:host}}});topScroll.props.onContentSizeChange(320,248);bottomScroll.props.onContentSizeChange(320,308);});
@@ -430,6 +438,7 @@ test('compact shelves accept Android drags and realign after 164→108 viewport 
   const host=tree.root.findByProps({testID:'agent-screen-content'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'});
   const topEnd=jest.fn(),bottomEnd=jest.fn();top.instance.scrollToEnd=topEnd;bottom.instance.scrollToEnd=bottomEnd;
   for(const shelf of [top,bottom]){expect(shelf.props.pointerEvents).toBe('box-none');expect(shelf.props.scrollEnabled).toBe(false);}
+  act(()=>button(tree,'Open session search').props.onPress());
   act(()=>{host.props.onLayout(layout(520));top.props.onContentSizeChange(320,248);bottom.props.onContentSizeChange(320,308);});
   act(()=>{top.props.onLayout(layout(164));bottom.props.onLayout(layout(164));});
   for(const shelf of [top,bottom]){expect(shelf.props.pointerEvents).toBe('auto');expect(shelf.props.scrollEnabled).toBe(true);expect(StyleSheet.flatten(shelf.props.style).maxHeight).toBe(164);}
@@ -449,5 +458,77 @@ test('compact shelves accept Android drags and realign after 164→108 viewport 
   act(()=>{top.props.onLayout(layout(248));bottom.props.onLayout(layout(308));});
   for(const shelf of [top,bottom]){expect(shelf.props.pointerEvents).toBe('box-none');expect(shelf.props.scrollEnabled).toBe(false);}
   expect(topEnd).toHaveBeenCalledTimes(1);expect(bottomEnd).toHaveBeenCalledTimes(1);
+ }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
+});
+
+test('Sessions starts with the top rail, not a title or field; toolbar search focuses, filters loaded roots and closes cleanly',async()=>{
+ const p=props(),profiles=carousel(),dismiss=jest.spyOn(require('react-native').Keyboard,'dismiss');let tree!:Renderer.ReactTestRenderer;
+ const render=(bottomInset=0)=><AgentsScreen {...p} agentProfiles={profiles} bottomInset={bottomInset} onFilterChange={()=>{}} onSchedules={()=>{}} menu={<View testID="search-test-menu"/>} sessions={[sessions[0],{...sessions[1],presentation:{agentName:'Travel planner',wisp:{variant:'classic',palette:'sage'}}}]}>{null}</AgentsScreen>;
+ try{
+  await act(async()=>{tree=Renderer.create(render());});
+  const list=tree.root.findByProps({testID:'session-list'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),footer=tree.root.findByType(SectionActions);
+  expect(tree.root.findAllByType(PageSearch)).toHaveLength(0);
+  expect(tree.root.findAll(n=>n.props.children==='Sessions')).toHaveLength(0);
+  expect(top.props.children[0].type).toBe(AgentCarousel);
+  expect(top.findByProps({testID:'session-agent-carousel'})).toBeDefined();
+  expect(tree.root.findByProps({testID:'sessions-bottom-chrome'}).findAllByProps({testID:'session-agent-carousel'})).toHaveLength(0);
+  expect(top.findAllByProps({accessibilityRole:'header'})).toHaveLength(0);
+  const trigger=button(tree,'Open session search');
+  expect(footer.findAll(n=>n===trigger)).toHaveLength(1);
+  expect(trigger.props.accessibilityState.expanded).toBe(false);
+  expect(StyleSheet.flatten(trigger.props.style)).toMatchObject({width:48,height:48,minWidth:48,minHeight:48});
+  expect(footer.findByProps({testID:'section-footer-actions'}).findAll(n=>n.props.accessibilityRole==='button'&&typeof n.props.onPress==='function').map(n=>n.props.accessibilityLabel)).toEqual(['Open session search','Schedules']);
+  expect(button(tree,'Session filter: Active')).toBeDefined();expect(footer.findByProps({testID:'search-test-menu'})).toBeDefined();
+  // Observe the actual native field ref exposed by PageSearch, not a replacement
+  // input implementation. The repeated toolbar tap also restores keyboard focus.
+  act(()=>trigger.props.onPress());
+  const search=tree.root.findByType(PageSearch),field=tree.root.findByProps({accessibilityLabel:'Search sessions'});
+  const focus=jest.spyOn(search.props.inputRef.current,'focus');focus.mockClear();
+  act(()=>trigger.props.onPress());expect(focus).toHaveBeenCalledTimes(1);
+  expect(trigger.props.accessibilityState.expanded).toBe(true);
+  const ids=()=>list.props.data.map((row:AgentSession)=>row.conversationId);
+  for(const [query,expected] of [[' BUILD ',[7]],['20',[20]],['travel planner',[20]],['Worker',[]]] as const){
+   act(()=>field.props.onChangeText(query));expect(ids()).toEqual(expected);
+  }
+  // IME changes cannot steal Back ownership by refocusing the field.
+  await act(async()=>tree.update(render(600)));await act(async()=>tree.update(render()));expect(focus).toHaveBeenCalledTimes(1);
+  const close=button(tree,'Close session search');expect(StyleSheet.flatten(close.props.style)).toMatchObject({minWidth:48,minHeight:48});
+  dismiss.mockClear();act(()=>close.props.onPress());expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(tree.root.findAllByType(PageSearch)).toHaveLength(0);expect(trigger.props.accessibilityState.expanded).toBe(false);
+  expect(ids()).toEqual([7,20]);expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
+  focus.mockClear();act(()=>trigger.props.onPress());expect(focus).toHaveBeenCalledTimes(1);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'}).props.value).toBe('');
+  expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
+ }finally{if(tree)await act(async()=>tree.unmount());dismiss.mockRestore();}
+});
+
+test('closing the only top control accepts a zero-height measurement without stale list clearance',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()}>{null}</AgentsScreen>);});
+ try{
+  const list=tree.root.findByProps({testID:'session-list'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'});
+  act(()=>button(tree,'Open session search').props.onPress());act(()=>top.props.onContentSizeChange(320,60));
+  expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(72);
+  act(()=>button(tree,'Close session search').props.onPress());act(()=>top.props.onContentSizeChange(320,0));
+  expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(12);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test.each([120,360])('search opens at the reachable end of a %s dp compact shelf with large fonts',async(height)=>{
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width:320,height:800,scale:1,fontScale:1.6});
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} agentProfiles={carousel()} onSchedules={()=>{}}>{null}</AgentsScreen>);});
+  const list=tree.root.findByProps({testID:'session-list'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'});
+  act(()=>{tree.root.findByProps({testID:'agent-screen-content'}).props.onLayout({nativeEvent:{layout:{height}}});top.props.onContentSizeChange(320,220);bottom.props.onContentSizeChange(320,120);});
+  const end=jest.spyOn(top.instance,'scrollToEnd');end.mockClear();
+  expect(top.props.pointerEvents).toBe('auto');expect(bottom.props.pointerEvents).toBe('auto');
+  expect(top.props.scrollEnabled).toBe(true);expect(bottom.props.scrollEnabled).toBe(true);
+  act(()=>button(tree,'Open session search').props.onPress());
+  act(()=>top.props.onContentSizeChange(320,284));expect(end).toHaveBeenLastCalledWith({animated:false});
+  const field=tree.root.findByProps({accessibilityLabel:'Search sessions'});
+  expect(top.findAll(n=>n===field)).toHaveLength(1);
+  act(()=>field.props.onChangeText('Build'));expect(list.props.data).toHaveLength(1);
+  expect(StyleSheet.flatten(button(tree,'Close session search').props.style)).toMatchObject({minWidth:48,minHeight:48});
+  act(()=>button(tree,'Close session search').props.onPress());expect(list.props.data).toHaveLength(2);expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
  }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
 });

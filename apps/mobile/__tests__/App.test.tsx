@@ -187,7 +187,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   for(const destination of ['Notes','Workstations','Agents','Terminal','Tools','Settings'] as const){
    await navigateTo(tree,destination);if(destination==='Agents')expect(visibleNavigation(tree).props.open).toBe(false);else expect(activeMenuRoot(tree).findAllByType(ChatNavigation)).toHaveLength(0);
    expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);
-   const header=destination==='Agents'?activeRoot(tree).findByProps({testID:'sessions-heading'}):destination==='Terminal'?activeRoot(tree).findAllByProps({testID:'terminal-header'})[0]:activeMenuRoot(tree).findAllByType(SectionHeading).find(node=>node.props.title===destination)!;
+   const header=destination==='Agents'?activeRoot(tree).findByProps({testID:'sessions-top-chrome'}):destination==='Terminal'?activeRoot(tree).findAllByProps({testID:'terminal-header'})[0]:activeMenuRoot(tree).findAllByType(SectionHeading).find(node=>node.props.title===destination)!;
    if(destination!=='Terminal'){
     const id=destination==='Notes'?'notes-screen':destination==='Workstations'?'navigation-panel':destination==='Agents'?'agents-screen':'section-overlay';
     expect(StyleSheet.flatten(activeMenuRoot(tree).findByProps({testID:id}).props.style).backgroundColor).toBe(menuTheme.colors.background);

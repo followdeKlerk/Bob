@@ -8,8 +8,8 @@ import {EmptyState} from './empty-state';
 import {menuButtonChrome} from '../menu-button-style';
 import React,{memo,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Animated,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView,useWindowDimensions,type LayoutChangeEvent,type ListViewToken} from 'react-native';
-import {ChevronDown,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare} from 'lucide-react-native';
-import {Text} from './app-text';
+import {ChevronDown,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare,Search,X} from 'lucide-react-native';
+import {Text,TextInput} from './app-text';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {EdgeFade} from './edge-fade';
 import {SectionActions,RoundAction,SECTION_HEADING_TOP} from './section-ui';
@@ -69,7 +69,7 @@ function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateInd
  // not guessed individual controls. Content-size measurements remain natural
  // even when a short host caps the two independently scrollable chrome shelves;
  // measuring their capped layouts instead would make compact mode oscillate.
- const [topHeight,setTopHeight]=useState(134),[bottomHeight,setBottomHeight]=useState(agentProfiles?184:64);
+ const [topHeight,setTopHeight]=useState(agentProfiles?184:codex||agy?64:0),[bottomHeight,setBottomHeight]=useState(64);
  const [hostHeight,setHostHeight]=useState<number>();
  const availableHeight=hostHeight??Math.max(0,windowHeight-bottomInset);
  const rowBand=Math.min(120*fontScale,availableHeight*.4);
@@ -78,8 +78,8 @@ function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateInd
  const topClearance=compact?Math.min(topHeight,shelfCap):topHeight;
  const bottomClearance=compact?Math.min(bottomHeight,shelfCap):bottomHeight;
  const topScroll=useRef<React.ElementRef<typeof ScrollView>>(null),bottomScroll=useRef<React.ElementRef<typeof ScrollView>>(null);
- // Start with search and the bottom actions exposed, not the secondary title /
- // carousel. All controls remain reachable by scrolling their compact shelf.
+ // Keep the end of each compact shelf reachable: search sits below the rail,
+ // and toolbar actions stay exposed. Native shelves retain their drag contract.
  useEffect(()=>{
   if(compact){topScroll.current?.scrollToEnd({animated:false});bottomScroll.current?.scrollToEnd({animated:false});}
   else{topScroll.current?.scrollTo({y:0,animated:false});bottomScroll.current?.scrollTo({y:0,animated:false});}
@@ -94,9 +94,14 @@ function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateInd
   if(compact)(edge==='top'?topScroll:bottomScroll).current?.scrollToEnd({animated:false});
  };
  const measureHost=(event:LayoutChangeEvent)=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setHostHeight(height);};
- const measureTop=(_width:number,height:number)=>{if(!selected&&Number.isFinite(height)&&height>0)setTopHeight(height);if(compact)topScroll.current?.scrollToEnd({animated:false});};
+ const measureTop=(_width:number,height:number)=>{if(!selected&&Number.isFinite(height)&&height>=0)setTopHeight(height);if(compact)topScroll.current?.scrollToEnd({animated:false});};
  const measureBottom=(_width:number,height:number)=>{if(!selected&&Number.isFinite(height)&&height>=0)setBottomHeight(height);if(compact)bottomScroll.current?.scrollToEnd({animated:false});};
- const [query,setQuery]=useState('');
+ const [query,setQuery]=useState(''),[searchOpen,setSearchOpen]=useState(false);
+ const searchInput=useRef<React.ComponentRef<typeof TextInput>>(null);
+ // Focus only on explicit opening, never on IME/compact remeasurement: native
+ // Back must be free to dismiss the keyboard without immediately reopening it.
+ useEffect(()=>{if(searchOpen)searchInput.current?.focus();},[searchOpen]);
+ const closeSearch=()=>{setQuery('');setSearchOpen(false);Keyboard.dismiss();};
  const rows=useMemo(()=>{
   const term=query.trim().toLowerCase();
   return sessions.filter(session=>!term||session.title.toLowerCase().includes(term)||String(session.conversationId).includes(term)||(session.presentation?.agentName??'Bob').toLowerCase().includes(term))
@@ -132,10 +137,11 @@ function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateInd
   <View testID="agent-screen-content" onLayout={measureHost} style={s.body} accessibilityElementsHidden={!!actionSession||filterOpen} importantForAccessibility={actionSession||filterOpen?'no-hide-descendants':'auto'}>
    <View testID="sessions-top-chrome" pointerEvents="box-none" style={!selected?[s.topChrome,compact&&{maxHeight:shelfCap}]:undefined}>
    <ScrollView ref={topScroll} testID="sessions-top-chrome-scroll" pointerEvents={compact?'auto':'box-none'} onLayout={event=>alignShelf(event,'top')} scrollEnabled={compact} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={compact} onContentSizeChange={measureTop} style={[s.chromeScroll,compact&&{maxHeight:shelfCap}]} contentContainerStyle={s.chromeContent}>
-   <View testID="sessions-heading" pointerEvents="box-none" style={[s.heading,!selected&&s.listHeadingRow]}><Text typography="ui" accessibilityRole="header" style={s.headingText}>{selected?selected.agent.name:'Sessions'}</Text>{selected&&<Text typography="ui" style={s.context}>{`${selected.title} · View only`}</Text>}{visible&&!selected&&(codex||agy)&&<View testID="sessions-status-controls" pointerEvents="box-none" style={s.statusControls}><View testID="sessions-quota-controls" pointerEvents="box-none" style={s.quotaControls}>{codex&&<CodexLimitsButton key={codex.scope} scope={codex.scope} workstation={workstation} request={codex.request}/>}{agy&&<AgyUsageButton scope={agy.scope} workstation={workstation} request={agy.request}/>}</View></View>}</View>
-   <View testID="sessions-search-and-filters" pointerEvents="box-none" style={[s.tools,selected&&{display:'none'}]}>
-    <PageSearch label="Search sessions" hint="Searches loaded session titles, IDs and owners" placeholder="Search sessions…" value={query} onChangeText={setQuery}/>
-   </View>
+   {agentProfiles&&!selected&&<AgentCarousel floating key={agentProfiles.scopeKey} {...agentProfiles} visible={visible} newBusy={newBusy} bottomInset={bottomInset}/>}
+   {selected?<View testID="sessions-heading" pointerEvents="box-none" style={s.heading}><Text typography="ui" accessibilityRole="header" style={s.headingText}>{selected.agent.name}</Text><Text typography="ui" style={s.context}>{`${selected.title} · View only`}</Text></View>:visible&&(codex||agy)?<View testID="sessions-heading" pointerEvents="box-none" style={s.listHeadingRow}><View testID="sessions-status-controls" pointerEvents="box-none" style={s.statusControls}><View testID="sessions-quota-controls" pointerEvents="box-none" style={s.quotaControls}>{codex&&<CodexLimitsButton key={codex.scope} scope={codex.scope} workstation={workstation} request={codex.request}/>}{agy&&<AgyUsageButton scope={agy.scope} workstation={workstation} request={agy.request}/>}</View></View></View>:null}
+   {searchOpen&&<View testID="sessions-search-and-filters" pointerEvents="box-none" style={[s.tools,selected&&{display:'none'}]}>
+    <PageSearch inputRef={searchInput} label="Search sessions" hint="Searches loaded session titles, IDs and owners" placeholder="Search sessions…" value={query} onChangeText={setQuery} trailing={<Pressable accessibilityRole="button" accessibilityLabel="Close session search" accessibilityHint="Clears the search and shows all loaded sessions" onPress={closeSearch} style={s.utility}><X size={22} color={colors.foreground}/></Pressable>}/>
+   </View>}
    </ScrollView></View>
    <View style={s.body}>
     <View testID="sessions-list-content" pointerEvents={selected?'none':'auto'} accessibilityElementsHidden={!!selected} importantForAccessibility={selected?'no-hide-descendants':'auto'} style={[s.body,{opacity:selected?0:1}]}>
@@ -152,9 +158,9 @@ function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateInd
    </View>
    <View testID="sessions-bottom-chrome" pointerEvents="box-none" style={!selected?[s.bottomChrome,compact&&{maxHeight:shelfCap}]:undefined}>
    <ScrollView ref={bottomScroll} testID="sessions-bottom-chrome-scroll" pointerEvents={compact?'auto':'box-none'} onLayout={event=>alignShelf(event,'bottom')} scrollEnabled={compact} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={compact} onContentSizeChange={measureBottom} style={[s.chromeScroll,compact&&{maxHeight:shelfCap}]} contentContainerStyle={s.chromeContent}>
-   {agentProfiles&&!selected&&<AgentCarousel floating key={agentProfiles.scopeKey} {...agentProfiles} visible={visible} newBusy={newBusy} bottomInset={bottomInset}/>}
    <View testID="sessions-bottom-bar" pointerEvents="box-none" style={[s.bottomBar,selected&&{backgroundColor:colors.background}]}>
     <SectionActions overlay={!selected} menu={menu} center={visible&&!selected?updateIndicator:undefined} leading={selected?<RoundAction label="Back to agent list" icon={ArrowLeft} onPress={onBack}/>:onFilterChange?<Pressable accessibilityRole="button" accessibilityLabel={`Session filter: ${FILTERS.find(option=>option.value===filter)?.text??'Active'}`} accessibilityHint="Choose Active, Archived or Trash" accessibilityState={{expanded:filterOpen}} onPress={()=>{Keyboard.dismiss();setFilterOpen(true);}} style={s.filterTrigger}><Text typography="ui" style={s.filterText}>{FILTERS.find(option=>option.value===filter)?.text??'Active'}</Text><ChevronDown size={16} color={colors.muted}/></Pressable>:undefined}>
+    {!selected&&<Pressable accessibilityRole="button" accessibilityLabel="Open session search" accessibilityHint="Show search for loaded session titles, IDs and owners" accessibilityState={{expanded:searchOpen}} onPress={()=>{if(searchOpen)searchInput.current?.focus();else setSearchOpen(true);}} style={s.utility}><Search size={22} color={colors.foreground}/></Pressable>}
     {!selected&&onSchedules&&<Pressable accessibilityRole="button" accessibilityLabel="Schedules" onPress={onSchedules} style={s.utility}><Clock3 size={22} color={colors.foreground}/></Pressable>}
    </SectionActions></View>
    </ScrollView></View>
@@ -167,7 +173,7 @@ const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  chromeScroll:{flexGrow:0,flexShrink:1},chromeContent:{flexGrow:0},
  topChrome:{position:'absolute',top:0,left:0,right:0,zIndex:1},bottomChrome:{position:'absolute',bottom:0,left:0,right:0,zIndex:2},
  screen:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background,zIndex:25},body:{flex:1,minHeight:0},
- heading:{paddingHorizontal:16,paddingTop:SECTION_HEADING_TOP,paddingBottom:8},listHeadingRow:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',justifyContent:'space-between',gap:8},statusControls:{flexDirection:'row',alignItems:'center',flexShrink:0},quotaControls:{flexDirection:'row',alignItems:'center',gap:8,transform:[{translateY:-4}]},headingText:{flexShrink:1,color:colors.foreground,fontSize:26,lineHeight:34,fontWeight:'600'},context:{color:colors.muted,fontSize:13,lineHeight:20},tools:{paddingHorizontal:16,gap:8,paddingBottom:8},
+ heading:{paddingHorizontal:16,paddingTop:SECTION_HEADING_TOP,paddingBottom:8},listHeadingRow:{paddingHorizontal:16,paddingTop:4,paddingBottom:8,flexDirection:'row',flexWrap:'wrap',alignItems:'center',justifyContent:'flex-end',gap:8},statusControls:{flexDirection:'row',flexWrap:'wrap',maxWidth:'100%',alignItems:'center',flexShrink:0},quotaControls:{flexDirection:'row',flexWrap:'wrap',maxWidth:'100%',alignItems:'center',gap:8,transform:[{translateY:-4}]},headingText:{flexShrink:1,color:colors.foreground,fontSize:26,lineHeight:34,fontWeight:'600'},context:{color:colors.muted,fontSize:13,lineHeight:20},tools:{paddingHorizontal:16,gap:8,paddingBottom:8},
  utility:{width:48,height:48,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},filterTrigger:{minHeight:48,minWidth:48,maxWidth:'100%',flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:8},filterText:{color:colors.foreground,fontSize:14,lineHeight:22,flexShrink:1},
  filterOverlay:{flex:1,justifyContent:'flex-end'},filterSheet:{maxHeight:'80%',flexShrink:1,backgroundColor:colors.background,borderTopLeftRadius:20,borderTopRightRadius:20},filterScroll:{flexGrow:0,flexShrink:1,minHeight:0},filterOptions:{padding:16,gap:4},filterTitle:{fontSize:16,lineHeight:24,fontWeight:'600',color:colors.foreground,paddingBottom:8},filterOption:{minHeight:48,paddingVertical:12,paddingHorizontal:8,flexDirection:'row',alignItems:'center',gap:12},filterOptionText:{flex:1,fontSize:16,lineHeight:24,color:colors.foreground},
  list:{paddingHorizontal:16,paddingTop:12,paddingBottom:24},listHeading:{paddingTop:4,paddingBottom:8,gap:8},

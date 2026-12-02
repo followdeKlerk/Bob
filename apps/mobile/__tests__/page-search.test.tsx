@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {StyleSheet,TextInput} from 'react-native';
+import {StyleSheet,TextInput,View} from 'react-native';
 import {PageSearch} from '../components/page-search';
 import {ThemeContext,tokens} from '../theme-context';
 import {APP_UI_FONT_FAMILY} from '../typography';
@@ -19,5 +19,16 @@ test.each(['light','dark'] as const)('%s page search stays a visible scalable na
   await act(async()=>tree.update(render('exact query',false)));
   expect(tree.root.findByType(TextInput)===field).toBe(true);expect(field.props.value).toBe('exact query');expect(field.props.editable).toBe(false);
   expect(tree.root.findAll(node=>node.props?.accessibilityRole==='button')).toHaveLength(0);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('optional native input ref and trailing control leave other search callers unchanged',async()=>{
+ let tree!:Renderer.ReactTestRenderer;const inputRef=React.createRef<React.ComponentRef<typeof TextInput>>();
+ await act(async()=>{tree=Renderer.create(<PageSearch inputRef={inputRef} label="Optional search" placeholder="Search" value="" onChangeText={()=>{}} trailing={<View testID="trailing-control"/>}/>);});
+ try{
+  expect(typeof inputRef.current?.focus).toBe('function');
+  const frame=tree.root.findByProps({testID:'page-search'});
+  expect(StyleSheet.flatten(frame.props.style).paddingRight).toBe(4);
+  expect(frame.findByProps({testID:'trailing-control'})).toBeDefined();
  }finally{await act(async()=>tree.unmount());}
 });
