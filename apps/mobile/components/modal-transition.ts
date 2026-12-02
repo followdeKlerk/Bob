@@ -27,9 +27,8 @@ export function useModalTransition(open:boolean,enabled=true){
 
 type DrawerMeasurement={width:number;windowWidth:number;windowHeight:number};
 const EMPTY_MEASUREMENT:DrawerMeasurement={width:0,windowWidth:0,windowHeight:0};
-// A full-width entrance gets 220ms; dismissal uses the shared 180ms chrome
-// duration. Both ease out, with no JS per-frame layout or opacity work.
-const DRAWER_OPEN_MS=220,DRAWER_EASING=Easing.out(Easing.cubic);
+// Match the rest of the chrome for a snappier full-width entrance.
+const DRAWER_EASING=Easing.out(Easing.cubic);
 
 /** A drawer enters from outside the window, not from a small modal offset.
  * Derive the initial width synchronously from the window dimensions (matching
@@ -73,7 +72,7 @@ export function useDrawerTransition(open:boolean){
   // Motion may resume while already open (foreground/accessibility policy).
   // A previous settled entrance must not disable the texture during this run.
   if(open)setSettledOpen(false);
-  const animation=Animated.timing(progress,{toValue:open?1:0,duration:open?DRAWER_OPEN_MS:APP_MOTION.enter,easing:DRAWER_EASING,useNativeDriver:true,isInteraction:false});
+  const animation=Animated.timing(progress,{toValue:open?1:0,duration:APP_MOTION.enter,easing:DRAWER_EASING,useNativeDriver:true,isInteraction:false});
   animation.start(({finished})=>{
    if(!active||!finished)return;
    if(open)setSettledOpen(true);

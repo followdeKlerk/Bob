@@ -36,14 +36,14 @@ export function ChatNavigation({open,onOpen,onClose,onSelect,activeAgentCount=0,
  const transition=useDrawerTransition(open);
  const count=!readOnly&&Number.isSafeInteger(activeAgentCount)&&activeAgentCount>0?activeAgentCount:0;
  const agentActivity=`${count} active ${count===1?'agent':'agents'}`;
- const overlay=useMemo(()=><MenuTheme>  <View pointerEvents={open?'auto':'none'} accessibilityElementsHidden={!open} importantForAccessibility={open?'auto':'no-hide-descendants'} style={s.overlay}>
+ const overlay=useMemo(()=>transition.mounted?<MenuTheme>  <View pointerEvents={open?'auto':'none'} accessibilityElementsHidden={!open} importantForAccessibility={open?'auto':'no-hide-descendants'} style={s.overlay}>
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000088'},transition.backdrop]}/>
     <Pressable accessibilityRole="button" accessibilityLabel="Dismiss navigation menu" onPress={close} style={StyleSheet.absoluteFill}/>
     <AnimatedSafeAreaView edges={['top','right','bottom']} testID="chat-navigation-sheet" renderToHardwareTextureAndroid onLayout={transition.onLayout} accessibilityViewIsModal onAccessibilityEscape={close} style={[s.sheet,transition.panel]}>
      <NavigationContents selected={selected} count={count} onClose={close} onSelect={select}/>
     </AnimatedSafeAreaView>
    </View>
- </MenuTheme>,[open,s,transition.backdrop,transition.panel,transition.onLayout,selected,count,close,select]);
+ </MenuTheme>:null,[open,s,transition.mounted,transition.backdrop,transition.panel,transition.onLayout,selected,count,close,select]);
  const back=useCallback(()=>{if(open)close();},[open,close]);
  const hosted=useOverlayHost(open,transition.mounted,overlay,back);
  return <>

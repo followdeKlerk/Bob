@@ -14,12 +14,27 @@ import {markdownLinks,safeHttpDestination} from '../markdown-links';
 import {StreamingText} from './streaming-text';
 import {LinkPreviewFooter} from './link-preview-footer';
 
+const MARKDOWN_MAX_EXCEEDED_ITEM=<Text key="dotdotdot">...</Text>;
+const MARKDOWN_ALLOWED_IMAGE_HANDLERS=[
+ 'data:image/png;base64',
+ 'data:image/gif;base64',
+ 'data:image/jpeg;base64',
+ 'https://',
+ 'http://',
+];
+// react-native-markdown-display's index.d.ts omits these two props even though
+// its runtime defaults allocate a fresh JSX element and array inside useMemo.
+const StableMarkdown=Markdown as React.ComponentType<React.ComponentProps<typeof Markdown>&{
+ topLevelMaxExceededItem?:React.ReactNode;
+ allowedImageHandlers?:string[];
+}>;
+
 function openLink(url:string){
  const destination=safeHttpDestination(url);
  if(destination)void Linking.openURL(destination.url).catch(()=>{});
  return false;
 }
-function CodeBlock({content,info}:{content:string;info?:unknown}) {
+const CodeBlock=memo(function CodeBlock({content,info}:{content:string;info?:unknown}) {
  const {scheme}=useTheme();
  const layout=useThemedValue(layoutTheme);
  const [wrapped,setWrapped]=useState(false);
@@ -27,9 +42,9 @@ function CodeBlock({content,info}:{content:string;info?:unknown}) {
  const trimmed=content.replace(/\n$/,'');
  const tokens=useMemo(()=>tokenizeCode(trimmed,language==='Code'?undefined:language),[trimmed,language]);
  const palette=codePalettes[scheme];
- const rendered=tokens.length===1&&tokens[0]!.kind==='plain'
+ const rendered=useMemo(()=>tokens.length===1&&tokens[0]!.kind==='plain'
   ?trimmed
-  :tokens.map((token,index)=>token.kind==='plain'?token.text:<Text key={index} typography="mono" style={{color:palette[token.kind]}}>{token.text}</Text>);
+  :tokens.map((token,index)=>token.kind==='plain'?token.text:<Text key={index} typography="mono" style={{color:palette[token.kind]}}>{token.text}</Text>),[tokens,palette,trimmed]);
 
  return <View testID="markdown-code-block" style={layout.codeBlock}>
   <View style={layout.codeHeader}>
@@ -47,7 +62,7 @@ function CodeBlock({content,info}:{content:string;info?:unknown}) {
     </View>
    </ScrollView>}
  </View>;
-}
+});
 function MarkdownTable({tableWidth,viewportWidth,children}:{tableWidth:number;viewportWidth:number;children:React.ReactNode}){
  const layout=useThemedValue(layoutTheme);
  const scrollRef=useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -148,7 +163,7 @@ export const ChatMarkdown=memo(function ChatMarkdown({text,linkPreviews=false}:{
   };
  },[width,fontScale,layout,styles]);
  return <View testID="markdown-content" style={layout.root} onLayout={hasTable?event=>{const next=event.nativeEvent.layout.width;if(Number.isFinite(next)&&next>0)setMeasured(previous=>Math.abs(previous-next)>.5?next:previous);}:undefined}>
-  <Markdown markdownit={parser.markdownit} style={styles} mergeStyle rules={rules} onLinkPress={openLink}>{ast as any}</Markdown>
+  <StableMarkdown markdownit={parser.markdownit} style={styles} mergeStyle rules={rules} onLinkPress={openLink} topLevelMaxExceededItem={MARKDOWN_MAX_EXCEEDED_ITEM} allowedImageHandlers={MARKDOWN_ALLOWED_IMAGE_HANDLERS}>{ast as any}</StableMarkdown>
   {linkPreviews&&<LinkPreviewFooter links={links}/>}
  </View>;
 });

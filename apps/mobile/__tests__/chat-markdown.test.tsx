@@ -31,6 +31,18 @@ test('streaming partial Markdown is renderable and images never load remotely',a
  await act(async()=>tree.unmount());open.mockRestore();
 });
 
+test('rendered Markdown updates reuse the renderer style sheet',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ const create=jest.spyOn(StyleSheet,'create');
+ try{
+  await act(async()=>{tree=Renderer.create(<ChatMarkdown text="**First**" streaming/>);});
+  create.mockClear();
+  await act(async()=>tree.update(<ChatMarkdown text="**First** and second" streaming/>));
+  expect(flatten(tree.toJSON())).toContain('First and second');
+  expect(create).not.toHaveBeenCalled();
+ }finally{create.mockRestore();if(tree)await act(async()=>tree.unmount());}
+});
+
 const nodes=(tree:Renderer.ReactTestRenderer,id:string)=>tree.root.findAll(node=>node.props.testID===id&&!node.children.some(child=>typeof child!=='string'&&child.props.testID===id));
 test('table sections stack inside one scroll child and share fixed column widths across differently sized rows',async()=>{
  let tree!:Renderer.ReactTestRenderer;

@@ -436,8 +436,7 @@ test('saved-session hydration starts while appearance is still reading, without 
  const app=await mount();
  try{
   expect(spy).toHaveBeenCalledWith('appearance');
-  expect(spy).toHaveBeenCalledWith('backends');
-  expect(spy).toHaveBeenCalledWith('selection');
+  expect(AsyncStorage.getMany).toHaveBeenCalledWith(['backends','selection','workstation-selections','notification-opt-in']);
   expect(app.tree.root.findAllByType(DraftInput)).toHaveLength(0);
   await act(async()=>finish('system'));
   await act(async()=>activeHost(app.tree).findByType(AgentsScreen).props.onOpenSession(chat));

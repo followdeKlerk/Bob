@@ -2090,10 +2090,11 @@ test('library load failure leaves Skills unavailable until an explicit retry',as
 
 test('real App shows startup recovery rather than welcome on saved-pairing failure and retries without overwriting profiles',async()=>{
  const read=(AsyncStorage.getItem as jest.Mock).getMockImplementation()!;
+ const batch=(AsyncStorage.getMany as jest.Mock).getMockImplementation()!;
  const saved={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Saved workstation'};
  await AsyncStorage.setItem('backends',JSON.stringify([saved]));
  let fail=true;
- (AsyncStorage.getItem as jest.Mock).mockImplementation((key:string)=>key==='backends'&&fail?Promise.reject(Error('Storage unavailable')):read(key));
+ (AsyncStorage.getMany as jest.Mock).mockImplementation((keys:string[])=>keys.includes('backends')&&fail?Promise.reject(Error('Storage unavailable')):batch(keys));
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null)};NativeModules.BobNotifications={};
  let tree!:Renderer.ReactTestRenderer;
  try{
@@ -2104,7 +2105,7 @@ test('real App shows startup recovery rather than welcome on saved-pairing failu
   fail=false;await act(async()=>tree.root.findByProps({accessibilityLabel:'Retry startup'}).props.onPress());
   expect(tree.root.findAllByProps({testID:'startup-recovery'})).toHaveLength(0);
   expect(await read('backends')).toBe(JSON.stringify([saved]));
- }finally{if(tree)await act(async()=>tree.unmount());(AsyncStorage.getItem as jest.Mock).mockImplementation(read);}
+ }finally{if(tree)await act(async()=>tree.unmount());(AsyncStorage.getMany as jest.Mock).mockImplementation(batch);}
 });
 
 test('send preserves a paused reader and startup editor milestone is recorded once after the active draft becomes usable',async()=>{

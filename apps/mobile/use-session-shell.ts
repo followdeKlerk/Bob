@@ -86,7 +86,11 @@ export function useSessionShell(){
     selectSession({backendId:value.backendId,chat},chat?'Chat':'Agents');
   }
   function reportVisible(value:VisibleSessionContext){
-    if(value.scope===selectedKey.current.key&&selection.revision===selectedKey.current.revision)setVisible({...value,revision:selection.revision});
+    if(value.scope!==selectedKey.current.key||selection.revision!==selectedKey.current.revision)return;
+    const revision=selection.revision;
+    // Notes reports visibility in the tap and reconciles it again in layout.
+    // Keep an identical report from repainting the retained session deck.
+    setVisible(previous=>previous?.scope===value.scope&&previous.revision===revision&&previous.screen===value.screen&&previous.drawer===value.drawer&&previous.ordinaryChat===value.ordinaryChat&&previous.activeAgentCount===value.activeAgentCount&&previous.child===value.child&&previous.requests===value.requests?previous:{...value,revision});
   }
   function applyNotification(notice:any,list:Backend[]){
     const value=list.find(item=>item.backendId===notice?.backendId);
@@ -140,7 +144,9 @@ export function useSessionShell(){
     setReady(false);setStartupError('');
     const diagnostic=startupShell.begin('saved-shell');
     void startupRead(async()=>{
-      const [profiles,last,rememberedChats,notifications]=await Promise.all(['backends','selection','workstation-selections','notification-opt-in'].map(key=>AsyncStorage.getItem(key)));
+      // One native storage call instead of four independent database reads.
+      const records=await AsyncStorage.getMany(['backends','selection','workstation-selections','notification-opt-in']);
+      const {backends:profiles=null,selection:last=null,'workstation-selections':rememberedChats=null,'notification-opt-in':notifications=null}=records;
       const list=savedBackends(profiles,NativeModules.BobPlatform?.loopbackTesting===true);
       const selected=savedSelection(last),saved=savedChats(rememberedChats);
       if(notifications!==null&&notifications!=='true'&&notifications!=='false')throw Error('Invalid saved notifications');

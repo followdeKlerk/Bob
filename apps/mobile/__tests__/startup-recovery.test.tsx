@@ -7,7 +7,7 @@ import {StartupRecovery} from '../components/startup-recovery';
 import {savedBackends,savedSelection,savedChats,STARTUP_READ_TIMEOUT_MS,NOTIFICATION_STARTUP_TIMEOUT_MS} from '../startup-recovery';
 import {recordAppEvent} from '../app-diagnostics';
 
-jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(),setItem:jest.fn(async()=>{})}));
+jest.mock('@react-native-async-storage/async-storage',()=>({getMany:jest.fn(),setItem:jest.fn(async()=>{})}));
 jest.mock('../use-mobile-runtime',()=>({useMobileRuntime:jest.fn(()=>({})),requestBackend:jest.fn()}));
 jest.mock('../phone-tools',()=>({usePhoneTools:jest.fn(()=>({}))}));
 jest.mock('../keep-connected',()=>({useKeepConnected:jest.fn(()=>({}))}));
@@ -24,7 +24,7 @@ const retry=()=>tree!.root.findByProps({accessibilityLabel:'Retry startup'}).pro
 const json=()=>JSON.stringify(tree!.toJSON());
 beforeEach(()=>{
  jest.clearAllMocks();values={backends:JSON.stringify([a,b]),selection:JSON.stringify({backendId:b.backendId,chat:7}),'workstation-selections':JSON.stringify({[a.backendId]:3,[b.backendId]:7}),'notification-opt-in':'false'};
- (AsyncStorage.getItem as jest.Mock).mockImplementation(async key=>values[key]??null);
+ (AsyncStorage.getMany as jest.Mock).mockImplementation(async (keys:string[])=>Object.fromEntries(keys.filter(key=>key in values).map(key=>[key,values[key]])));
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null)};
  NativeModules.BobNotifications={setReplyNotifications:jest.fn(),setAppContext:jest.fn()};
 });
@@ -32,13 +32,14 @@ afterEach(async()=>{if(tree)await act(async()=>tree!.unmount());tree=undefined;j
 
 test('hydrates validated profiles, per-workstation selection and notification preference without rewriting saved data',async()=>{
  await mount();expect(shell.ready).toBe(true);expect(shell.current).toEqual({backendId:b.backendId,chat:7});expect(shell.backends).toEqual([a,b]);expect(shell.notifyEnabled).toBe(false);
+ expect(AsyncStorage.getMany).toHaveBeenCalledTimes(1);expect(AsyncStorage.getMany).toHaveBeenCalledWith(['backends','selection','workstation-selections','notification-opt-in']);
  expect(AsyncStorage.setItem).not.toHaveBeenCalled();expect(recordAppEvent).toHaveBeenCalledWith('startup.session-ready');
  await act(async()=>shell.selectBackend(a));expect(shell.current).toEqual({backendId:a.backendId,chat:3});expect(AsyncStorage.setItem).toHaveBeenCalledWith('selection',JSON.stringify({backendId:a.backendId,chat:3}));
 });
 
 test.each(['read','parse','shape','duplicate','endpoint','selection','chats'])('%s failure is recoverable and never becomes welcome or rewrites profiles',async(kind)=>{
  const original={...values};
- if(kind==='read')(AsyncStorage.getItem as jest.Mock).mockRejectedValueOnce(Error('synthetic storage failure'));
+ if(kind==='read')(AsyncStorage.getMany as jest.Mock).mockRejectedValueOnce(Error('synthetic storage failure'));
  if(kind==='parse')values.backends='{bad';
  if(kind==='shape')values.backends='{}';
  if(kind==='duplicate')values.backends=JSON.stringify([a,a]);
@@ -54,12 +55,12 @@ test('only a successfully read empty pairing list permits welcome',async()=>{
 });
 
 test('hung saved-pairing read reaches bounded recovery; retry wins over late original completion',async()=>{
- jest.useFakeTimers();let resolve!:(value:string)=>void;
- (AsyncStorage.getItem as jest.Mock).mockImplementationOnce(()=>new Promise(done=>{resolve=done;}));
+ jest.useFakeTimers();let resolve!:(value:Record<string,string>)=>void;
+ (AsyncStorage.getMany as jest.Mock).mockImplementationOnce(()=>new Promise(done=>{resolve=done;}));
  await mount();expect(shell.ready).toBe(false);expect(shell.startupError).toBe('');
  await act(async()=>jest.advanceTimersByTime(STARTUP_READ_TIMEOUT_MS));expect(shell.ready).toBe(false);expect(shell.startupError).toContain('Nothing was removed');
  await act(async()=>retry());expect(shell.ready).toBe(true);expect(shell.backends).toEqual([a,b]);
- await act(async()=>resolve('[]'));expect(shell.backends).toEqual([a,b]);expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+ await act(async()=>resolve({backends:'[]'}));expect(shell.backends).toEqual([a,b]);expect(AsyncStorage.setItem).not.toHaveBeenCalled();
 });
 
 test('hung notification target cannot delay ordinary startup or apply a late route after its deadline',async()=>{
@@ -84,4 +85,20 @@ test('saved record validation preserves opaque identity and rejects unsafe trans
  for(const chat of [0,-1,1.5,'7',Number.MAX_SAFE_INTEGER+1]){
   expect(()=>savedSelection(JSON.stringify({backendId:a.backendId,chat}))).toThrow();expect(()=>savedChats(JSON.stringify({[a.backendId]:chat}))).toThrow();
  }
+});
+
+
+test('identical visibility reports preserve context but a new selection revision fences old reports',async()=>{
+ await mount();
+ const first=shell.reportVisible, report={scope:shell.selection.deck.active,screen:'Chat',drawer:false,ordinaryChat:true};
+ await act(async()=>first(report));
+ const context=shell.context;
+ expect(context?.screen).toBe('Chat');
+ await act(async()=>shell.reportVisible({...report}));
+ expect(shell.context).toBe(context);
+ await act(async()=>shell.selectBackend(a));
+ await act(async()=>first({...report,scope:shell.selection.deck.active}));
+ expect(shell.context).toBeUndefined();
+ await act(async()=>shell.reportVisible({...report,scope:shell.selection.deck.active}));
+ expect(shell.context?.scope).toBe(shell.selection.deck.active);
 });

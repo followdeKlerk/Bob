@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {AppState} from 'react-native';
 import {HistoryPage} from '../../src/contracts';
 import {retryDelay,retryableError} from './network-policy';
@@ -84,9 +84,10 @@ export function useStoredHistory(backendId:string|undefined,conversationId:numbe
   const listener=AppState.addEventListener('change',state=>{clearTimeout(session.retry);session.retry=undefined;if(state==='active'&&session.ready&&(refreshOnForeground.current||session.error||!session.page))void fetchPage(session).catch(()=>{});});
   return()=>{listener.remove();clearTimeout(session.retry);session.controller?.abort();if(active.current===session)active.current=undefined;};
  },[scope]);
+ const fetchPageRef=useRef(fetchPage);fetchPageRef.current=fetchPage;
+ const load=useCallback(async()=>{const session=active.current;if(session&&session.scope===scope)await fetchPageRef.current(session,!!session.page?.next);},[scope]);
+ const refresh=useCallback(async()=>{const session=active.current;if(session&&session.scope===scope)await fetchPageRef.current(session);},[scope]);
  const visible=state.scope===scope?state:undefined;
- return {page:visible?.page,ready:!!scope&&!!visible?.ready,loading:!!visible?.loading,error:visible?.error,
-  async load(){const session=active.current;if(session&&session.scope===scope)await fetchPage(session,!!session.page?.next);},
-  async refresh(){const session=active.current;if(session&&session.scope===scope)await fetchPage(session);}
- };
+ const page=visible?.page,ready=!!scope&&!!visible?.ready,loading=!!visible?.loading,error=visible?.error;
+ return useMemo(()=>({page,ready,loading,error,load,refresh}),[page,ready,loading,error,load,refresh]);
 }

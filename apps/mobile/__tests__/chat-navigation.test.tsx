@@ -122,6 +122,7 @@ test('hidden trigger leaves the modal and all navigation destinations available'
   expect(tree.root.findAllByProps({accessibilityLabel:'Menu'})).toHaveLength(0);
   expect(tree.root.findAllByType(NavigationMenu)).toHaveLength(0);
   expect(tree.root.findByType(Modal).props.visible).toBe(false);
+  expect(tree.root.findByType(Modal).props.children).toBeNull();
   await act(async()=>tree.update(<ChatNavigation {...props} open/>));
   expect(tree.root.findAllByProps({accessibilityLabel:'Menu'})).toHaveLength(0);
   expect(tree.root.findAllByProps({testID:'chat-menu-agent-badge'})).toHaveLength(0);
@@ -226,7 +227,7 @@ test('drawer starts immediately from deterministic window width, refines on layo
   expect(transition.mounted).toBe(true);
   expect(transition.panel.opacity).toBe(1);
   expect(timing).toHaveBeenCalledTimes(1);
-  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:220,useNativeDriver:true}));
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:180,useNativeDriver:true}));
   await act(async()=>transition.onLayout({nativeEvent:{layout:{x:0,y:0,width:300,height:700}}} as any));
   expect(transition.panel.opacity).toBe(1);
   expect(offset()).toBe(316);

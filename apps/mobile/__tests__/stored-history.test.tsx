@@ -188,3 +188,23 @@ test('continuous mode still recovers a failed initial history request when foreg
   await act(async()=>{listener('background');listener('active');});expect(request).toHaveBeenCalledTimes(2);expect(history.error).toBeUndefined();
  }finally{await act(async()=>tree?.unmount());events.mockRestore();}
 });
+
+
+test('unchanged history is stable and callbacks cannot cross a conversation switch',async()=>{
+ const events=jest.spyOn(AppState,'addEventListener').mockReturnValue({remove:jest.fn()});
+ const request=jest.fn().mockImplementation(async (path:string)=>page(Number(path.split('/')[1])));
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<Harness request={request}/>);});
+  const previous=history;
+  await act(async()=>tree.update(<Harness request={request}/>));
+  expect(history===previous).toBe(true);
+  await act(async()=>tree.update(<Harness chat={782} request={request}/>));
+  request.mockClear();
+  await act(async()=>{await previous.load();await previous.refresh();});
+  expect(request).not.toHaveBeenCalled();
+  await act(async()=>history.refresh());
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith('chats/782/history',expect.anything());
+ }finally{if(tree)await act(async()=>tree.unmount());events.mockRestore();}
+});
