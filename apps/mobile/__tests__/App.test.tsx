@@ -2372,21 +2372,24 @@ test('real App mounts external AGY approval only from its conversation snapshot 
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
  (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'source-phone',password:'paired-source-token'});
  NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
+ const decision=(id:number,actor:'bob'|'owner')=>({id,kind:'bob.managed-agy-permission-decision',data:{runId:'run-fixture',approvalId:'approval-fixture',actor,reason:'Synthetic audit',optionId:'opaque-deny'}});
  let snapshot:((event:any)=>void)|undefined;
  require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
  const posts:any[]=[];
  jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any,init:any)=>{
   const url=String(input);if(init?.method==='POST')posts.push({url,body:JSON.parse(init.body),headers:init.headers});
-  const data=url.endsWith('/managed-agy')?{status:'selected'}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'AGY fixture'}}]}:url.endsWith('/updates')?{enabled:false}:[];
+  const data=url.endsWith('/managed-agy')?{status:'selected'}:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[decision(21,'bob'),{id:22,kind:'bob.user',data:{text:'Keep this chat message'}}]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'AGY fixture'}}]}:url.endsWith('/updates')?{enabled:false}:[];
   return {ok:true,status:200,json:async()=>data} as Response;
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
   const run={id:'run-fixture',role:'worker',cwd:'/synthetic',prompt:'Synthetic task',status:'running',output:'streamed output',progress:'Waiting for permission',expiresAt:Date.now()+60000,canRespond:true,approval:{id:'approval-fixture',kind:'permission',details:'Untrusted exact operation',status:'pending',expiresAt:Date.now()+60000,options:[{optionId:'opaque-deny',name:'Deny exact edit',kind:'reject_once'}]}};
-  const publish=async(runs:object[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'bob.managed-agy':{runs}}}})}));
+  const publish=async(runs:object[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[decision(23,'owner')],docs:{'bob.managed-agy':{runs}}}})}));
   const historical={...run,id:'historical-run',status:'interrupted'};
   await publish([historical]);
+  const list=()=>activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
+  expect(list().props.data.map((entry:{id:number})=>entry.id)).toEqual([22]);
   expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(0);
   expect(activeRoot(tree).findAllByProps({testID:'managed-agy-card'})).toHaveLength(0);
   // Bob-reviewing state must not flash an owner approval prompt, while keeping cancel reachable.
@@ -2409,5 +2412,6 @@ test('real App mounts external AGY approval only from its conversation snapshot 
   await publish([{...run,status:'completed'}]);
   expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(0);
   expect(activeRoot(tree).findAllByProps({testID:'managed-agy-controls'})).toHaveLength(0);
+  expect(list().props.data.map((entry:{id:number})=>entry.id)).toEqual([22]);
  }finally{await act(async()=>tree.unmount());}
 });

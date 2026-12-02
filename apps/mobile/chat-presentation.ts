@@ -57,6 +57,9 @@ export function learningStatusText(entry:ToolEntry):string|undefined {
 
 /** Transcript projection only: never delete stored tools or their recorded output. */
 export function hasVisibleChatContent(entry:ToolEntry):boolean {
+ // Permission decisions are audit records. Actionable approvals and cancellation
+ // are shown separately by ManagedAgyControls, not by transcript rows.
+ if(entry.kind==='bob.managed-agy-permission-decision')return false;
  // Surface receipts are placement metadata; the surface itself owns the row.
  if((entry.kind==='bob.nested-surface'||entry.kind==='bob.schedule-state')&&!entry.model?.length)return false;
  if(!entry.model?.length)return !entry.kind.startsWith('pi.')||entry.kind==='pi.user'||entry.kind==='pi.assistant';
