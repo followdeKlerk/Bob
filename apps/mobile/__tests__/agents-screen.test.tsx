@@ -76,14 +76,13 @@ test('full-height list scrolls beneath fixed search, carousel and transparent to
  expect(tree.root.findByProps({testID:'session-agent-carousel'}).props.pointerEvents).toBe('box-none');
  expect(StyleSheet.flatten(tree.root.findByProps({testID:'sessions-scroll-region'}).props.style)).toMatchObject({flex:1,minHeight:0});
  expect(StyleSheet.flatten(list.props.style)).toMatchObject({flex:1,minHeight:0});
- expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:196,paddingBottom:88});
+ expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:56,paddingBottom:188});
  act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,168);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,236);});
  expect(tree.root.findByProps({testID:'session-list'})).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'})).toBe(search);
  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:180,paddingBottom:260,paddingHorizontal:16});
  const fades=tree.root.findByProps({testID:'sessions-scroll-region'}).findAllByType(EdgeFade);expect(fades.map(node=>[node.props.edge,node.props.height])).toEqual([['top',184],['bottom',260]]);
  const decoration=tree.root.findByProps({testID:'sessions-chrome-fades'});
  expect(decoration.props.pointerEvents).toBe('none');expect(decoration.props.accessible).toBe(false);expect(decoration.props.importantForAccessibility).toBe('no-hide-descendants');
- expect(StyleSheet.flatten(decoration.props.style).opacity).toBeLessThan(1);
  act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,NaN);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,-1);});
  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:180,paddingBottom:260});
  expect(tree.root.findAllByProps({testID:'section-footer-overlay'})).toHaveLength(0);expect(button(tree,'New session')).toBeUndefined();expect(button(tree,'Start new session with Bob')).toBeDefined();expect(footer.findAllByProps({accessibilityLabel:'Start new session with Bob'})).toHaveLength(0);expect(button(tree,'Agent history')).toBeUndefined();
@@ -241,7 +240,7 @@ test('session rows render server presentation and leave legacy dates and preview
  expect(text(tree)).not.toContain('No messages yet');expect(legacy.findByType(PebbleBob).props.appearance).toBeUndefined();expect(legacy.findAllByProps({testID:'session-date-20'})).toHaveLength(0);expect(legacy.findAllByProps({testID:'session-preview-20'})).toHaveLength(0);expect(button(tree,'Open Bob session Research trip')).toBeDefined();await act(async()=>tree.unmount());
 });
 
-test.each([{width:480,fontScale:1,stacked:false},{width:390,fontScale:1,stacked:true},{width:337,fontScale:1,stacked:true},{width:337,fontScale:2,stacked:true},{width:480,fontScale:1.6,stacked:true}])('date reflows without narrowing the preview at $width dp / $fontScale×',async({width,fontScale,stacked})=>{
+test.each([{width:480,fontScale:1,stacked:false},{width:390,fontScale:1,stacked:false},{width:337,fontScale:1,stacked:true},{width:337,fontScale:2,stacked:true},{width:480,fontScale:1.6,stacked:true}])('date reflows without narrowing the preview at $width dp / $fontScale×',async({width,fontScale,stacked})=>{
  const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width,height:800,scale:1,fontScale});
  const row:AgentSession={...sessions[1],presentation:{agentName:'Bob',wisp:{variant:'classic',palette:'sage'},updatedAt:Date.now(),preview:'A useful preview'},agents:[]};let tree!:Renderer.ReactTestRenderer;
  try{
@@ -283,10 +282,15 @@ test.each([{width:480,fontScale:1,stacked:false},{width:390,fontScale:1,stacked:
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} agentProfiles={{scopeKey:'carousel-controls',request,onStart,onNewBob}}>{null}</AgentsScreen>);});
  try{
   expect(button(tree,'Agents')).toBeUndefined();
-  const rail=tree.root.findByProps({testID:'session-agent-carousel'});
-  for(const label of ['Start new session with Bob','Start new session with Reviewer','Create agent','Archived agents']){
+  const rail=tree.root.findByProps({testID:'session-agent-carousel'}),dock=tree.root.findByProps({testID:'sessions-action-dock'});
+  for(const label of ['Start new session with Bob','Start new session with Reviewer']){
    const control=button(tree,label),style=StyleSheet.flatten(control.props.style);
    expect(rail.findAll(node=>node===control)).toHaveLength(1);
+   expect(control.props.accessibilityRole).toBe('button');expect(style.minHeight).toBeGreaterThanOrEqual(48);
+  }
+  for(const label of ['Create agent','Archived agents']){
+   const control=button(tree,label),style=StyleSheet.flatten(control.props.style);
+   expect(dock.findAll(node=>node===control)).toHaveLength(1);
    expect(control.props.accessibilityRole).toBe('button');expect(style.minHeight).toBeGreaterThanOrEqual(48);
   }
   expect(button(tree,'Start new session with Archived reviewer')).toBeUndefined();
@@ -473,18 +477,17 @@ test('Sessions starts with the top rail, not a title or field; toolbar search fo
  const render=(bottomInset=0)=><AgentsScreen {...p} agentProfiles={profiles} bottomInset={bottomInset} onFilterChange={()=>{}} onSchedules={()=>{}} menu={<View testID="search-test-menu"/>} sessions={[sessions[0],{...sessions[1],presentation:{agentName:'Travel planner',wisp:{variant:'classic',palette:'sage'}}}]}>{null}</AgentsScreen>;
  try{
   await act(async()=>{tree=Renderer.create(render());});
-  const list=tree.root.findByProps({testID:'session-list'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),footer=tree.root.findByType(SectionActions);
+  const list=tree.root.findByProps({testID:'session-list'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome'}),footer=tree.root.findByType(SectionActions);
   expect(tree.root.findAllByType(PageSearch)).toHaveLength(0);
   expect(tree.root.findAll(n=>n.props.children==='Sessions')).toHaveLength(0);
-  expect(top.props.children[0].type).toBe(AgentCarousel);
-  expect(top.findByProps({testID:'session-agent-carousel'})).toBeDefined();
-  expect(tree.root.findByProps({testID:'sessions-bottom-chrome'}).findAllByProps({testID:'session-agent-carousel'})).toHaveLength(0);
+  expect(bottom.findByProps({testID:'session-agent-carousel'})).toBeDefined();
+  expect(top.findAllByProps({testID:'session-agent-carousel'})).toHaveLength(0);
   expect(top.findAllByProps({accessibilityRole:'header'})).toHaveLength(0);
   const trigger=button(tree,'Open session search');
   expect(footer.findAll(n=>n===trigger)).toHaveLength(1);
   expect(trigger.props.accessibilityState.expanded).toBe(false);
   expect(StyleSheet.flatten(trigger.props.style)).toMatchObject({width:48,height:48,minWidth:48,minHeight:48});
-  expect(footer.findByProps({testID:'section-footer-actions'}).findAll(n=>n.props.accessibilityRole==='button'&&typeof n.props.onPress==='function').map(n=>n.props.accessibilityLabel)).toEqual(['Open session search','Schedules']);
+  expect(footer.findByProps({testID:'section-footer-actions'}).findAll(n=>n.props.accessibilityRole==='button'&&typeof n.props.onPress==='function').map(n=>n.props.accessibilityLabel)).toEqual(['Open session search','Schedules','Create agent','Archived agents']);
   expect(button(tree,'Session filter: Active')).toBeDefined();expect(footer.findByProps({testID:'search-test-menu'})).toBeDefined();
   // Observe the actual native field ref exposed by PageSearch, not a replacement
   // input implementation. The repeated toolbar tap also restores keyboard focus.
@@ -547,10 +550,10 @@ test.each((['light','dark'] as const).flatMap(scheme=>[{width:337,fontScale:1},{
  const render=(indicator=true)=><ThemeContext.Provider value={tokens[scheme]}><AgentsScreen {...props()} agentProfiles={carousel()} onFilterChange={()=>{}} onSchedules={schedules} menu={<ChatNavigation selected="Agents" open={false} onOpen={openMenu} onClose={()=>{}} onSelect={()=>{}}/>} updateIndicator={indicator?<BuildUpdateIndicator state={{visible:true,working:false,installed:false,attention:true,status:'Update failed',expanded:false,onOpen:openUpdate}}/>:undefined}>{null}</AgentsScreen></ThemeContext.Provider>;
  try{
   await act(async()=>{tree=Renderer.create(render());});
-  const dock=tree.root.findByProps({testID:'sessions-action-dock'}),bar=tree.root.findByProps({testID:'sessions-bottom-bar'}),build=tree.root.findByProps({testID:'sessions-build-status'});
-  expect(StyleSheet.flatten(dock.props.style)).toMatchObject({backgroundColor:menuThemes[scheme].colors.surface,borderWidth:1,borderRadius:28,marginHorizontal:12});
+  const dock=tree.root.findByProps({testID:'sessions-action-dock'}),bar=tree.root.findByProps({testID:'sessions-bottom-bar'}),build=tree.root.findByProps({testID:'sessions-build-status'}),topChrome=tree.root.findByProps({testID:'sessions-top-chrome'});
+  expect(StyleSheet.flatten(dock.props.style)).toMatchObject({backgroundColor:menuThemes[scheme].colors.surface,borderWidth:StyleSheet.hairlineWidth,borderRadius:28,marginHorizontal:12});
   expect(dock.props.pointerEvents).toBe('auto');
-  for(const name of ['Session filter: Active','Open session search','Schedules','Menu']){
+  for(const name of ['Session filter: Active','Open session search','Schedules','Create agent','Archived agents','Menu']){
    const control=button(tree,name);expect(dock.findAll(n=>n===control)).toHaveLength(1);
    expect(StyleSheet.flatten(control.props.style).minHeight).toBeGreaterThanOrEqual(48);
   }
@@ -560,14 +563,13 @@ test.each((['light','dark'] as const).flatMap(scheme=>[{width:337,fontScale:1},{
   expect(text(tree)).toContain('Update issue');expect(text(tree)).not.toContain('Sessions');
   act(()=>{button(tree,'Menu').props.onPress();button(tree,'App update status').props.onPress();button(tree,'Schedules').props.onPress();});
   expect(openMenu).toHaveBeenCalledTimes(1);expect(openUpdate).toHaveBeenCalledTimes(1);expect(schedules).toHaveBeenCalledTimes(1);
-  const rail=tree.root.findByProps({testID:'session-agent-rail'}),strip=tree.root.findByProps({testID:'session-agent-utility-strip'}),fade=tree.root.findByProps({testID:'session-agent-trailing-fade'}),scroll=tree.root.findByProps({testID:'session-agent-scroll'});
+  const rail=tree.root.findByProps({testID:'session-agent-rail'}),fade=tree.root.findByProps({testID:'session-agent-trailing-fade'}),scroll=tree.root.findByProps({testID:'session-agent-scroll'});
   expect(rail.findAllByProps({accessibilityLabel:'Create agent'})).toHaveLength(0);
   expect(rail.findAllByProps({accessibilityLabel:'Archived agents'})).toHaveLength(0);
-  expect(strip.findByProps({testID:'sessions-count'})).toBeDefined();
-  for(const name of ['Create agent','Archived agents'])expect(strip.findAll(n=>n===button(tree,name))).toHaveLength(1);
-  expect(StyleSheet.flatten(strip.props.style).flexWrap).toBe('wrap');
-  expect(StyleSheet.flatten(fade.props.style)).toMatchObject({position:'absolute',right:0,width:24});expect(fade.props.pointerEvents).toBe('none');
-  expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBeGreaterThanOrEqual(24);
+  expect(topChrome.findByProps({testID:'sessions-count'})).toBeDefined();
+  expect(bar.findByProps({testID:'session-agent-carousel'})).toBeDefined();
+  expect(StyleSheet.flatten(fade.props.style)).toMatchObject({position:'absolute',right:0,width:28});expect(fade.props.pointerEvents).toBe('none');
+  expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBeGreaterThanOrEqual(28);
   const list=tree.root.findByProps({testID:'session-list'});
   act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(width,248);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(width,176);});
   expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:260,paddingBottom:200});
