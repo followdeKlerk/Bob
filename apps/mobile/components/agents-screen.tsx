@@ -7,7 +7,7 @@ import {PageSearch} from './page-search';
 import {EmptyState} from './empty-state';
 import {menuButtonChrome} from '../menu-button-style';
 import React,{memo,useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {Animated,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView,useWindowDimensions,type ListViewToken} from 'react-native';
+import {Animated,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView,useWindowDimensions,type LayoutChangeEvent,type ListViewToken} from 'react-native';
 import {ChevronDown,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare} from 'lucide-react-native';
 import {Text} from './app-text';
 import {themed,useTheme,useThemedValue} from '../theme';
@@ -37,7 +37,7 @@ const distinctPreview=(title:string,preview?:string)=>{
 };
 const active=(status:AgentStatus)=>status==='working'||status==='stopping';
 const label=(status:AgentStatus)=>({working:'Running',stopping:'Stopping',idle:'Idle',unknown:'Status unavailable'}[status]);
-type Props={agentProfiles?:Omit<AgentCarouselProps,'visible'|'bottomInset'|'newBusy'>;scopeKey?:string;menu?:React.ReactNode;updateIndicator?:React.ReactNode;agy?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};codex?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};sessions:AgentSession[];currentSessionId?:number;selected?:{parentId:number;agent:OverviewAgent;title:string};onSelect:(parentId:number,id:number)=>void;onOpenSession:(id:number)=>void;onBack:()=>void;status:string;children:React.ReactNode|((clearance:number)=>React.ReactNode);visible?:boolean;bottomInset?:number;history?:boolean;onHistoryChange:(value:boolean)=>void;workstation?:string;loading?:boolean;error?:string;onRetry?:()=>void;hasMore?:boolean;onLoadMore?:()=>void;onNew?:()=>void;newBusy?:boolean;onSchedules?:()=>void;onProfiles?:()=>void;filter?:SessionFilter;onFilterChange?:(filter:SessionFilter)=>void;onSessionAction?:(id:string,action:SessionAction,title?:string)=>Promise<void>};
+type Props={agentProfiles?:Omit<AgentCarouselProps,'visible'|'bottomInset'|'newBusy'|'floating'>;scopeKey?:string;menu?:React.ReactNode;updateIndicator?:React.ReactNode;agy?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};codex?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};sessions:AgentSession[];currentSessionId?:number;selected?:{parentId:number;agent:OverviewAgent;title:string};onSelect:(parentId:number,id:number)=>void;onOpenSession:(id:number)=>void;onBack:()=>void;status:string;children:React.ReactNode|((clearance:number)=>React.ReactNode);visible?:boolean;bottomInset?:number;history?:boolean;onHistoryChange:(value:boolean)=>void;workstation?:string;loading?:boolean;error?:string;onRetry?:()=>void;hasMore?:boolean;onLoadMore?:()=>void;onNew?:()=>void;newBusy?:boolean;onSchedules?:()=>void;onProfiles?:()=>void;filter?:SessionFilter;onFilterChange?:(filter:SessionFilter)=>void;onSessionAction?:(id:string,action:SessionAction,title?:string)=>Promise<void>};
 const AgentSessionRow=memo(function AgentSessionRow({session,index,current,animate,scopeKey,stackDate,hasSessionAction,onOpenSession,onOpenActions}:{session:AgentSession;index:number;current:boolean;animate:boolean;scopeKey:string;stackDate:boolean;hasSessionAction:boolean;onOpenSession:(id:number)=>void;onOpenActions:(session:AgentSession)=>void}){
  const s=useThemedValue(sTheme),{colors}=useTheme();
  const activeHelpers=session.agents.filter(agent=>active(agent.status)).length;
@@ -59,11 +59,43 @@ const sessionKeyExtractor=(session:AgentSession)=>String(session.conversationId)
 /** Conversation-first presentation only. Membership/status remain server-authoritative. */
 function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateIndicator,codex,agy,workstation,sessions,currentSessionId,selected,onOpenSession,onBack,status,children,visible=true,bottomInset=0,loading=false,error,onRetry,hasMore,onLoadMore,newBusy=false,onSchedules,filter='all',onFilterChange,onSessionAction}:Props){
  const s=useThemedValue(sTheme),{colors}=useTheme(),chatTheme=useChatTheme();
- const {width,fontScale}=useWindowDimensions(),stackDate=width<350||fontScale>=1.4;
+ const {width,height:windowHeight,fontScale}=useWindowDimensions(),stackDate=width<350||fontScale>=1.4;
  const [actionSession,setActionSession]=useState<AgentSession>(),[filterOpen,setFilterOpen]=useState(false);
  const filterTransition=useModalTransition(visible&&filterOpen&&!!onFilterChange,visible);
  const filterDrag=useSheetDrag(()=>setFilterOpen(false),visible&&filterOpen&&!!onFilterChange);
  useEffect(()=>{if(!visible){setActionSession(undefined);setFilterOpen(false);}if(selected||!onFilterChange)setFilterOpen(false);},[visible,selected,onFilterChange]);
+ // The host already owns safe areas and IME overlap. Measure whole chrome
+ // stacks (including wrapped quota controls, carousel errors and toolbar rows),
+ // not guessed individual controls. Content-size measurements remain natural
+ // even when a short host caps the two independently scrollable chrome shelves;
+ // measuring their capped layouts instead would make compact mode oscillate.
+ const [topHeight,setTopHeight]=useState(134),[bottomHeight,setBottomHeight]=useState(agentProfiles?184:64);
+ const [hostHeight,setHostHeight]=useState<number>();
+ const availableHeight=hostHeight??Math.max(0,windowHeight-bottomInset);
+ const rowBand=Math.min(120*fontScale,availableHeight*.4);
+ const compact=!selected&&topHeight+bottomHeight+rowBand>availableHeight;
+ const shelfCap=Math.max(0,(availableHeight-rowBand)/2);
+ const topClearance=compact?Math.min(topHeight,shelfCap):topHeight;
+ const bottomClearance=compact?Math.min(bottomHeight,shelfCap):bottomHeight;
+ const topScroll=useRef<React.ElementRef<typeof ScrollView>>(null),bottomScroll=useRef<React.ElementRef<typeof ScrollView>>(null);
+ // Start with search and the bottom actions exposed, not the secondary title /
+ // carousel. All controls remain reachable by scrolling their compact shelf.
+ useEffect(()=>{
+  if(compact){topScroll.current?.scrollToEnd({animated:false});bottomScroll.current?.scrollToEnd({animated:false});}
+  else{topScroll.current?.scrollTo({y:0,animated:false});bottomScroll.current?.scrollTo({y:0,animated:false});}
+ },[compact]);
+ // Content can stay unchanged while a compact shelf gets shorter. Align only
+ // after its native viewport height changes, not on unrelated screen renders.
+ const shelfHeights=useRef<{top?:number;bottom?:number}>({});
+ const alignShelf=(event:LayoutChangeEvent,edge:'top'|'bottom')=>{
+  const height=event.nativeEvent.layout.height;
+  if(!Number.isFinite(height)||height<=0||shelfHeights.current[edge]===height)return;
+  shelfHeights.current[edge]=height;
+  if(compact)(edge==='top'?topScroll:bottomScroll).current?.scrollToEnd({animated:false});
+ };
+ const measureHost=(event:LayoutChangeEvent)=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setHostHeight(height);};
+ const measureTop=(_width:number,height:number)=>{if(!selected&&Number.isFinite(height)&&height>0)setTopHeight(height);if(compact)topScroll.current?.scrollToEnd({animated:false});};
+ const measureBottom=(_width:number,height:number)=>{if(!selected&&Number.isFinite(height)&&height>=0)setBottomHeight(height);if(compact)bottomScroll.current?.scrollToEnd({animated:false});};
  const [query,setQuery]=useState('');
  const rows=useMemo(()=>{
   const term=query.trim().toLowerCase();
@@ -97,35 +129,43 @@ function AgentsScreenContent({agentProfiles,scopeKey='standalone',menu,updateInd
    </SafeAreaView></MenuTheme>:null;
  const hostedFilter=useOverlayHost(visible&&filterOpen&&!!onFilterChange,filterTransition.mounted&&visible&&!!onFilterChange,filterOverlay,()=>{if(filterOpen)setFilterOpen(false);});
  return <PersistentMotionSurface active={visible} testID="agents-screen" pointerEvents={visible?'auto':'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible?'auto':'no-hide-descendants'} style={[s.screen,{opacity:visible?1:0,bottom:bottomInset}]}>
-  <View testID="agent-screen-content" style={s.body} accessibilityElementsHidden={!!actionSession||filterOpen} importantForAccessibility={actionSession||filterOpen?'no-hide-descendants':'auto'}>
-   <View testID="sessions-heading" style={[s.heading,!selected&&s.listHeadingRow]}><Text typography="ui" accessibilityRole="header" style={s.headingText}>{selected?selected.agent.name:'Sessions'}</Text>{selected&&<Text typography="ui" style={s.context}>{`${selected.title} · View only`}</Text>}{visible&&!selected&&(codex||agy)&&<View testID="sessions-status-controls" style={s.statusControls}><View testID="sessions-quota-controls" style={s.quotaControls}>{codex&&<CodexLimitsButton key={codex.scope} scope={codex.scope} workstation={workstation} request={codex.request}/>}{agy&&<AgyUsageButton scope={agy.scope} workstation={workstation} request={agy.request}/>}</View></View>}</View>
+  <View testID="agent-screen-content" onLayout={measureHost} style={s.body} accessibilityElementsHidden={!!actionSession||filterOpen} importantForAccessibility={actionSession||filterOpen?'no-hide-descendants':'auto'}>
+   <View testID="sessions-top-chrome" pointerEvents="box-none" style={!selected?[s.topChrome,compact&&{maxHeight:shelfCap}]:undefined}>
+   <ScrollView ref={topScroll} testID="sessions-top-chrome-scroll" pointerEvents={compact?'auto':'box-none'} onLayout={event=>alignShelf(event,'top')} scrollEnabled={compact} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={compact} onContentSizeChange={measureTop} style={[s.chromeScroll,compact&&{maxHeight:shelfCap}]} contentContainerStyle={s.chromeContent}>
+   <View testID="sessions-heading" pointerEvents="box-none" style={[s.heading,!selected&&s.listHeadingRow]}><Text typography="ui" accessibilityRole="header" style={s.headingText}>{selected?selected.agent.name:'Sessions'}</Text>{selected&&<Text typography="ui" style={s.context}>{`${selected.title} · View only`}</Text>}{visible&&!selected&&(codex||agy)&&<View testID="sessions-status-controls" pointerEvents="box-none" style={s.statusControls}><View testID="sessions-quota-controls" pointerEvents="box-none" style={s.quotaControls}>{codex&&<CodexLimitsButton key={codex.scope} scope={codex.scope} workstation={workstation} request={codex.request}/>}{agy&&<AgyUsageButton scope={agy.scope} workstation={workstation} request={agy.request}/>}</View></View>}</View>
+   <View testID="sessions-search-and-filters" pointerEvents="box-none" style={[s.tools,selected&&{display:'none'}]}>
+    <PageSearch label="Search sessions" hint="Searches loaded session titles, IDs and owners" placeholder="Search sessions…" value={query} onChangeText={setQuery}/>
+   </View>
+   </ScrollView></View>
    <View style={s.body}>
     <View testID="sessions-list-content" pointerEvents={selected?'none':'auto'} accessibilityElementsHidden={!!selected} importantForAccessibility={selected?'no-hide-descendants':'auto'} style={[s.body,{opacity:selected?0:1}]}>
-     <View testID="sessions-search-and-filters" style={s.tools}>
-      <PageSearch label="Search sessions" hint="Searches loaded session titles, IDs and owners" placeholder="Search sessions…" value={query} onChangeText={setQuery}/>
-     </View>
      <View testID="sessions-scroll-region" style={s.body}>
-     <FlatList testID="session-list" data={rows} extraData={rowState} onViewableItemsChanged={onViewableItemsChanged} viewabilityConfig={viewabilityConfig} keyExtractor={sessionKeyExtractor} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={s.list}
+     <FlatList testID="session-list" data={rows} extraData={rowState} onViewableItemsChanged={onViewableItemsChanged} viewabilityConfig={viewabilityConfig} keyExtractor={sessionKeyExtractor} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" style={s.body} contentContainerStyle={[s.list,{paddingTop:topClearance+12,paddingBottom:bottomClearance+24}]}
       ListHeaderComponent={<View style={s.listHeading}><Text typography="ui" style={s.context}>{rows.length} {rows.length===1?'session':'sessions'}</Text>{!!error&&!sessions.length&&<View style={s.notice}><Text typography="ui" accessibilityLiveRegion="polite" style={s.context}>{error}</Text>{onRetry&&action('Retry agent overview','Retry',onRetry)}</View>}{loading&&!sessions.length&&<ActivityIndicator accessibilityLabel="Refreshing agents" size="small" color={colors.accent}/>}</View>}
       ListEmptyComponent={<EmptyState icon={MessagesSquare} title={loading?'Loading sessions…':error?'Sessions could not be loaded':query?'No matching conversations':filter==='trash'?'Trash is empty':filter==='archived'?'No archived sessions':'No sessions yet'} description={error?'Check your connection and try Retry.':loading?'Fetching this list…':query?'Try another session title, ID or owner.':filter==='all'?'Start a new session with Bob.':'Sessions you move here will appear in this list.'}/>}
       ListFooterComponent={hasMore&&onLoadMore?action('Load more agent sessions','More sessions',onLoadMore,loading):undefined}
       renderItem={renderSessionItem}/>
-     <EdgeFade edge="top" height={16}/><EdgeFade edge="bottom" height={24}/>
+     <View testID="sessions-chrome-fades" pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill,{opacity:.85}]}><EdgeFade edge="top" height={topClearance+16}/><EdgeFade edge="bottom" height={bottomClearance+24}/></View>
      </View>
     </View>
     {!!selected&&<View style={s.viewer}><View style={[s.body,{backgroundColor:chatTheme.colors.background}]}><ChatTheme>{typeof children==='function'?children(0):children}</ChatTheme></View></View>}
    </View>
-   {agentProfiles&&!selected&&<AgentCarousel key={agentProfiles.scopeKey} {...agentProfiles} visible={visible} newBusy={newBusy} bottomInset={bottomInset}/>}
-   <View testID="sessions-bottom-bar" style={s.bottomBar}>
-    <SectionActions menu={menu} center={visible&&!selected?updateIndicator:undefined} leading={selected?<RoundAction label="Back to agent list" icon={ArrowLeft} onPress={onBack}/>:onFilterChange?<Pressable accessibilityRole="button" accessibilityLabel={`Session filter: ${FILTERS.find(option=>option.value===filter)?.text??'Active'}`} accessibilityHint="Choose Active, Archived or Trash" accessibilityState={{expanded:filterOpen}} onPress={()=>{Keyboard.dismiss();setFilterOpen(true);}} style={s.filterTrigger}><Text typography="ui" style={s.filterText}>{FILTERS.find(option=>option.value===filter)?.text??'Active'}</Text><ChevronDown size={16} color={colors.muted}/></Pressable>:undefined}>
+   <View testID="sessions-bottom-chrome" pointerEvents="box-none" style={!selected?[s.bottomChrome,compact&&{maxHeight:shelfCap}]:undefined}>
+   <ScrollView ref={bottomScroll} testID="sessions-bottom-chrome-scroll" pointerEvents={compact?'auto':'box-none'} onLayout={event=>alignShelf(event,'bottom')} scrollEnabled={compact} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={compact} onContentSizeChange={measureBottom} style={[s.chromeScroll,compact&&{maxHeight:shelfCap}]} contentContainerStyle={s.chromeContent}>
+   {agentProfiles&&!selected&&<AgentCarousel floating key={agentProfiles.scopeKey} {...agentProfiles} visible={visible} newBusy={newBusy} bottomInset={bottomInset}/>}
+   <View testID="sessions-bottom-bar" pointerEvents="box-none" style={[s.bottomBar,selected&&{backgroundColor:colors.background}]}>
+    <SectionActions overlay={!selected} menu={menu} center={visible&&!selected?updateIndicator:undefined} leading={selected?<RoundAction label="Back to agent list" icon={ArrowLeft} onPress={onBack}/>:onFilterChange?<Pressable accessibilityRole="button" accessibilityLabel={`Session filter: ${FILTERS.find(option=>option.value===filter)?.text??'Active'}`} accessibilityHint="Choose Active, Archived or Trash" accessibilityState={{expanded:filterOpen}} onPress={()=>{Keyboard.dismiss();setFilterOpen(true);}} style={s.filterTrigger}><Text typography="ui" style={s.filterText}>{FILTERS.find(option=>option.value===filter)?.text??'Active'}</Text><ChevronDown size={16} color={colors.muted}/></Pressable>:undefined}>
     {!selected&&onSchedules&&<Pressable accessibilityRole="button" accessibilityLabel="Schedules" onPress={onSchedules} style={s.utility}><Clock3 size={22} color={colors.foreground}/></Pressable>}
    </SectionActions></View>
+   </ScrollView></View>
   </View>
   {!hostedFilter&&visible&&filterOpen&&onFilterChange&&<Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={()=>setFilterOpen(false)}>{filterOverlay}</Modal>}
   {visible&&actionSession&&onSessionAction&&<SessionActions key={actionSession.conversationId} scopeKey={scopeKey} session={actionSession} onClose={()=>setActionSession(undefined)} onAction={onSessionAction}/>}
  </PersistentMotionSurface>;
 }
 const sTheme=themed(({colors,shadows})=>StyleSheet.create({
+ chromeScroll:{flexGrow:0,flexShrink:1},chromeContent:{flexGrow:0},
+ topChrome:{position:'absolute',top:0,left:0,right:0,zIndex:1},bottomChrome:{position:'absolute',bottom:0,left:0,right:0,zIndex:2},
  screen:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background,zIndex:25},body:{flex:1,minHeight:0},
  heading:{paddingHorizontal:16,paddingTop:SECTION_HEADING_TOP,paddingBottom:8},listHeadingRow:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',justifyContent:'space-between',gap:8},statusControls:{flexDirection:'row',alignItems:'center',flexShrink:0},quotaControls:{flexDirection:'row',alignItems:'center',gap:8,transform:[{translateY:-4}]},headingText:{flexShrink:1,color:colors.foreground,fontSize:26,lineHeight:34,fontWeight:'600'},context:{color:colors.muted,fontSize:13,lineHeight:20},tools:{paddingHorizontal:16,gap:8,paddingBottom:8},
  utility:{width:48,height:48,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},filterTrigger:{minHeight:48,minWidth:48,maxWidth:'100%',flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:8},filterText:{color:colors.foreground,fontSize:14,lineHeight:22,flexShrink:1},
@@ -133,7 +173,7 @@ const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  list:{paddingHorizontal:16,paddingTop:12,paddingBottom:24},listHeading:{paddingTop:4,paddingBottom:8,gap:8},
  session:{position:'relative'},rowDivider:{height:StyleSheet.hairlineWidth,backgroundColor:colors.subtle,marginLeft:48},rootRow:{flexDirection:'row'},
  rootContent:{flexDirection:'row',alignItems:'flex-start',gap:12},avatar:{width:36,height:36,marginTop:2,justifyContent:'center',alignItems:'center'},currentTitle:{color:colors.accent},rootDetails:{flex:1,minWidth:0,gap:2},date:{color:colors.muted,fontSize:12,lineHeight:22,paddingTop:1,flexShrink:0},pinIcon:{marginTop:4,flexShrink:0},support:{color:colors.muted,fontSize:12,lineHeight:18},preview:{color:colors.muted,fontSize:14,lineHeight:20},rootLink:{flex:1,minWidth:0,minHeight:48,paddingVertical:10,justifyContent:'center'},titleLine:{flexDirection:'row',alignItems:'flex-start',gap:6},sessionTitle:{flex:1,minWidth:0,fontSize:16,lineHeight:22,fontWeight:'600',color:colors.foreground},metadata:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8},state:{flexDirection:'row',alignItems:'center',flexShrink:1,minWidth:0,gap:5},dot:{width:6,height:6,borderRadius:3,flexShrink:0},statusText:{fontSize:12,lineHeight:18,color:colors.muted,flexShrink:1},overflow:{width:44,minHeight:48,paddingTop:12,alignSelf:'flex-start',alignItems:'center',justifyContent:'flex-start'},
- action:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,borderRadius:999},primary:{...menuButtonChrome({colors,shadows}).primary},actionText:{...menuButtonChrome({colors,shadows}).label,flexShrink:1,fontSize:15,lineHeight:22,fontWeight:'600',color:colors.foreground},bottomBar:{flexShrink:0,backgroundColor:colors.background},empty:{paddingVertical:32,gap:8},emptyTitle:{fontSize:17,lineHeight:25,color:colors.foreground},notice:{gap:8},viewer:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background},connectionStatus:{color:colors.muted,fontSize:12,lineHeight:18,paddingHorizontal:16,paddingVertical:4},
+ action:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:16,paddingVertical:12,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,borderRadius:999},primary:{...menuButtonChrome({colors,shadows}).primary},actionText:{...menuButtonChrome({colors,shadows}).label,flexShrink:1,fontSize:15,lineHeight:22,fontWeight:'600',color:colors.foreground},bottomBar:{flexShrink:0},empty:{paddingVertical:32,gap:8},emptyTitle:{fontSize:17,lineHeight:25,color:colors.foreground},notice:{gap:8},viewer:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background},connectionStatus:{color:colors.muted,fontSize:12,lineHeight:18,paddingHorizontal:16,paddingVertical:4},
 }));
 
 const ThemedAgentsScreen=withMenuTheme(AgentsScreenContent);

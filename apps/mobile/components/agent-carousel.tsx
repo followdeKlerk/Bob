@@ -9,10 +9,10 @@ import {AgentProfilesScreen,type AgentProfile} from './agent-profiles-screen';
 import {Text} from './app-text';
 import {useTheme} from '../theme';
 
-export type AgentCarouselProps={scopeKey:string;request:(path:string,method:string,body?:unknown)=>Promise<any>;onStart:(id:number,cleanupReceipt?:string)=>void;onNewBob:()=>void;newBusy?:boolean;bottomInset?:number;visible:boolean};
-/** Kept alongside (not over) the list: font scaling and keyboard changes cannot
- * leave the last session hidden beneath the floating rail. Scope-keyed by host. */
-export function AgentCarousel({scopeKey,request,onStart,onNewBob,newBusy=false,bottomInset=0,visible}:AgentCarouselProps){
+export type AgentCarouselProps={scopeKey:string;request:(path:string,method:string,body?:unknown)=>Promise<any>;onStart:(id:number,cleanupReceipt?:string)=>void;onNewBob:()=>void;newBusy?:boolean;bottomInset?:number;visible:boolean;floating?:boolean};
+/** The host measures this whole rail when floating, reserving scroll clearance.
+ * Only the opt-in floating root passes gestures through its exposed gutters. */
+export function AgentCarousel({scopeKey,request,onStart,onNewBob,newBusy=false,bottomInset=0,visible,floating=false}:AgentCarouselProps){
  const {colors,shadows}=useTheme();
  const [profiles,setProfiles]=useState<AgentProfile[]>([]),[bobPhoto,setBobPhoto]=useState<string|null>(),[bobEditable,setBobEditable]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[panel,setPanel]=useState<string>();
  const requestClose=useRef<(()=>void)|undefined>(undefined);
@@ -42,7 +42,7 @@ export function AgentCarousel({scopeKey,request,onStart,onNewBob,newBusy=false,b
  };
  const disabled=busy||newBusy;
  const portrait=(id:string,name:string,photo:string|null|undefined,bob:boolean,onPress:()=>void,onEdit:()=>void,editable=true)=><Pressable key={id} accessibilityRole="button" accessibilityLabel={`Start new session with ${name}`} accessibilityHint={editable?'Tap to start a new conversation. Long press to edit agent.':'Tap to start a new conversation.'} accessibilityState={{disabled,busy}} accessibilityActions={editable?[{name:'longpress',label:`Edit ${name}`}]:undefined} onAccessibilityAction={event=>{if(event.nativeEvent.actionName==='longpress'&&!disabled)onEdit();}} disabled={disabled} onPress={onPress} onLongPress={editable?onEdit:undefined} style={[styles.portrait,{opacity:disabled?.5:1}]}><AgentAvatar photo={photo} bob={bob} size={48}/><Text typography="ui" numberOfLines={1} style={[styles.name,{color:colors.foreground}]}>{name}</Text></Pressable>;
- return <View testID="session-agent-carousel" style={styles.container}>
+ return <View testID="session-agent-carousel" pointerEvents={floating?'box-none':'auto'} style={styles.container}>
   {!!error&&<View style={styles.error}><Text typography="ui" numberOfLines={2} accessibilityLiveRegion="polite" style={{flex:1,color:colors.muted}}>{error}</Text><Pressable accessibilityRole="button" accessibilityLabel="Reload agents" onPress={()=>void load()} style={styles.control}><Text typography="ui" style={{color:colors.foreground}}>Retry</Text></Pressable></View>}
   <View style={[styles.rail,{backgroundColor:colors.surface,borderColor:colors.border,...shadows.floating}]}>
    <ScrollView horizontal showsHorizontalScrollIndicator keyboardShouldPersistTaps="handled" contentContainerStyle={styles.items} style={{flex:1}}>

@@ -53,20 +53,36 @@ test('empty, refresh failure, loading, retry and continuation remain actionable'
  expect(text(tree)).toContain('Sessions could not be loaded');expect(text(tree)).toContain('Offline; status unknown');act(()=>button(tree,'Retry agent overview').props.onPress());expect(retry).toHaveBeenCalled();
  act(()=>button(tree,'Load more agent sessions').props.onPress());expect(more).toHaveBeenCalled();await act(async()=>tree.unmount());
 });
-test('search stays above the list while the borderless action bar reserves its own space',async()=>{
+test('full-height list scrolls beneath fixed search, carousel and transparent toolbar with measured clearance',async()=>{
  const p=props();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} agentProfiles={carousel()} onSchedules={jest.fn()} menu={<View testID="agents-menu-control"/>}>{null}</AgentsScreen>);});
  try{
- const footer=tree.root.findByType(SectionActions);expect(footer.props.overlay).not.toBe(true);
+ const footer=tree.root.findByType(SectionActions);expect(footer.props.overlay).toBe(true);
  expect(footer.findByProps({testID:'section-footer-menu'}).findByProps({testID:'agents-menu-control'})).toBeDefined();
  expect(footer.findAllByProps({accessibilityLabel:'Search sessions'})).toHaveLength(0);
  expect(tree.root.findByProps({testID:'sessions-search-and-filters'}).findByProps({accessibilityLabel:'Search sessions'})).toBeDefined();
  expect(StyleSheet.flatten(tree.root.findByProps({testID:'sessions-bottom-bar'}).props.style)).toMatchObject({flexShrink:0});
- expect(StyleSheet.flatten(footer.findByProps({testID:'section-footer'}).props.style).backgroundColor).not.toBe('transparent');
+ expect(StyleSheet.flatten(footer.findByProps({testID:'section-footer'}).props.style).backgroundColor).toBe('transparent');
  expect(StyleSheet.flatten(footer.findByProps({testID:'section-footer'}).props.style).borderTopWidth).toBe(0);
- const fades=tree.root.findByProps({testID:'sessions-scroll-region'}).findAllByType(EdgeFade);expect(fades.map(node=>[node.props.edge,node.props.height])).toEqual([['top',16],['bottom',24]]);
+ const top=tree.root.findByProps({testID:'sessions-top-chrome'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome'}),list=tree.root.findByProps({testID:'session-list'}),search=tree.root.findByProps({accessibilityLabel:'Search sessions'});
+ expect(StyleSheet.flatten(top.props.style)).toMatchObject({position:'absolute',top:0,left:0,right:0});
+ expect(StyleSheet.flatten(bottom.props.style)).toMatchObject({position:'absolute',bottom:0,left:0,right:0});
+ expect(top.props.pointerEvents).toBe('box-none');expect(bottom.props.pointerEvents).toBe('box-none');
+ expect(tree.root.findByProps({testID:'session-agent-carousel'}).props.pointerEvents).toBe('box-none');
+ expect(StyleSheet.flatten(tree.root.findByProps({testID:'sessions-scroll-region'}).props.style)).toMatchObject({flex:1,minHeight:0});
+ expect(StyleSheet.flatten(list.props.style)).toMatchObject({flex:1,minHeight:0});
+ expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:146,paddingBottom:208});
+ act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,168);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,236);});
+ expect(tree.root.findByProps({testID:'session-list'})).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'})).toBe(search);
+ expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:180,paddingBottom:260,paddingHorizontal:16});
+ const fades=tree.root.findByProps({testID:'sessions-scroll-region'}).findAllByType(EdgeFade);expect(fades.map(node=>[node.props.edge,node.props.height])).toEqual([['top',184],['bottom',260]]);
+ const decoration=tree.root.findByProps({testID:'sessions-chrome-fades'});
+ expect(decoration.props.pointerEvents).toBe('none');expect(decoration.props.accessible).toBe(false);expect(decoration.props.importantForAccessibility).toBe('no-hide-descendants');
+ expect(StyleSheet.flatten(decoration.props.style).opacity).toBeLessThan(1);
+ act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,NaN);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,-1);});
+ expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:180,paddingBottom:260});
  expect(tree.root.findAllByProps({testID:'section-footer-overlay'})).toHaveLength(0);expect(button(tree,'New session')).toBeUndefined();expect(button(tree,'Start new session with Bob')).toBeDefined();expect(footer.findAllByProps({accessibilityLabel:'Start new session with Bob'})).toHaveLength(0);expect(button(tree,'Agent history')).toBeUndefined();
- expect(StyleSheet.flatten(tree.root.findByProps({testID:'session-list'}).props.contentContainerStyle).paddingBottom).toBe(24);
+ expect(StyleSheet.flatten(tree.root.findByProps({testID:'session-list'}).props.contentContainerStyle).paddingBottom).toBe(260);
  }finally{await act(async()=>tree.unmount());}
 });
 test('session controls are sibling targets in the tree, with inline filters and page actions',async()=>{
@@ -333,4 +349,105 @@ test('quota bubbles are spaced apart and shifted slightly up without moving upda
   expect(codexBtn.findAll(n=>n.props.testID==='quota-provider-icon-openai').length).toBeGreaterThan(0);
   expect(agyBtn.findAll(n=>n.props.testID==='quota-provider-icon-google').length).toBeGreaterThan(0);
  }finally{await act(async()=>tree.unmount());}
+});
+
+
+test('large-text chrome remeasurement and IME changes keep one list; helper viewer keeps its in-flow frame',async()=>{
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width:320,height:800,scale:1,fontScale:1.6});
+ const p=props(),profiles=carousel(),selected={parentId:7,agent:sessions[0].agents[0],title:sessions[0].title};let tree!:Renderer.ReactTestRenderer;
+ const render=(bottomInset=0,helper=false,visible=true)=><AgentsScreen {...p} agentProfiles={profiles} bottomInset={bottomInset} selected={helper?selected:undefined} visible={visible} onFilterChange={()=>{}} onSchedules={()=>{}}>{clearance=><View testID="helper-clearance" style={{paddingBottom:clearance}}/>}</AgentsScreen>;
+ try{
+  await act(async()=>{tree=Renderer.create(render());});
+  const list=tree.root.findByProps({testID:'session-list'}),search=tree.root.findByProps({accessibilityLabel:'Search sessions'}),top=tree.root.findByProps({testID:'sessions-top-chrome'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome'});
+  act(()=>{search.props.onChangeText('Build');tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,224);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,276);});
+  await act(async()=>tree.update(render(280)));
+  act(()=>tree.root.findByProps({testID:'agent-screen-content'}).props.onLayout({nativeEvent:{layout:{height:520}}}));
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'agents-screen'}).props.style).bottom).toBe(280);
+  // The measured 520dp host, not another subtraction of the IME, owns caps.
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:176,paddingBottom:188});
+  act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,248);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,308);});
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:176,paddingBottom:188});
+  await act(async()=>tree.update(render(280,true)));
+  expect(top.props.style).toBeUndefined();expect(bottom.props.style).toBeUndefined();expect(tree.root.findByType(SectionActions).props.overlay).toBe(false);
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'sessions-search-and-filters'}).props.style).display).toBe('none');
+  expect(tree.root.findByProps({testID:'helper-clearance'}).props.style.paddingBottom).toBe(0);
+  // The selected header/footer must not overwrite remembered list measurements.
+  act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(320,80);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(320,64);});
+  await act(async()=>tree.update(render(0,false,false)));await act(async()=>tree.update(render()));
+  act(()=>tree.root.findByProps({testID:'agent-screen-content'}).props.onLayout({nativeEvent:{layout:{height:800}}}));
+  expect(tree.root.findByProps({testID:'session-list'})).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'})).toBe(search);expect(search.props.value).toBe('Build');
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:260,paddingBottom:332});
+ }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
+});
+
+
+test.each([{host:520,inset:280},{host:360,inset:0},{host:120,inset:0}])('measured $host dp host preserves a row band and reachable chrome (inset $inset)',async({host,inset})=>{
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width:320,height:800,scale:1,fontScale:1.6});
+ const p=props(),profiles=carousel(),schedules=jest.fn(),change=jest.fn();let tree!:Renderer.ReactTestRenderer;
+ const render=(bottomInset=inset)=><AgentsScreen {...p} agentProfiles={profiles} bottomInset={bottomInset} onSchedules={schedules} onFilterChange={change}>{null}</AgentsScreen>;
+ try{
+  await act(async()=>{tree=Renderer.create(render());});
+  const list=tree.root.findByProps({testID:'session-list'}),search=tree.root.findByProps({accessibilityLabel:'Search sessions'}),frame=tree.root.findByProps({testID:'agent-screen-content'});
+  const top=tree.root.findByProps({testID:'sessions-top-chrome'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome'}),topScroll=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),bottomScroll=tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'});
+  act(()=>{search.props.onChangeText('Build');frame.props.onLayout({nativeEvent:{layout:{height:host}}});topScroll.props.onContentSizeChange(320,248);bottomScroll.props.onContentSizeChange(320,308);});
+  const band=Math.min(192,host*.4),cap=(host-band)/2;
+  for(const shelf of [top,bottom,topScroll,bottomScroll])expect(StyleSheet.flatten(shelf.props.style).maxHeight).toBe(cap);
+  expect(topScroll.props.scrollEnabled).toBe(true);expect(bottomScroll.props.scrollEnabled).toBe(true);
+  expect(host-StyleSheet.flatten(top.props.style).maxHeight-StyleSheet.flatten(bottom.props.style).maxHeight).toBeGreaterThanOrEqual(band);
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:cap+12,paddingBottom:cap+24});
+  expect(tree.root.findByProps({testID:'session-list'})).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'})).toBe(search);
+  // Repeated natural content measurements cannot switch to uncapped layout.
+  for(let i=0;i<3;i++)act(()=>{topScroll.props.onContentSizeChange(320,248);bottomScroll.props.onContentSizeChange(320,308);});
+  expect(topScroll.props.scrollEnabled).toBe(true);expect(StyleSheet.flatten(top.props.style).maxHeight).toBe(cap);
+  // No control is removed from accessibility, even on an extremely short host.
+  for(const control of [search,button(tree,'Schedules'),button(tree,'Session filter: Active'),button(tree,'Start new session with Bob')]){
+   expect(control).toBeDefined();expect(control.props.accessibilityElementsHidden).not.toBe(true);expect(control.props.importantForAccessibility).not.toBe('no-hide-descendants');
+  }
+  act(()=>button(tree,'Schedules').props.onPress());expect(schedules).toHaveBeenCalledTimes(1);
+  act(()=>button(tree,'Session filter: Active').props.onPress());act(()=>button(tree,'Archived').props.onPress());expect(change).toHaveBeenCalledWith('archived');
+  // Grow the real host, without replacing the input/list or keeping stale caps.
+  await act(async()=>tree.update(render(0)));
+  act(()=>frame.props.onLayout({nativeEvent:{layout:{height:800}}}));
+  expect(topScroll.props.scrollEnabled).toBe(false);expect(bottomScroll.props.scrollEnabled).toBe(false);
+  expect(StyleSheet.flatten(top.props.style).maxHeight).toBeUndefined();expect(StyleSheet.flatten(bottom.props.style).maxHeight).toBeUndefined();
+  expect(StyleSheet.flatten(top.props.style).position).toBe('absolute');expect(StyleSheet.flatten(bottom.props.style).position).toBe('absolute');
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:260,paddingBottom:332});
+  expect(search.props.value).toBe('Build');expect(tree.root.findByProps({testID:'session-list'})).toBe(list);expect(tree.root.findByProps({accessibilityLabel:'Search sessions'})).toBe(search);
+  // Content can also shrink (font/width changes) while the host stays short.
+  act(()=>{frame.props.onLayout({nativeEvent:{layout:{height:520}}});topScroll.props.onContentSizeChange(390,100);bottomScroll.props.onContentSizeChange(390,100);});
+  expect(topScroll.props.scrollEnabled).toBe(false);expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:112,paddingBottom:124});
+ }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
+});
+
+
+test('compact shelves accept Android drags and realign after 164→108 viewport shrink with stable content',async()=>{
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width:320,height:800,scale:1,fontScale:1.6});
+ const p=props(),profiles=carousel();let tree!:Renderer.ReactTestRenderer;
+ const render=(status='Connected')=><AgentsScreen {...p} status={status} agentProfiles={profiles} onSchedules={()=>{}}>{null}</AgentsScreen>;
+ const layout=(height:number)=>({nativeEvent:{layout:{height}}});
+ try{
+  await act(async()=>{tree=Renderer.create(render());});
+  const host=tree.root.findByProps({testID:'agent-screen-content'}),top=tree.root.findByProps({testID:'sessions-top-chrome-scroll'}),bottom=tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'});
+  const topEnd=jest.fn(),bottomEnd=jest.fn();top.instance.scrollToEnd=topEnd;bottom.instance.scrollToEnd=bottomEnd;
+  for(const shelf of [top,bottom]){expect(shelf.props.pointerEvents).toBe('box-none');expect(shelf.props.scrollEnabled).toBe(false);}
+  act(()=>{host.props.onLayout(layout(520));top.props.onContentSizeChange(320,248);bottom.props.onContentSizeChange(320,308);});
+  act(()=>{top.props.onLayout(layout(164));bottom.props.onLayout(layout(164));});
+  for(const shelf of [top,bottom]){expect(shelf.props.pointerEvents).toBe('auto');expect(shelf.props.scrollEnabled).toBe(true);expect(StyleSheet.flatten(shelf.props.style).maxHeight).toBe(164);}
+  for(const id of ['sessions-top-chrome','sessions-bottom-chrome'])expect(tree.root.findByProps({testID:id}).props.pointerEvents).toBe('box-none');
+  topEnd.mockClear();bottomEnd.mockClear();
+  // Stable content: only the host and then settled shelf layout change.
+  act(()=>host.props.onLayout(layout(360)));
+  expect(topEnd).not.toHaveBeenCalled();expect(bottomEnd).not.toHaveBeenCalled();
+  act(()=>{top.props.onLayout(layout(108));bottom.props.onLayout(layout(108));});
+  for(const align of [topEnd,bottomEnd]){expect(align).toHaveBeenCalledTimes(1);expect(align).toHaveBeenLastCalledWith({animated:false});}
+  for(const shelf of [top,bottom])expect(StyleSheet.flatten(shelf.props.style).maxHeight).toBe(108);
+  await act(async()=>tree.update(render('Reconnected')));
+  // A repeated layout report or unrelated status/search update is not a reset.
+  act(()=>{top.props.onLayout(layout(108));bottom.props.onLayout(layout(108));tree.root.findByProps({accessibilityLabel:'Search sessions'}).props.onChangeText('Build');});
+  expect(topEnd).toHaveBeenCalledTimes(1);expect(bottomEnd).toHaveBeenCalledTimes(1);
+  act(()=>host.props.onLayout(layout(800)));
+  act(()=>{top.props.onLayout(layout(248));bottom.props.onLayout(layout(308));});
+  for(const shelf of [top,bottom]){expect(shelf.props.pointerEvents).toBe('box-none');expect(shelf.props.scrollEnabled).toBe(false);}
+  expect(topEnd).toHaveBeenCalledTimes(1);expect(bottomEnd).toHaveBeenCalledTimes(1);
+ }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
 });
