@@ -74,17 +74,17 @@ export function SectionBody({footer,children,surfaceColor,style,fadeTop=true,ini
  * height in scroll clearance. Overlay mode leaves the host fade visible and
  * removes the hard divider. The host owns safe-area/IME insets once.
  * Return stays left, page actions follow, and Menu stays at the bottom right. */
-export function SectionActions({onBack,leading,center,children,menu,overlay=false}:{onBack?:()=>void;leading?:React.ReactNode;center?:React.ReactNode;children?:React.ReactNode;menu?:React.ReactNode;overlay?:boolean}){
+export function SectionActions({onBack,leading,center,children,menu,overlay=false,compact=false}:{onBack?:()=>void;leading?:React.ReactNode;center?:React.ReactNode;children?:React.ReactNode;menu?:React.ReactNode;overlay?:boolean;compact?:boolean}){
  const s=useThemedValue(sectionStylesTheme);
  const hasActions=React.Children.toArray(children).length>0;
  const hasCenter=center!==undefined&&center!==null&&center!==false;
  const returnControl=leading??(onBack?<RoundAction label="Back to previous menu" icon={ArrowLeft} onPress={onBack}/>:undefined);
  if(!returnControl&&!hasCenter&&!hasActions&&!menu)return null;
- return <View pointerEvents="box-none" testID="section-footer" style={[s.footer,overlay&&{backgroundColor:'transparent',borderTopWidth:0}]}>
-  <View pointerEvents="box-none" testID="section-footer-toolbar" style={s.toolbar}>
+ return <View pointerEvents="box-none" testID="section-footer" style={[s.footer,overlay&&{backgroundColor:'transparent',borderTopWidth:0},compact&&{paddingHorizontal:8,paddingVertical:4,gap:2,alignItems:'center'}]}>
+  <View pointerEvents="box-none" testID="section-footer-toolbar" style={[s.toolbar,compact&&{gap:2,alignItems:'center'}]}>
    {!!returnControl&&<View pointerEvents="box-none" testID="section-footer-leading" style={s.leading}>{returnControl}</View>}
    {hasCenter&&<View pointerEvents="box-none" testID="section-footer-center" style={s.center}>{center}</View>}
-   {hasActions&&<View pointerEvents="box-none" testID="section-footer-actions" style={[s.actions,hasCenter&&s.actionsCompact]}>{children}</View>}
+   {hasActions&&<View pointerEvents="box-none" testID="section-footer-actions" style={[s.actions,hasCenter&&s.actionsCompact,compact&&{gap:0,alignItems:'center'}]}>{children}</View>}
   </View>
   {!!menu&&<View pointerEvents="box-none" testID="section-footer-menu" style={s.menu}>{menu}</View>}
  </View>;
