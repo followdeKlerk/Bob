@@ -1,5 +1,8 @@
 import {menuThemes} from '../menu-theme';
 import {PageSearch} from '../components/page-search';
+import {BuildUpdateIndicator} from '../components/build-card';
+import {ChatNavigation} from '../components/chat-navigation';
+import {AgentProfilesScreen} from '../components/agent-profiles-screen';
 import {AgentCarousel} from '../components/agent-carousel';
 jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(async()=>null),setItem:jest.fn(async()=>{}),removeItem:jest.fn(async()=>{})}));
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
@@ -131,7 +134,8 @@ test('zero-helper rows stay compact and unknown execution is not fabricated as w
  expect(tree.root.findAllByProps({testID:'agent-tree-connector'})).toHaveLength(0);
  expect(tree.root.findAll(node=>typeof node.props.accessibilityLabel==='string'&&/^(Expand|Collapse) agents/.test(node.props.accessibilityLabel))).toHaveLength(0);
  expect(text(tree)).not.toMatch(/No (working )?helpers|Waiting|Failed|History|Work PC|Status unavailable/);
- expect(StyleSheet.flatten(row.props.style).minHeight).toBe(48);
+ expect(StyleSheet.flatten(row.props.style)).toMatchObject({minHeight:64,paddingVertical:9,justifyContent:'flex-start'});
+ expect(tree.root.findByProps({testID:'session-list'}).props.ListHeaderComponent).toBeUndefined();
  expect(button(tree,'New session')).toBeUndefined();expect(button(tree,'Start new session with Bob').props.accessibilityRole).toBe('button');expect(StyleSheet.flatten(button(tree,'Start new session with Bob').props.style)).toMatchObject({minWidth:64,minHeight:72});
  act(()=>button(tree,'Session filter: Active').props.onPress());act(()=>button(tree,'Active').props.onPress());expect(onFilterChange).toHaveBeenCalledWith('all');
  }finally{await act(async()=>tree.unmount());}
@@ -237,7 +241,7 @@ test('session rows render server presentation and leave legacy dates and preview
  expect(text(tree)).not.toContain('No messages yet');expect(legacy.findByType(PebbleBob).props.appearance).toBeUndefined();expect(legacy.findAllByProps({testID:'session-date-20'})).toHaveLength(0);expect(legacy.findAllByProps({testID:'session-preview-20'})).toHaveLength(0);expect(button(tree,'Open Bob session Research trip')).toBeDefined();await act(async()=>tree.unmount());
 });
 
-test.each([{width:390,fontScale:1,stacked:false},{width:320,fontScale:1,stacked:true},{width:390,fontScale:1.6,stacked:true}])('date reflows without narrowing the preview at $width dp / $fontScale×',async({width,fontScale,stacked})=>{
+test.each([{width:480,fontScale:1,stacked:false},{width:390,fontScale:1,stacked:true},{width:337,fontScale:1,stacked:true},{width:337,fontScale:2,stacked:true},{width:480,fontScale:1.6,stacked:true}])('date reflows without narrowing the preview at $width dp / $fontScale×',async({width,fontScale,stacked})=>{
  const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width,height:800,scale:1,fontScale});
  const row:AgentSession={...sessions[1],presentation:{agentName:'Bob',wisp:{variant:'classic',palette:'sage'},updatedAt:Date.now(),preview:'A useful preview'},agents:[]};let tree!:Renderer.ReactTestRenderer;
  try{
@@ -320,7 +324,7 @@ test('update status lives in the Sessions bottom bar only on the visible Session
   expect(controls.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
   expect(bottomBar.findByProps({testID:'menu-update-status'})).toBeDefined();
   expect(button(tree,'Codex usage limits')).toBeDefined();
-  expect(StyleSheet.flatten(controls.props.style)).toMatchObject({flexDirection:'row',flexShrink:0});
+  expect(StyleSheet.flatten(controls.props.style)).toMatchObject({flexDirection:'row',flexShrink:1});
   await act(async()=>tree.update(render(false)));expect(tree.root.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
   await act(async()=>tree.update(render(true,{parentId:7,agent:sessions[0].agents[0],title:sessions[0].title})));expect(tree.root.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
  }finally{await act(async()=>tree.unmount());}
@@ -336,7 +340,7 @@ test('AGY is adjacent to Codex, wraps the heading on narrow screens, and runs on
  await act(async()=>tree.unmount());
 });
 
-test('quota bubbles are spaced apart and shifted slightly up without moving update status or shrinking 48dp targets',async()=>{
+test('count and quota controls share a compact wrapping strip without offsets or shrinking 48dp targets',async()=>{
  const p=props(),agy=jest.fn(async()=>({status:'missing'})),codex=jest.fn(async()=>({status:'missing'}));
  const indicator=<View testID="menu-update-status"/>;let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<AgentsScreen {...p} visible agy={{scope:'agy-layout',request:agy}} codex={{scope:'codex-layout',request:codex}} updateIndicator={indicator}>{null}</AgentsScreen>);});
@@ -344,8 +348,11 @@ test('quota bubbles are spaced apart and shifted slightly up without moving upda
   const statusControls=tree.root.findByProps({testID:'sessions-status-controls'});
   const quotaControls=statusControls.findByProps({testID:'sessions-quota-controls'});
   const bottomBar=tree.root.findByProps({testID:'sessions-bottom-bar'});
-  expect(StyleSheet.flatten(quotaControls.props.style)).toMatchObject({flexDirection:'row',alignItems:'center',gap:8,transform:[{translateY:-4}]});
+  expect(StyleSheet.flatten(quotaControls.props.style)).toMatchObject({flexDirection:'row',alignItems:'center',gap:8});
   expect(StyleSheet.flatten(statusControls.props.style).transform).toBeUndefined();
+  expect(StyleSheet.flatten(quotaControls.props.style).transform).toBeUndefined();
+  expect(statusControls.findByProps({testID:'sessions-count'}).props.children).toEqual([2,' ','sessions']);
+  expect(tree.root.findByProps({testID:'session-list'}).findAllByProps({testID:'sessions-count'})).toHaveLength(0);
   expect(quotaControls.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
   expect(statusControls.findAllByProps({testID:'menu-update-status'})).toHaveLength(0);
   expect(bottomBar.findByProps({testID:'menu-update-status'})).toBeDefined();
@@ -531,4 +538,58 @@ test.each([120,360])('search opens at the reachable end of a %s dp compact shelf
   expect(StyleSheet.flatten(button(tree,'Close session search').props.style)).toMatchObject({minWidth:48,minHeight:48});
   act(()=>button(tree,'Close session search').props.onPress());expect(list.props.data).toHaveLength(2);expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
  }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
+});
+
+
+test.each((['light','dark'] as const).flatMap(scheme=>[{width:337,fontScale:1},{width:337,fontScale:2},{width:480,fontScale:1}].map(size=>({...size,scheme}))))('production dock and rail keep separate opaque controls, status and pass-through edges in $scheme at $width dp / $fontScale×',async({width,fontScale,scheme})=>{
+ const dimensions=jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width,height:900,scale:1,fontScale});
+ const openMenu=jest.fn(),openUpdate=jest.fn(),schedules=jest.fn();let tree!:Renderer.ReactTestRenderer;
+ const render=(indicator=true)=><ThemeContext.Provider value={tokens[scheme]}><AgentsScreen {...props()} agentProfiles={carousel()} onFilterChange={()=>{}} onSchedules={schedules} menu={<ChatNavigation selected="Agents" open={false} onOpen={openMenu} onClose={()=>{}} onSelect={()=>{}}/>} updateIndicator={indicator?<BuildUpdateIndicator state={{visible:true,working:false,installed:false,attention:true,status:'Update failed',expanded:false,onOpen:openUpdate}}/>:undefined}>{null}</AgentsScreen></ThemeContext.Provider>;
+ try{
+  await act(async()=>{tree=Renderer.create(render());});
+  const dock=tree.root.findByProps({testID:'sessions-action-dock'}),bar=tree.root.findByProps({testID:'sessions-bottom-bar'}),build=tree.root.findByProps({testID:'sessions-build-status'});
+  expect(StyleSheet.flatten(dock.props.style)).toMatchObject({backgroundColor:menuThemes[scheme].colors.surface,borderWidth:1,borderRadius:28,marginHorizontal:12});
+  expect(dock.props.pointerEvents).toBe('auto');
+  for(const name of ['Session filter: Active','Open session search','Schedules','Menu']){
+   const control=button(tree,name);expect(dock.findAll(n=>n===control)).toHaveLength(1);
+   expect(StyleSheet.flatten(control.props.style).minHeight).toBeGreaterThanOrEqual(48);
+  }
+  expect(build.findByType(BuildUpdateIndicator)).toBeDefined();expect(dock.findAllByType(BuildUpdateIndicator)).toHaveLength(0);
+  expect(StyleSheet.flatten(build.props.style)).toMatchObject({paddingHorizontal:20,paddingTop:8,paddingBottom:8,alignItems:'flex-start'});
+  expect(tree.root.findByType(SectionActions).props.center).toBeUndefined();
+  expect(text(tree)).toContain('Update issue');expect(text(tree)).not.toContain('Sessions');
+  act(()=>{button(tree,'Menu').props.onPress();button(tree,'App update status').props.onPress();button(tree,'Schedules').props.onPress();});
+  expect(openMenu).toHaveBeenCalledTimes(1);expect(openUpdate).toHaveBeenCalledTimes(1);expect(schedules).toHaveBeenCalledTimes(1);
+  const rail=tree.root.findByProps({testID:'session-agent-rail'}),strip=tree.root.findByProps({testID:'session-agent-utility-strip'}),fade=tree.root.findByProps({testID:'session-agent-trailing-fade'}),scroll=tree.root.findByProps({testID:'session-agent-scroll'});
+  expect(rail.findAllByProps({accessibilityLabel:'Create agent'})).toHaveLength(0);
+  expect(rail.findAllByProps({accessibilityLabel:'Archived agents'})).toHaveLength(0);
+  expect(strip.findByProps({testID:'sessions-count'})).toBeDefined();
+  for(const name of ['Create agent','Archived agents'])expect(strip.findAll(n=>n===button(tree,name))).toHaveLength(1);
+  expect(StyleSheet.flatten(strip.props.style).flexWrap).toBe('wrap');
+  expect(StyleSheet.flatten(fade.props.style)).toMatchObject({position:'absolute',right:0,width:24});expect(fade.props.pointerEvents).toBe('none');
+  expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingRight).toBeGreaterThanOrEqual(24);
+  const list=tree.root.findByProps({testID:'session-list'});
+  act(()=>{tree.root.findByProps({testID:'sessions-top-chrome-scroll'}).props.onContentSizeChange(width,248);tree.root.findByProps({testID:'sessions-bottom-chrome-scroll'}).props.onContentSizeChange(width,176);});
+  expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({paddingTop:260,paddingBottom:200});
+  expect(bar.findByProps({testID:'sessions-build-status'})).toBe(build);
+  await act(async()=>tree.update(render(false)));expect(tree.root.findAllByProps({testID:'sessions-build-status'})).toHaveLength(0);expect(tree.root.findByProps({testID:'session-list'})).toBe(list);
+ }finally{if(tree)await act(async()=>tree.unmount());dimensions.mockRestore();}
+});
+
+test('relocated carousel utilities retain edit, accessibility edit, create, archive and retry paths',async()=>{
+ const profile={id:'reviewer',name:'Reviewer',revision:1,archived:false,updatedAt:1,purpose:'Review',instructions:'',wisp:{variant:'classic',palette:'sage'}};
+ const request=jest.fn(async()=>({profiles:[profile],bobPhoto:{photo:null}}));let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} agentProfiles={{scopeKey:'utility-actions',request,onStart:jest.fn(),onNewBob:jest.fn()}}>{null}</AgentsScreen>);});
+ try{
+  for(const [name,event,editor] of [['Start new session with Reviewer','onLongPress','reviewer'],['Start new session with Bob','onLongPress','bob'],['Create agent','onPress','create'],['Archived agents','onPress',undefined]] as const){
+   await act(async()=>button(tree,name).props[event]());
+   const panel=tree.root.findByType(AgentProfilesScreen);expect(panel.props.initialEditor).toBe(editor);expect(panel.props.archivedOnly).toBe(name==='Archived agents');
+   await act(async()=>panel.props.onBack());
+  }
+  await act(async()=>button(tree,'Start new session with Reviewer').props.onAccessibilityAction({nativeEvent:{actionName:'longpress'}}));
+  expect(tree.root.findByType(AgentProfilesScreen).props.initialEditor).toBe('reviewer');
+ }finally{await act(async()=>tree.unmount());}
+ const retry=jest.fn().mockRejectedValueOnce(Error('Agents offline')).mockResolvedValue({profiles:[]});
+ await act(async()=>{tree=Renderer.create(<AgentsScreen {...props()} agentProfiles={{scopeKey:'utility-retry',request:retry,onStart:jest.fn(),onNewBob:jest.fn()}}>{null}</AgentsScreen>);});
+ try{expect(text(tree)).toContain('Agents offline');await act(async()=>button(tree,'Reload agents').props.onPress());expect(retry).toHaveBeenCalledTimes(2);expect(text(tree)).not.toContain('Agents offline');}finally{await act(async()=>tree.unmount());}
 });

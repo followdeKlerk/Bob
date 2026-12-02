@@ -31,7 +31,10 @@ test('menu hosts one inline 48dp update target, no floating chat anchor or unsol
  expect((text().match(/App update status/g)??[])).toHaveLength(1);
  expect(popup().props.visible).toBe(false);expect(text()).not.toContain(backend.name);expect(text()).not.toContain('Build options');
  expect(StyleSheet.flatten(button('App update status').props.style)).toMatchObject({minWidth:48,minHeight:48});
- expect(tree!.root.findByProps({testID:'update-pill'})).toBeDefined();
+ const pill=tree!.root.findByProps({testID:'update-pill'});
+ const style=StyleSheet.flatten(pill.props.style);
+ expect(style).toMatchObject({minHeight:34,maxWidth:'100%'});expect(style.height).toBeUndefined();
+ expect(pill.findByProps({testID:'update-pill-label'}).props.numberOfLines).toBeUndefined();
  expect(tree!.root.findAllByProps({testID:'update-indicator-anchor'})).toHaveLength(0);
  expect(StyleSheet.flatten(button('App update status').props.style).position).toBeUndefined();
  expect(button('App update status').props.accessibilityValue.text).toBe('App 2.0 available');
@@ -41,7 +44,7 @@ test('download and install each need an owner tap; ready never auto-opens instal
  native().installUpdate.mockResolvedValueOnce({state:'downloading'});
  await mount();await act(async()=>button('Download 2.0').props.onPress());
  expect(native().installUpdate).toHaveBeenCalledWith(backend.endpoint+'/v1/updates/release-id/apk','secret',backend.backendId,apk.sha256,apk.size);
- expect(text()).toContain('Downloading & verifying');expect(text()).not.toContain('ready to install');expect(text()).not.toContain('%');
+ expect(text()).toContain('Downloading & verifying');expect(text()).not.toContain('ready to install');expect(tree!.root.findAllByType(require('react-native').Text).some(node=>typeof node.props.children==='string'&&/\d+\s*%/.test(node.props.children))).toBe(false);
  expect(tree!.root.findAllByProps({accessibilityLabel:'Download 2.0'})).toHaveLength(0);
  expect(await AsyncStorage.getItem('pending-install:backend-id')).toBeNull();
  native().getUpdateStatus.mockResolvedValue({state:'ready',message:'UNTRUSTED INSTRUCTIONS'});await remount();

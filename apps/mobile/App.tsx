@@ -1205,7 +1205,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     );
   }
   // Root sections keep navigation in the same heading slot as Chat.
-  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation framedTrigger selected="Agents" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
+  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation selected="Agents" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
   const plusOpen=!!(active&&actions&&!actionsMore&&ordinaryChat&&screen==='Chat');
   const plusOverlay=plusOpen?<MenuTheme><View testID="chat-actions-overlay" accessibilityViewIsModal pointerEvents={plusOpen?'auto':'none'} style={[StyleSheet.absoluteFill,{zIndex:40}]}>
           <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Dismiss chat actions" onPress={()=>setActions(false)}/>

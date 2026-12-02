@@ -363,7 +363,7 @@ export function BuildUpdateIndicator({state}:{state?:UpdateIndicatorState}){
      </Animated.View>
     )}
    </View>
-   <Text typography="ui" numberOfLines={1} style={[s.pillText,mode==='available'&&{color:colors.foreground}]}>{label}</Text>
+   <Text testID="update-pill-label" typography="ui" style={[s.pillText,mode==='available'&&{color:colors.foreground}]}>{label}</Text>
    {mode==='available'&&<Sparkles size={11} color={accentTint} strokeWidth={2.2} style={s.sparkle}/>}
    {mode==='working'&&(
     <View pointerEvents="none" style={s.progressTrack}>
@@ -374,9 +374,9 @@ export function BuildUpdateIndicator({state}:{state?:UpdateIndicatorState}){
  </Pressable>;
 }
 const styles=themed(({colors})=>StyleSheet.create({
- hitTarget:{minWidth:48,minHeight:48,paddingHorizontal:4,alignItems:'center',justifyContent:'center'},
- pill:{position:'relative',height:34,maxWidth:176,borderRadius:999,borderWidth:1,backgroundColor:colors.surface,paddingLeft:7,paddingRight:12,flexDirection:'row',alignItems:'center',gap:7,overflow:'hidden'},
- badge:{width:20,height:20,borderRadius:10,alignItems:'center',justifyContent:'center'},
+ hitTarget:{minWidth:48,minHeight:48,maxWidth:'100%',paddingHorizontal:4,alignItems:'center',justifyContent:'center'},
+ pill:{position:'relative',minHeight:34,maxWidth:'100%',borderRadius:18,borderWidth:1,backgroundColor:colors.surface,paddingLeft:7,paddingRight:12,paddingVertical:5,flexDirection:'row',alignItems:'center',gap:7,overflow:'hidden'},
+ badge:{width:20,height:20,flexShrink:0,borderRadius:10,alignItems:'center',justifyContent:'center'},
  halo:{position:'absolute',width:20,height:20,borderRadius:10,borderWidth:1.5},
  sheen:{position:'absolute',top:-12,bottom:-12,width:28,opacity:0.09},
  pillText:{fontSize:12.5,lineHeight:17,fontWeight:'600',letterSpacing:-0.1,color:colors.foreground,flexShrink:1},
