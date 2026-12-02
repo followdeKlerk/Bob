@@ -1,5 +1,6 @@
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
+import {agyEnvironment} from './agy-env.js';
 
 export type RpcId=string|number;
 export type AcpMessage={jsonrpc?:string;id?:RpcId;method?:string;params?:any;result?:any;error?:unknown};
@@ -26,7 +27,7 @@ export class AgyAcp {
  private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;settled?:(result?:any)=>void}>();
  private sequence=0;private buffer=Buffer.alloc(0);private failed?:Error;private closing?:Promise<void>;
  constructor(cwd:string,receive:(message:AcpMessage)=>void,onDeath:(error:Error)=>void,command='agy',args=['acp','--disable-telemetry','--log-file','/dev/null']){
-  this.process=spawn(process.execPath,['--input-type=module','-e',supervisor,JSON.stringify([command,...args])],{cwd,stdio:['pipe','pipe','ignore'],detached:true});
+  this.process=spawn(process.execPath,['--input-type=module','-e',supervisor,JSON.stringify([command,...args])],{cwd,env:agyEnvironment(),stdio:['pipe','pipe','ignore'],detached:true});
   const fail=(error:Error)=>{if(this.failed)return;this.failed=error;this.buffer=Buffer.alloc(0);for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(error);}this.pending.clear();onDeath(error);};
   this.process.on('error',()=>fail(new Error('AGY process could not start')));
   this.process.on('exit',()=>fail(new Error('AGY process exited; effects may be unknown. No automatic replay.')));

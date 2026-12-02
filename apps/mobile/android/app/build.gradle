@@ -118,8 +118,8 @@ android {
         resValue "string", "project_id", firebaseConfigured ? firebaseConfig.project_info.project_id : ""
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 273
-        versionName "0.3.270"
+        versionCode 278
+        versionName "0.3.275"
     }
     signingConfigs {
         release {

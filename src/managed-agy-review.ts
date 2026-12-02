@@ -8,8 +8,9 @@ export type AgyReviewRequest={runId:string;approvalId:string;ownerTask:string;de
 const SECRET_PATTERNS:[RegExp,string][]=[
  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,'[REDACTED_PRIVATE_KEY]'],
  [/(\bAuthorization\s*[:=]\s*(?:Bearer|Basic)\s+)[^\s"'\\,;}{]+/gi,'$1[REDACTED_TOKEN]'],
+ [/(?<![A-Za-z0-9_])(?:ya29\.[A-Za-z0-9._-]{16,}|1\/\/[A-Za-z0-9_-]{20,})/g,'[REDACTED_TOKEN]'],
  [/\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b/g,'[REDACTED_SECRET]'],
- [/(\b(?:api[_-]?key|secret|token|password|passwd|credential|private[_-]?key)\s*["']?\s*[:=]\s*["']?)([^\s"'\\,;}{]{8,})/gi,'$1[REDACTED_SECRET]'],
+ [/(\b(?:api[_-]?key|secret|(?:(?:agy|antigravity|google|oauth|access|refresh|id)[_-]?)*token|password|passwd|credential|private[_-]?key)\s*["']?\s*[:=]\s*["']?)(?!\[REDACTED_)([^\s"'\\,;}{]{8,})/gi,'$1[REDACTED_SECRET]'],
  [/(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/g,'$1[REDACTED]$3'],
 ];
 /** Bounded redaction of high-confidence secret material without corrupting command/path context. */

@@ -4,6 +4,7 @@ import {homedir} from 'node:os';
 import {access} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {delimiter,join} from 'node:path';
+import {agyEnvironment} from './agy-env.js';
 
 export type AgyGroup={name:string;buckets:{id:string;name:string;window:'weekly'|'5h';remaining:number;resetsAt:string}[]};
 export type AgyUsage={status:'ok';groups:AgyGroup[]}|{status:'missing'|'unavailable'|'busy'};
@@ -37,9 +38,7 @@ export async function findAgy(home=homedir(),path=process.env.PATH??''):Promise<
 type Child=ChildProcessByStdio<null,Readable,null>;
 async function startAgy():Promise<Child|undefined>{
  const executable=await findAgy();if(!executable)return undefined;
- const env:NodeJS.ProcessEnv={};
- for(const key of ['PATH','HOME','USERPROFILE','SystemRoot','WINDIR','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_RUNTIME_DIR','LANG','LC_ALL','TMPDIR','TEMP','TMP','HTTP_PROXY','HTTPS_PROXY','NO_PROXY','http_proxy','https_proxy','no_proxy','SSL_CERT_FILE','SSL_CERT_DIR'])if(process.env[key]!==undefined)env[key]=process.env[key];
- return spawn(executable,[...agyArgs],{cwd:homedir(),env,stdio:['ignore','pipe','ignore'],windowsHide:true,detached:true});
+ return spawn(executable,[...agyArgs],{cwd:homedir(),env:agyEnvironment(),stdio:['ignore','pipe','ignore'],windowsHide:true,detached:true});
 }
 export async function readAgyUsage(start:()=>Promise<Child|undefined>=startAgy,timeoutMs=10_000):Promise<AgyUsage>{
  let child:Child|undefined;try{child=await start();}catch{return {status:'unavailable'};}

@@ -35,7 +35,7 @@ async function setup(prompt='work',allow=true,role:'worker'|'reviewer'='worker',
 }
 test('owner-authorized managed AGY launches automatically but exact source-phone permissions remain gated',{timeout:20000},async()=>{
  const t=await setup();try{
-  const permission=await t.wait(r=>r.approval?.kind==='permission');assert.equal(permission.status,'running');assert.equal(permission.output,'synthetic-');assert.equal(existsSync(join(t.dir,'approved.txt')),false);
+  const permission=await t.wait(r=>r.approval?.kind==='permission');assert.equal(permission.status,'running');assert.equal(permission.output,'');assert.equal(existsSync(join(t.dir,'approved.txt')),false);
   assert.equal((await t.choose(permission,'allow',t.other.credential)).status,404);
   assert.equal((await t.choose(permission,'allow','invalid')).status,401);
   assert.equal((await t.get(`/chats/${t.id}`)).view.docs['bob.managed-agy'].runs[0].canRespond,true);
@@ -422,5 +422,28 @@ test('secret redaction scrubs high-confidence secrets before review and persiste
   const entries=JSON.stringify((await t.chat.entries({},100,undefined,ctx)).items);
   assert.ok(!entries.includes('live_secret_tok_987654321'));assert.ok(!entries.includes('pass1234'));
   await t.choose(r,'deny');await t.chat.waitForIdle(ctx);
+ }finally{await t.close();}
+});
+
+test('managed AGY never publishes credential fragments and redacts assembled final output',{timeout:15000},async()=>{
+ const fragment='ya29.synthetic';
+ const suffix='-access-credential-0123456789abcdef';
+ const refresh='1//synthetic_refresh_credential_0123456789abcdef';
+ let chunks=0;
+ const custom=(cwd:string,receive:any,onDeath:any)=>transport(cwd,(m:any)=>{
+  const u=m.params?.update;
+  if(u?.sessionUpdate==='agent_message_chunk')u.content.text=++chunks===1?'Result '+fragment:suffix+' refresh_token='+refresh;
+  if(m.method==='session/request_permission')m.params.options[0].name='Allow '+refresh;
+  receive(m);
+ },onDeath);
+ const t=await setup('work',true,'worker',undefined,custom);
+ try{
+  const r=await t.wait(r=>r.approval?.kind==='permission');
+  assert.equal(r.output,'');assert.ok(!JSON.stringify(r).includes(refresh));
+  await t.choose(r,'deny');await t.chat.waitForIdle(ctx);
+  const done=(await t.runs()).at(-1)!;
+  assert.equal(done.status,'completed');assert.match(done.output,/^Result \[REDACTED_TOKEN\] refresh_token=\[REDACTED_TOKEN\]$/);
+  const persisted=JSON.stringify({entries:(await t.chat.entries({},100,undefined,ctx)).items,runs:await t.runs()});
+  for(const synthetic of [fragment,suffix,refresh])assert.ok(!persisted.includes(synthetic));
  }finally{await t.close();}
 });

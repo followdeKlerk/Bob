@@ -61,3 +61,9 @@ test('AGY quota HTTP endpoint requires a paired device and matching workstation,
   assert.equal(ok.status,200);assert.equal(ok.headers.get('cache-control'),'no-store');assert.deepEqual(await ok.json(),quota);assert.equal(reads,2);
  }finally{if(app)await app.close();else await runtime?.close();state.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('AGY subprocess environment keeps local sign-in discovery but drops arbitrary credential overrides',async()=>{
+ const {agyEnvironment}=await import('../src/agy-env.js');
+ const expected={HOME:'/synthetic/home',PATH:'/bin',XDG_CONFIG_HOME:'/synthetic/config'};
+ assert.deepEqual(agyEnvironment({...expected,AGY_TOKEN:'synthetic',ANTIGRAVITY_REFRESH_TOKEN:'synthetic',GOOGLE_APPLICATION_CREDENTIALS:'/synthetic/key',GEMINI_API_KEY:'synthetic',OPENAI_API_KEY:'synthetic',NODE_OPTIONS:'synthetic'}),expected);
+});
