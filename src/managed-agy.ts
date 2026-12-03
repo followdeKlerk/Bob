@@ -88,7 +88,8 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
  async function execute(chat:Conversation,task:TaskId,raw:unknown,context:Context,api?:ToolExecutionApi){
   const args=argsSchema.parse(raw);context.abortSignal?.throwIfAborted();if(closed)throw Error('Managed AGY runtime closed');
   const model=args.role==='reviewer'?'claude-opus-5-5':'gemini-4-neon';
-  const verifyDesiredConfig=(value:unknown)=>{verifyConfig(value,'model',model);verifyConfig(value,'thought_level','medium');verifyConfig(value,'mode','default');};
+  const autoApprove=shouldAutoApprove();
+  const verifyDesiredConfig=(value:unknown)=>{verifyConfig(value,'model',model);verifyConfig(value,'thought_level','medium');if(!autoApprove)verifyConfig(value,'mode','default');};
   let latestConfig:unknown,configReady=false;
   const controller=new AbortController(),id=randomUUID();controllers.set(id,controller);
   let monitor:NodeJS.Timeout|undefined,monitorBusy=false,stopping:Promise<void>|undefined;
@@ -279,8 +280,9 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    // Discovery is asynchronous and MUST finish before the fresh launch fence.
    const executable=options.transport?undefined:await findAgy();
    if(!options.transport&&!executable)throw Error('AGY executable not found in ~/.local/bin or absolute PATH entries');
+   const acpArgs=autoApprove?['acp','--dangerously-skip-permissions','--disable-telemetry','--log-file','/dev/null']:['acp','--disable-telemetry','--log-file','/dev/null'];
    await handoff(()=>{
-    client=options.transport?options.transport(run!.cwd,receive,onDeath):new AgyAcp(run!.cwd,receive,onDeath,executable!);
+    client=options.transport?options.transport(run!.cwd,receive,onDeath):new AgyAcp(run!.cwd,receive,onDeath,executable!,acpArgs);
     clients.add(client);controller.signal.addEventListener('abort',()=>{void stopClient();},{once:true});
    });
    const init=await guardedRpc('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'bob-managed-agy',version:'1'}});
@@ -292,9 +294,13 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    session=restored??created?.sessionId;if(typeof session!=='string'||!session||session.length>256||redactSensitiveDetails(session).redacted)throw Error('Invalid AGY session association');
    // Model/effort reset after restart. Reapply AND verify before every prompt, including resume.
    verifyConfig(await guardedRpc('session/set_config_option',{sessionId:session,configId:'model',value:model}),'model',model);
-   verifyConfig(await guardedRpc('session/set_config_option',{sessionId:session,configId:'thought_level',value:'medium'}),'thought_level','medium');
-   if(created?.modes?.currentModeId!=='default')throw Error('AGY is not in explicit-approval default mode');
-   const finalConfig=await guardedRpc('session/set_config_option',{sessionId:session,configId:'mode',value:'default'});
+   const effortConfig=await guardedRpc('session/set_config_option',{sessionId:session,configId:'thought_level',value:'medium'});
+   verifyConfig(effortConfig,'thought_level','medium');
+   let finalConfig=effortConfig;
+   if(!autoApprove){
+    if(created?.modes?.currentModeId!=='default')throw Error('AGY is not in explicit-approval default mode');
+    finalConfig=await guardedRpc('session/set_config_option',{sessionId:session,configId:'mode',value:'default'});
+   }
    // The last setter may reset other fields. Verify the SAME final snapshot together.
    verifyDesiredConfig(finalConfig);verifyDesiredConfig(latestConfig);configReady=true;
    await chat.commit(async tx=>{check();const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id)!;if(!active(r))throw Error('AGY cancelled before prompt');await authorized(state,tx,chat.id,r);r.sessionId=session;r.status='running';},context);
