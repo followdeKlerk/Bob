@@ -9,7 +9,7 @@ export type UpdateRequest={id:string;action:'build'|'update'|'rollback';target:'
 export function assertUpdateTarget(request:UpdateRequest){
  if(request.action==='rollback'&&request.target!=='backend')throw Error('Rollback supports target=backend only; Android rollback is not supported');
 }
-export type UpdateJob=UpdateRequest&{status:string;stage:string;created:number;updated:number;error?:string;releaseId?:string;validation?:{lane:'ui-fast'|'full';reason:string;baselineId?:string;changedFiles?:string[]}};
+export type UpdateJob=UpdateRequest&{status:string;stage:string;created:number;updated:number;error?:string;releaseId?:string;cancelRequested?:boolean;validation?:{lane:'ui-fast'|'full';reason:string;baselineId?:string;changedFiles?:string[]}};
 /** Deployment journal only. Conversation/tool execution remains in official Durable. */
 export class MaintenanceStore{
  readonly db:DatabaseSync;
@@ -29,6 +29,12 @@ export class MaintenanceStore{
  failInterrupted(){return this.db.prepare("UPDATE jobs SET value=json_set(value,'$.status','failed','$.stage','Interrupted; running state retained. Request a new build.','$.error','Supervisor restarted during operation; build was not replayed.','$.updated',?) WHERE json_extract(value,'$.status') IN ('building','activating')").run(Date.now()).changes;}
  job(id:string):UpdateJob|undefined{const row=this.db.prepare('SELECT value FROM jobs WHERE id=?').get(id);return row?JSON.parse(String(row.value)):undefined;}
  patch(id:string,change:Partial<UpdateJob>){const job=this.job(id);if(!job)throw Error('Unknown update');const next={...job,...change,id,updated:Date.now()};this.db.prepare('UPDATE jobs SET value=? WHERE id=?').run(JSON.stringify(next),id);return next;}
+ cancel(id:string):UpdateJob|undefined{
+  const job=this.job(id);if(!job)return undefined;
+  if(job.status==='queued')return this.patch(id,{status:'failed',stage:'Cancelled',error:'Build cancelled.',cancelRequested:true});
+  if(job.status==='building')return this.patch(id,{cancelRequested:true,stage:'Cancelling build…'});
+  return job;
+ }
  get<T>(key:string):T|undefined{const row=this.db.prepare('SELECT value FROM settings WHERE key=?').get(key);return row?JSON.parse(String(row.value)):undefined;}
  set(key:string,value:unknown){this.db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run(key,JSON.stringify(value));}
  close(){this.db.close();}

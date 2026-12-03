@@ -21,24 +21,44 @@ function copyNodeModules(source:string,destination:string){
  catch{rmSync(destination,{recursive:true,force:true});cpSync(source,destination,{recursive:true,verbatimSymlinks:true});}
 }
 
+function failureSummary(logPath:string,step:string,code:number|string|null):string{
+ const base=`${step} failed (${code??'unknown'})`;
+ try{
+  const raw=readFileSync(logPath,'utf8').slice(-8192).replace(/\x1b\[[0-9;]*m/g,'');
+  const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+  const hit=[...lines].reverse().find(l=>/^(?:FAIL |✖ |e: |error TS|FAILURE:|AssertionError|SyntaxError|TypeError|ReferenceError)/.test(l));
+  if(hit){
+   const clean=hit.replace(/\/(?:home|tmp|var|Users)\/[^\s:)]+/g,'…').slice(0,180);
+   return `${base}: ${clean}`;
+  }
+ }catch{}
+ return base;
+}
+
 export async function buildRelease(home:string,config:MaintenanceConfig,store:MaintenanceStore,job:UpdateJob):Promise<Release>{
  const root=config.sourceRoot,dir=join(home,'releases',job.id);mkdirSync(dir,{recursive:true,mode:0o700});
  const log=join(dir,'build.log'),env={...process.env,PATH:[config.javaHome?join(config.javaHome,'bin'):'',dirname(config.node),process.env.PATH].filter(Boolean).join(':'),JAVA_HOME:config.javaHome,ANDROID_HOME:config.androidHome,BOB_SIGNING_PROPERTIES:config.signingProperties};
+ const cancelAbort=new AbortController();
+ const cancelPoll=setInterval(()=>{try{if(store.job(job.id)?.cancelRequested)cancelAbort.abort();}catch{}},1000);
+ cancelPoll.unref();
  const run=async(command:string,args:string[],cwd=root,timeout=1800000,signal?:AbortSignal)=>{
-  if(signal?.aborted)throw Error(`${command.split('/').pop()} aborted; private build log: ${log}`);
+  const combined=signal?AbortSignal.any([cancelAbort.signal,signal]):cancelAbort.signal;
+  if(cancelAbort.signal.aborted)throw Error('Build cancelled.');
+  if(combined.aborted)throw Error(`${command.split('/').pop()} aborted`);
   const fd=openSync(log,'a',0o600);let output='';
   try{await new Promise<void>((resolve,reject)=>{
    const child=spawn(command,args,{cwd,env,stdio:['ignore','pipe',fd],detached:true});
    const terminate=()=>{try{process.kill(-child.pid!,'SIGTERM');}catch{}};
    const onAbort=()=>terminate();
-   signal?.addEventListener('abort',onAbort,{once:true});
+   combined.addEventListener('abort',onAbort,{once:true});
    const timer=setTimeout(terminate,timeout);
-   const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);};
+   const cleanup=()=>{clearTimeout(timer);combined.removeEventListener('abort',onAbort);};
    child.stdout!.on('data',chunk=>{const text=String(chunk);if(output.length<1048576)output+=text;writeFileSync(fd,text);});
    child.once('error',error=>{cleanup();reject(error);});
-   child.once('exit',(code,exitSignal)=>{cleanup();code===0?resolve():reject(Error(`${command.split('/').pop()} failed (${code??exitSignal}); private build log: ${log}`));});
+   child.once('exit',(code,exitSignal)=>{cleanup();if(cancelAbort.signal.aborted)reject(Error('Build cancelled.'));else if(code===0)resolve();else reject(Error(failureSummary(log,command.split('/').pop()||'step',code??exitSignal)));});
   });}finally{closeSync(fd);}return output;
  };
+ try{
  const stage=(text:string)=>store.patch(job.id,{status:'building',stage:text});
  stage('Checking source and release compatibility');
  const compatibility=compatibilityFingerprint(root),active=store.get<Release>('active');
@@ -141,6 +161,7 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
  // package checks. Backend-only and fast builds cannot advance this authority.
  if(!fast&&android&&manifest)store.set(uiBaselineKey,createUiBaseline(root,release,manifest));
  return release;
+ }finally{clearInterval(cancelPoll);}
 }
 
 /** Install the packed executable with the reviewed lock, never resolve a new

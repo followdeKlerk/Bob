@@ -71,7 +71,7 @@ import {
   protocol,
   Model,
 } from "./contracts.js";
-import {updateStatus,updateJob,queueUpdate,withMaintenance,downloadUpdate} from './maintenance-port.js';
+import {updateStatus,updateJob,queueUpdate,cancelUpdate,withMaintenance,downloadUpdate} from './maintenance-port.js';
 import {notificationReply,notificationConversationTitle,notificationScheduleAlert} from './notification-preview.js';
 import {HttpError} from "./errors.js";
 function validateDirectory(cwd: string | undefined) {
@@ -324,6 +324,11 @@ export async function serve(
       const exactUpdate=path.match(/^\/v1\/updates\/([A-Za-z0-9_-]{1,128})$/);
       if(exactUpdate&&req.method==='GET'){
         const job=updateJob(state,exactUpdate[1]!);if(!job)throw new HttpError(404,'Update job not found');
+        return send(res,200,job);
+      }
+      const cancelMatch=path.match(/^\/v1\/updates\/([A-Za-z0-9_-]{1,128})\/cancel$/);
+      if(cancelMatch&&req.method==='POST'){
+        const job=cancelUpdate(state,cancelMatch[1]!);if(!job)throw new HttpError(404,'Update job not found');
         return send(res,200,job);
       }
       const updateApk=path.match(/^\/v1\/updates\/([A-Za-z0-9_-]{1,128})\/apk$/);

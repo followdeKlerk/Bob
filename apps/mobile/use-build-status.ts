@@ -12,12 +12,14 @@ export function useBuildStatus(backend?:BuildBackend){
   if(!backend)return;
   const source=backend;
   type Attempt={controller:AbortController;timeout?:ReturnType<typeof setTimeout>;credential?:ReturnType<typeof readBackendCredential>};
-  let stopped=false,foreground=AppState.currentState==='active',timer:ReturnType<typeof setTimeout>|undefined,attempt:Attempt|undefined,failures=0;
+  let stopped=false,foreground=AppState.currentState==='active',timer:ReturnType<typeof setTimeout>|undefined,attempt:Attempt|undefined,failures=0,lastKnownWorking=false,lastKnownRestarting=false;
   json.current='';
   const current=(owned:Attempt)=>!stopped&&foreground&&attempt===owned;
-  const nextDelay=(working:boolean,failed:boolean)=>{
-   if(!failed)return working?3000:15000;
-   if(working)return 6000;
+  const nextDelay=(failed:boolean)=>{
+   if(!failed)return lastKnownWorking?3000:15000;
+   // Recover quickly during expected backend activation restarts, then back off.
+   if(lastKnownRestarting&&failures<=3)return 2500;
+   if(lastKnownWorking&&failures===1)return 6000;
    return Math.min(60000,15000*Math.pow(2,Math.max(0,failures-1)));
   };
   function retire(){
@@ -33,10 +35,10 @@ export function useBuildStatus(backend?:BuildBackend){
    owned.timeout=setTimeout(()=>{
     if(!current(owned))return;
     failures++;
-    setFailure({backendId:source.backendId,endpoint:source.endpoint,message:'Build status request timed out'});
-    retire();schedule(nextDelay(false,true));
+    if(!lastKnownRestarting||failures>2)setFailure({backendId:source.backendId,endpoint:source.endpoint,message:'Build status request timed out'});
+    retire();schedule(nextDelay(true));
    },12000);
-   let working=false,failed=false;
+   let failed=false;
    try{
     owned.credential=readBackendCredential(source.backendId);
     const c=await owned.credential;if(!current(owned))return;
@@ -45,11 +47,11 @@ export function useBuildStatus(backend?:BuildBackend){
     if(!current(owned))return;
     if(!response.ok)throw Error(`Build status unavailable (${response.status})`);
     const state=await response.json() as BuildState;if(!current(owned))return;
-    failures=0;working=!!activeBuild(state);const raw=JSON.stringify(state);if(raw!==json.current){json.current=raw;setValue({backendId:source.backendId,endpoint:source.endpoint,state});}setFailure(undefined);
-   }catch(e){if(current(owned)){failed=true;failures++;setFailure({backendId:source.backendId,endpoint:source.endpoint,message:String((e as Error).message??e)});}}
+    failures=0;const currentActive=activeBuild(state);lastKnownWorking=state.supervisorOnline!==false&&!!currentActive;lastKnownRestarting=state.supervisorOnline!==false&&(state.draining===true||currentActive?.status==='activating');const raw=JSON.stringify(state);if(raw!==json.current){json.current=raw;setValue({backendId:source.backendId,endpoint:source.endpoint,state});}setFailure(undefined);
+   }catch(e){if(current(owned)){failed=true;failures++;if(!lastKnownRestarting||failures>2)setFailure({backendId:source.backendId,endpoint:source.endpoint,message:String((e as Error).message??e)});}}
    finally{
     clearTimeout(owned.timeout);
-    if(attempt===owned){attempt=undefined;schedule(nextDelay(working,failed));}
+    if(attempt===owned){attempt=undefined;schedule(nextDelay(failed));}
    }
   }
   void poll();

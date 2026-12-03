@@ -245,7 +245,7 @@ test.each([['queued','Queued'],['building','Building update…'],['activating','
  await mount({enabled:true,jobs:[{id:'current',status,stage}]});
  const NativeText=require('react-native').Text;
  const labels=tree!.root.findByType(UpdatePopover).findAllByType(NativeText).map(node=>React.Children.toArray(node.props.children).join(''));
- expect(labels).toHaveLength(2); // Current phase, then Close.
+ expect(labels).toHaveLength(status==='activating'?2:3); // Current phase, optional Cancel build, then Close.
 });
 
 test('a newer build failure is not hidden by an unacknowledged successful install',async()=>{
@@ -346,9 +346,20 @@ test.each([
  expect(popup().props.visible).toBe(false);
 });
 
-test('active build keeps the pill visible on disconnect and passes working mode to UpdatePopover',async()=>{
+test('a disconnect during a build shows an update issue, then clears on a completed receipt',async()=>{
  const activeState:BuildState={enabled:true,supervisorOnline:true,jobs:[{id:'job-1',status:'building',stage:'Compiling Android'}]};
- await act(async()=>{tree=Renderer.create(<MenuOwner backend={backend} state={activeState} focus={false} error="Network request failed" onRefresh={refresh} onDismiss={dismiss}/>);});
+ await mount(activeState,false,false);
+ expect(text()).toContain('Building');
+ await update(activeState,false,{error:'Build status unavailable (502)'});
  expect(tree!.root.findByProps({testID:'update-pill'})).toBeDefined();
- expect(popup().props.mode).toBe('working');
+ expect(popup().props.mode).toBe('attention');
+ expect(text()).not.toContain('Building');
+ await act(async()=>button('App update status').props.onPress());
+ expect(text()).toContain('HTTP 502');
+ expect(text()).toContain('Its current status is unknown');
+ await act(async()=>button('Check status').props.onPress());
+ expect(refresh).toHaveBeenCalledTimes(1);
+ await update({...activeState,jobs:[{id:'job-1',status:'complete',stage:'Ready'}]});
+ expect(popup().props.status).toBe('No app update available');
+ expect(tree!.root.findAllByProps({testID:'update-pill'})).toHaveLength(0);
 });

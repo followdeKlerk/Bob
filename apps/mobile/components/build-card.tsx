@@ -27,7 +27,9 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const [exactJob,setExactJob]=useState<BuildJob>();
  const [downloadState,setDownloadState]=useState('checking');
  const mounted=useRef(true),admission=useRef(false),pollReceipt=useRef(0),epoch=useRef(0);
- const key=`bob.update-request.${backend.backendId}`,apk=state?.apk,job=activeBuild(state)??activeBuild(exactJob?{enabled:true,jobs:[exactJob]}:undefined);
+ const key=`bob.update-request.${backend.backendId}`,apk=state?.apk;
+ const lastActiveJob=activeBuild(state)??activeBuild(exactJob?{enabled:true,jobs:[exactJob]}:undefined);
+ const job=error||state?.supervisorOnline===false?undefined:lastActiveJob;
  const installed=Number(NativeModules.BobFiles?.versionCode??0),installedKnown=Number.isSafeInteger(installed)&&installed>0;
  const newer=installedKnown&&!!apk&&Number.isSafeInteger(apk.versionCode)&&apk.versionCode>installed;
  const success=installedKnown&&!!installVersion&&installed>=installVersion&&!newer;
@@ -39,9 +41,9 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const versionUnavailable=!!apk&&!installedKnown;
  const artifactScope=JSON.stringify([backend.backendId,backend.endpoint,apk?.releaseId,apk?.sha256,apk?.size,apk?.versionCode]);
  const scope=useRef(artifactScope);scope.current=artifactScope;
- const capability=useRef({install:false,queue:false});
+ const capability=useRef({install:false,queue:false,backendQueue:false});
  const downloading=['downloading','busy','verifying'].includes(downloadState);
- capability.current={install:serviceAvailable&&newer&&!job&&!request,queue:canBuild&&!job&&!downloading};
+ capability.current={install:serviceAvailable&&newer&&!job&&!request,queue:canBuild&&!job&&!downloading,backendQueue:serviceAvailable&&!job&&!downloading};
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;pollReceipt.current++;epoch.current++;};},[]);
  // Report presentation only. App uses this to revoke microphone admission, not
  // to drive this controller's active/open state (which would form a feedback loop).
@@ -134,11 +136,32 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
   }catch{/* Keep the original uncertain request for a later explicit check. */}
   finally{clearTimeout(timeout);}
  }
- async function queue(target:'android'|'all'){
-  if(!active||!foreground()||!loaded||!canBuild||admission.current||downloading||job||request&&!retryable(request))return;
+ async function clearRequest(){
+  if(admission.current)return;
+  await AsyncStorage.removeItem(key).catch(()=>{});
+  if(mounted.current){setRequest(undefined);setFailure('');}
+ }
+ async function cancelBuild(){
+  if(!job||!['queued','building'].includes(job.status)||admission.current||!active||!foreground())return;
+  admission.current=true;setBusy(true);setFailure('');
+  const ownedEpoch=epoch.current;
+  const current=()=>mounted.current&&epoch.current===ownedEpoch&&foreground();
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+  try{
+   const token=await credential();if(!current())return;
+   const response=await fetch(`${backend.endpoint}/v1/updates/${encodeURIComponent(job.id)}/cancel`,{method:'POST',headers:{Authorization:'Bearer '+token,'x-bob-backend':backend.backendId},signal:controller.signal});
+   if(!current())return;
+   if(!response.ok)throw Error(`Cancel unavailable (${response.status})`);
+   onRefresh();
+  }catch{if(current())setFailure('Could not cancel build. Check status and try again.');}
+  finally{clearTimeout(timeout);admission.current=false;if(mounted.current)setBusy(false);}
+ }
+ async function queue(target:'android'|'all'|'backend'){
+  const allowed=target==='backend'?serviceAvailable:canBuild;
+  if(!active||!foreground()||!loaded||!allowed||admission.current||downloading||job||request&&!retryable(request))return;
   admission.current=true;setBusy(true);setFailure('');
   const ownedScope=artifactScope,ownedEpoch=epoch.current;
-  const current=()=>mounted.current&&scope.current===ownedScope&&epoch.current===ownedEpoch&&foreground()&&capability.current.queue;
+  const current=()=>mounted.current&&scope.current===ownedScope&&epoch.current===ownedEpoch&&foreground()&&(target==='backend'?capability.current.backendQueue:capability.current.queue);
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
   let persisted=false;
   try{
@@ -149,6 +172,11 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
    const token=await credential();if(!current())return;
    const response=await fetch(`${backend.endpoint}/v1/updates`,{method:'POST',headers:{Authorization:'Bearer '+token,'x-bob-backend':backend.backendId,'content-type':'application/json'},body:JSON.stringify(value),signal:controller.signal});
    if(!current())return;
+   if(response.status>=400&&response.status<500){
+    await AsyncStorage.removeItem(key).catch(()=>{});
+    if(mounted.current){setRequest(undefined);setFailure(`Update request rejected (HTTP ${response.status}).`);}
+    return;
+   }
    if(!response.ok)throw Error('rejected');onRefresh();
   }catch{if(current())setFailure(persisted?'':'Could not save the build request. No build was sent.');}
   finally{clearTimeout(timeout);admission.current=false;if(mounted.current)setBusy(false);}
@@ -176,11 +204,14 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
   return state?.androidBuild?.configured===false?'App builds not configured':'No app update available';
  })();
  const identity=unavailable?`unavailable:${unavailable}`:showBuildFailure?`failed:${failed!.id}`:installedNotice?`installed:${installVersion}`:versionUnavailable?'version-unavailable':newer?`${artifactScope}:${downloadState}`:'';
- const working=!!job||!!request||busy||downloading;
+ const working=!!job||busy||downloading;
+ // Keep the recovery action visible for a previously active build without
+ // presenting cached or unconfirmed status as work happening right now.
+ const needsRecovery=!!request||!!unavailable&&!!lastActiveJob;
  // Dismissal belongs to the terminal receipt, not to a later explicit attempt.
  useEffect(()=>{if(working&&dismissed){setDismissed('');void AsyncStorage.removeItem(`build-dismissed:${backend.backendId}`).catch(()=>{});}},[working,dismissed,backend.backendId]);
  const restoringDismissedArtifact=!working&&downloadState==='checking'&&dismissed.startsWith(`${artifactScope}:`);
- const hasUpdateContext=working||newer||success||!!failed||versionUnavailable;
+ const hasUpdateContext=working||needsRecovery||newer||success||!!failed||versionUnavailable;
  const visible=active&&loaded&&!restoringDismissedArtifact&&(working||!!focus||(hasUpdateContext&&dismissed!==identity));
  const close=()=>{setOpen(false);onDismiss();};
  const dismiss=()=>{if(working)return;setDismissed(identity);void AsyncStorage.setItem(`build-dismissed:${backend.backendId}`,identity).catch(()=>{});if(installedNotice)void AsyncStorage.removeItem(`pending-install:${backend.backendId}`).catch(()=>{});close();};
@@ -199,23 +230,33 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  useLayoutEffect(()=>()=>onIndicatorChange?.(undefined),[onIndicatorChange]);
  return <>
   <UpdatePopover visible={popoverVisible} status={status} mode={popoverMode} onClose={close} keyboardInset={keyboardInset} acknowledge={!working&&terminal&&identity?{label:installedNotice?'Acknowledge update':'Dismiss update',onPress:dismiss}:undefined}>
-   {!!unavailable&&<Text style={s.text}>{state?.enabled===false?'Set up supervised updates on the backend with bob updates install --help.':state?.supervisorOnline===false&&!error?'Check the backend update service. Build and install are paused.':'Last known status may be stale. Check again before building or installing.'}</Text>}
+   {!!unavailable&&<Text style={s.text}>{error?updateStatusHint(error):state?.enabled===false?'Set up supervised updates on the backend with bob updates install --help.':state?.supervisorOnline===false?'Check the backend update service. Build and install are paused.':'Checking for the latest status before building or installing.'}</Text>}
+   {!!unavailable&&!!lastActiveJob&&<Text style={s.text}>A build was active at the last successful check. Its current status is unknown.</Text>}
    {!unavailable&&versionUnavailable&&<Text style={s.text}>Fully close and reopen Bob to read the installed app version. Installation is paused.</Text>}
    {!unavailable&&!!stageDetail&&<Text style={s.text}>{stageDetail}</Text>}
    {!unavailable&&!!request&&<Text style={s.text}>{retryable(request)?'Check for the recorded result first. Retry only resends this same request ID.':'This request is retained and will not be resent here. Check its recorded result.'}</Text>}
-   {!unavailable&&showBuildFailure&&<Text style={s.text}>{(failed!.error??failed!.stage).slice(0,260)}</Text>}
+   {!unavailable&&showBuildFailure&&<Text style={s.text}>{(failed!.error??failed!.stage).replace(/;\s*private build log:.*$/i,'').slice(0,260)}</Text>}
    {!unavailable&&!job&&!request&&!showBuildFailure&&newer&&downloadState==='failed'&&<Text style={s.text}>Download or verification stopped. Nothing was installed; no automatic retry.</Text>}
    {!unavailable&&!job&&!request&&!showBuildFailure&&newer&&['checking','unknown'].includes(downloadState)&&<Text style={s.text}>Downloaded update status is not confirmed. Check again; nothing will be downloaded automatically.</Text>}
 
    {!!failure&&failure!==status&&<Text accessibilityRole="alert" style={s.text}>{failure}</Text>}
    {installable&&['idle','ready','failed'].includes(downloadState)&&action(downloadState==='ready'?`Install ${apk!.versionName}`:downloadState==='failed'?'Retry download':`Download ${apk!.versionName}`,()=>void install(),busy||downloading,true,downloadState==='ready'?'Install':downloadState==='failed'?'Retry download':'Download')}
+   {!!job&&['queued','building'].includes(job.status)&&action('Cancel build',()=>void cancelBuild(),busy)}
    {(!!unavailable||!!request||showBuildFailure||!job&&!request&&newer&&['checking','unknown'].includes(downloadState))&&action('Check status',()=>void checkStatus(),busy)}
    {focus&&<>
     {state?.androidBuild?.configured===false&&<Text style={s.text}>App build/signing prerequisites are not configured on this backend.</Text>}
-    {request?action('Retry same build request',()=>void queue('android'),!loaded||!canBuild||busy||downloading||!!job||!retryable(request)): <>{action('Build app',()=>void queue('android'),!loaded||!canBuild||busy||downloading||!!job)}{action('Build app and backend',()=>void queue('all'),!loaded||!canBuild||busy||downloading||!!job)}</>}
+    {request?<>{action('Retry same build request',()=>void queue(request.target),!loaded||!(request.target==='backend'?serviceAvailable:canBuild)||busy||downloading||!!job||!retryable(request))}{action('Clear request',()=>void clearRequest(),busy)}</>:<>{action('Update backend',()=>void queue('backend'),!loaded||!serviceAvailable||busy||downloading||!!job)}{action('Build app',()=>void queue('android'),!loaded||!canBuild||busy||downloading||!!job)}{action('Build app and backend',()=>void queue('all'),!loaded||!canBuild||busy||downloading||!!job)}</>}
    </>}
   </UpdatePopover>
  </>;
+}
+function updateStatusHint(error:string):string{
+ const status=/^Build status unavailable \(([1-5]\d\d)\)$/.exec(error)?.[1];
+ if(status==='401'||status==='403'||status==='409')return `The workstation rejected this update check (HTTP ${status}). Check the workstation connection in Settings.`;
+ if(status)return `The workstation returned HTTP ${status}. Check status before building or installing.`;
+ if(error==='Build status request timed out')return 'The update check timed out. Check status again before building or installing.';
+ if(error==='Pairing credential unavailable')return 'The phone could not read its pairing credential. Reopen Bob and check status again.';
+ return 'The phone could not read the workstation’s update status. Check the connection and try again.';
 }
 function pillLabel(state:UpdateIndicatorState):string{
  const lower=state.status.toLowerCase();
