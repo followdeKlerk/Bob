@@ -9,7 +9,6 @@ jest.mock('uuid',()=>({v4:()=> '00000000-0000-4000-8000-000000000001'}));
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 const storage:Record<string,string>={};
 jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(async(key:string)=>storage[key]??null),setItem:jest.fn(async(key:string,value:string)=>{storage[key]=value;}),removeItem:jest.fn(async(key:string)=>{delete storage[key];})}));
-jest.mock('../components/model-picker',()=>({ModelPicker:()=>null}));
 const press=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onPress==='function')[0].props.onPress();
 const input=(tree:Renderer.ReactTestRenderer,label:string,value:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onChangeText==='function')[0].props.onChangeText(value);
 const wrap=(node:React.ReactNode)=><ThemeContext.Provider value={{scheme:'dark',colors:tokens.dark.colors,shadows:tokens.dark.shadows} as any}>{node}</ThemeContext.Provider>;
@@ -93,4 +92,84 @@ test('Bob editor displays and saves soul.md without the picture-sizing paragraph
   expect(request).toHaveBeenCalledWith('agent-profiles/bob-soul','PATCH',{expectedHash:hash,text:'Updated soul instructions'});
   expect(request).not.toHaveBeenCalledWith('agent-profiles/bob-photo',expect.anything(),expect.anything());
  }finally{if(tree)await act(async()=>tree.unmount());}
+});
+
+const routeProfile={id:'route-agent',revision:4,archived:false,updatedAt:1,name:'Route agent',purpose:'Review code',instructions:'Keep this draft',wisp:{variant:'classic',palette:'sage'},route:{provider:'openai',model:'saved-model',reasoning:'medium'}};
+const routeCatalog=[{provider:'openai',modelId:'saved-model',name:'Saved model',available:true,thinkingLevels:['low','medium','high']},{provider:'other',modelId:'new-model',name:'New model',available:true,thinkingLevels:['off','high']},{provider:'locked',modelId:'locked-model',name:'Locked model',available:false,thinkingLevels:['off']}];
+const control=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onPress==='function')[0];
+const screenText=(tree:Renderer.ReactTestRenderer)=>tree.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ');
+
+test('carousel saved-editor Model and Thinking dropdowns stay in one native Modal, save the route and reset to workstation default',async()=>{
+ const {AgentCarousel}=require('../components/agent-carousel');const {Modal,StyleSheet}=require('react-native');
+ let persisted={...routeProfile};
+ const request=jest.fn(async(path:string,method:string,body?:any)=>{if(path==='models')return routeCatalog;if(method==='PATCH'){persisted={...persisted,...body.value,revision:persisted.revision+1};return {profile:persisted};}return {profiles:[persisted]};});
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(wrap(<AgentCarousel visible scopeKey="route-carousel" request={request} onStart={()=>{}} onNewBob={()=>{}}/>));});
+ try{
+  await act(async()=>control(tree,'Start new session with Route agent').props.onLongPress());
+  expect(tree.root.findAllByType(Modal)).toHaveLength(1);
+  await act(async()=>press(tree,'Advanced'));
+  expect(request).toHaveBeenCalledWith('models','GET');
+  expect(screenText(tree)).toContain('Saved model (openai)');expect(screenText(tree)).toContain('Medium');
+  act(()=>press(tree,'Agent model'));expect(control(tree,'Agent model').props.accessibilityState.expanded).toBe(true);
+  const alert=jest.spyOn(require('react-native').Alert,'alert');
+  try{act(()=>tree.root.findByType(Modal).props.onRequestClose());expect(control(tree,'Agent model').props.accessibilityState.expanded).toBe(false);expect(alert).not.toHaveBeenCalled();}finally{alert.mockRestore();}
+  act(()=>press(tree,'Agent model'));
+  expect(control(tree,'Saved model (openai) · saved-model').props.accessibilityState.checked).toBe(true);
+  expect(control(tree,'Locked model (locked) · locked-model')).toBeUndefined();
+  act(()=>input(tree,'Search agent models','other'));expect(control(tree,'Saved model (openai) · saved-model')).toBeUndefined();
+  act(()=>press(tree,'New model (other) · new-model'));
+  expect(screenText(tree)).toContain('Model default');
+  act(()=>press(tree,'Agent thinking'));
+  expect(control(tree,'Medium thinking')).toBeUndefined();
+  const high=control(tree,'High thinking');expect(StyleSheet.flatten(high.props.style).minHeight).toBe(48);
+  act(()=>press(tree,'High thinking'));expect(tree.root.findAllByType(Modal)).toHaveLength(1);
+  await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenCalledWith('agent-profiles/route-agent','PATCH',{expectedRevision:4,value:expect.objectContaining({route:{provider:'other',model:'new-model',reasoning:'high'},instructions:'Keep this draft'})});
+  await act(async()=>control(tree,'Start new session with Route agent').props.onLongPress());await act(async()=>press(tree,'Advanced'));
+  act(()=>press(tree,'Use workstation default'));await act(async()=>press(tree,'Save'));
+  const resets=request.mock.calls.filter(call=>call[1]==='PATCH');
+  expect(resets[1]).toEqual(['agent-profiles/route-agent','PATCH',{expectedRevision:5,value:expect.objectContaining({route:undefined})}]);
+  expect(JSON.stringify(resets[1][2])).not.toContain('"route"');
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('catalog failure, malformed retry and unavailable saved route preserve the editor draft',async()=>{
+ let reads=0;const request=jest.fn(async(path:string,method:string,body?:any)=>{if(path==='models'){if(++reads===1)throw Error('catalog offline');if(reads===2)return {models:routeCatalog};return [routeCatalog[1]];}if(method==='PATCH')return {profile:{...routeProfile,...body.value}};return {profiles:[routeProfile]};});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="route-errors" initialEditor="route-agent" request={request} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});
+ try{
+  act(()=>input(tree,'Instructions','Draft survives catalog errors'));await act(async()=>press(tree,'Advanced'));
+  expect(screenText(tree)).toContain('catalog offline');expect(control(tree,'Agent model').props.disabled).toBe(true);
+  await act(async()=>press(tree,'Retry loading models'));expect(screenText(tree)).toContain('Invalid model catalog response');
+  await act(async()=>press(tree,'Retry loading models'));expect(screenText(tree)).toContain('Saved model is unavailable');
+  await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenLastCalledWith('agent-profiles/route-agent','PATCH',{expectedRevision:4,value:expect.objectContaining({route:routeProfile.route,instructions:'Draft survives catalog errors'})});
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('loading catalog cannot mutate a reset draft and a response from a closed selector is ignored',async()=>{
+ let finish!:(value:unknown)=>void;const pending=new Promise(resolve=>{finish=resolve;});
+ const request=jest.fn(async(path:string,method:string,body?:any)=>path==='models'?pending:method==='PATCH'?{profile:{...routeProfile,...body.value}}:{profiles:[routeProfile]});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="route-loading" initialEditor="route-agent" request={request} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});
+ try{
+  await act(async()=>press(tree,'Advanced'));expect(tree.root.findAllByProps({accessibilityLabel:'Loading agent models'}).length).toBeGreaterThan(0);
+  expect(control(tree,'Agent model').props.disabled).toBe(true);
+  act(()=>press(tree,'Use workstation default'));act(()=>press(tree,'Hide advanced'));
+  await act(async()=>finish(routeCatalog));await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenLastCalledWith('agent-profiles/route-agent','PATCH',{expectedRevision:4,value:expect.objectContaining({route:undefined})});
+ }finally{await act(async()=>tree.unmount());}
+});
+
+
+test('empty authenticated catalog offers retry and keeps workstation default explicit',async()=>{
+ let reads=0;const request=jest.fn(async(path:string)=>path==='models'?(++reads===1?[]:routeCatalog):{profiles:[]});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="route-empty" initialEditor="create" request={request} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});
+ try{
+  await act(async()=>press(tree,'Advanced'));expect(screenText(tree)).toContain('No available models');expect(control(tree,'Agent thinking').props.disabled).toBe(true);
+  await act(async()=>press(tree,'Reload available models'));act(()=>press(tree,'Agent model'));
+  expect(control(tree,'Workstation default').props.accessibilityState.checked).toBe(true);
+  act(()=>press(tree,'Saved model (openai) · saved-model'));act(()=>press(tree,'Agent thinking'));act(()=>press(tree,'High thinking'));
+  act(()=>press(tree,'Agent thinking'));act(()=>press(tree,'Model default'));expect(screenText(tree)).toContain('Model default');
+  act(()=>press(tree,'Agent model'));act(()=>press(tree,'Workstation default'));expect(control(tree,'Agent thinking').props.disabled).toBe(true);
+ }finally{await act(async()=>tree.unmount());}
 });

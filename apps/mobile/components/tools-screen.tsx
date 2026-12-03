@@ -17,7 +17,10 @@ export class ToolsPresentationCache {
  private scope='';private items=new Map<string,unknown>();
  forScope(scope:string){if(this.scope!==scope){this.scope=scope;this.items=new Map();}return this.items;}
 }
+export type ToolsPage='modules'|'connections'|'skills';
 export type ToolsScreenProps={
+ page?:ToolsPage;
+ onPageChange?:(page:ToolsPage)=>void;
  presentation?:ToolsPresentationCache;
  backendId:string;workstationName:string;conversationId?:number;conversationTitle?:string;
  scopeKey:string;active:boolean;readOnly:boolean;
@@ -119,7 +122,7 @@ function useResource<T>(path:string,parse:(value:unknown)=>T[],request:ToolsScre
  return {...state,load};
 }
 type Confirmation={anchor:string;title:string;message:string;run:()=>void};
-function ToolsContent({backendId,workstationName,conversationId,conversationTitle,readOnly,request,onAskBob,onOpenSkills,cached}:ToolsScreenProps&{cached:Map<string,unknown>}){
+function ToolsContent({backendId,workstationName,conversationId,conversationTitle,readOnly,request,onAskBob,onOpenSkills,page:controlledPage,onPageChange,cached}:ToolsScreenProps&{cached:Map<string,unknown>}){
  const s=useThemedValue(styles),{colors}=useTheme();
  const alive=useRef(true);
  useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;confirmationRef.current=undefined;};},[]);
@@ -130,7 +133,9 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
  const connections=useResource('mcp-connections',parseConnections,request,alive,connectionOwner,cached);
  const owners={modules:moduleOwner,connections:connectionOwner};
  const blocked=(kind:'modules'|'connections')=>{const owner=owners[kind],resource=kind==='modules'?modules:connections;return owner.getSnapshot().phase!=='idle'||resource.revision!==owner.getSnapshot().revision;};
- const [page,setPage]=useState<'modules'|'connections'>('modules');
+ const [localPage,setPage]=useState<ToolsPage>('modules');
+ const selectedPage=controlledPage??localPage;
+ const page=selectedPage==='skills'&&(readOnly||!onOpenSkills)?'modules':selectedPage;
  const pageVisit=useRef(0),visit=pageVisit.current;
  const [openModule,setOpenModule]=useState<string>(),[openConnection,setOpenConnection]=useState<string>();
  const [help,setHelp]=useState(false),[draft,setDraft]=useState<Draft>(),[formError,setFormError]=useState('');
@@ -141,7 +146,7 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
  const currentVisit=()=>alive.current&&visit===pageVisit.current;
  const canAct=()=>currentVisit()&&!readOnly&&!confirmationRef.current;
  const cancel=()=>{confirmationRef.current=undefined;if(alive.current)setConfirmation(undefined);};
- const selectPage=(next:'modules'|'connections'|'skills')=>{if(!currentVisit())return;if(next==='skills'){if(!readOnly&&onOpenSkills){cancel();onOpenSkills();}return;}if(next===page)return;++pageVisit.current;cancel();setPage(next);};
+ const selectPage=(next:'modules'|'connections'|'skills')=>{if(!currentVisit())return;if(next===page||next==='skills'&&(readOnly||!onOpenSkills))return;++pageVisit.current;cancel();setPage(next);onPageChange?.(next);if(next==='skills')onOpenSkills?.();};
  const confirm=(anchor:string,title:string,message:string,run:()=>void)=>{if(!canAct())return;const next={anchor,title,message,run};confirmationRef.current=next;setConfirmation(next);};
  const refresh=async(kind:'modules'|'connections')=>{
   if(!alive.current||busyRef.current.has(kind)||confirmationRef.current)return;
@@ -231,7 +236,7 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
   if(!canAct()||blocked('connections'))return;
   setFormError('');setDraft(item?{id:item.id,endpoint:item.endpoint,tools:item.allowedTools.join('\n'),enabled:item.enabled,original:item}:{id:'',endpoint:'',tools:'',enabled:false});
  };
- const controlsOff=readOnly||!!busy[page]||!!confirmation;
+ const controlsOff=readOnly||(page!=='skills'&&!!busy[page])||!!confirmation;
  const notice=(kind:'modules'|'connections')=>{
   const write=kind==='modules'?moduleWrite:connectionWrite;
   const shared=write.phase==='pending'?'A change request is still pending. Its outcome is unknown; refreshing cannot permit another write yet.':write.phase==='reserved'?'A change is being prepared.':write.phase==='reconcile'?'The transport request has settled, but its outcome is not confirmed. Refresh before another change.':blocked(kind)&&!(kind==='modules'?modules:connections).loading?'Refresh to read the latest configuration before another change.':undefined;
@@ -310,10 +315,10 @@ function ToolsContent({backendId,workstationName,conversationId,conversationTitl
     {confirmationPanel('editor')}
    </View>}
   </View>}
-  <View style={s.section}>
+  {page!=='skills'&&<View style={s.section}>
    <View style={s.actions}>{action(help?'Close adding tools help':'Adding tools',()=>{if(alive.current)setHelp(!help);},!!confirmation)}</View>
    {help&&<View style={s.details}><Text typography="ui" style={s.caption}>MCP connects an external service using an HTTPS endpoint and exact tool permissions. Trusted custom extensions add backend code and require owner-managed installation; they are not sandboxed. Neither option is installed or enabled by opening a setup draft.</Text>{onAskBob&&!readOnly&&action('Ask Bob about adding tools',()=>{if(canAct())onAskBob();},controlsOff)}</View>}
-  </View>
+  </View>}
  </View>;
 }
 const styles=themed(({colors,menuChrome})=>StyleSheet.create({

@@ -7,6 +7,7 @@ import * as Keychain from 'react-native-keychain';
 import {AgentsScreen} from '../components/agents-screen';
 import {ChatNavigation} from '../components/chat-navigation';
 import {ToolsScreen} from '../components/tools-screen';
+import {SectionHeading,SectionViewport} from '../components/section-ui';
 import App from '../App';
 
 jest.mock('react-native-get-random-values',()=>({}));
@@ -76,5 +77,76 @@ test('actual App Tools route exposes Extensions and MCP tabs and auto-detects dy
   expect(tools().findAllByProps({accessibilityLabel:'Details for MCP server github-mcp'}).length).toBeGreaterThan(0);
   expect(allText(tools())).toContain('Disabled · 1 allowed tool');
   expect(fetcher.mock.calls.filter(([,init])=>init?.method&&init.method!=='GET')).toHaveLength(0);
+ }finally{if(tree)await act(async()=>tree.unmount());}
+});
+
+test('Skills is an inline Tools tab through search, edit/save, refresh, peer switches and editor/Tools Back',async()=>{
+ const backend={backendId:'22222222-2222-4222-8222-222222222222',endpoint:'https://test.ts.net',name:'Skills workstation'};
+ await AsyncStorage.setItem('backends',JSON.stringify([backend]));
+ await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
+ (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
+ NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};
+ NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
+ const original={description:'Review database migrations safely',markdown:'# Review',enabled:true};
+ let releaseLibrary!:()=>void;let firstLibraryRead=true;
+ let library={instructions:'',templates:{},skills:{'migration-review':original,'release-notes':{description:'Summarize shipped changes',markdown:'# Release',enabled:false}}};
+ const fetcher=jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any,init?:RequestInit)=>{
+  const url=String(input);
+  if(url.endsWith('/library')&&init?.method==='PATCH'){
+   const change=JSON.parse(init.body as string);library={...library,skills:{...library.skills,[change.name]:change.value}};
+   return {ok:true,status:200,json:async()=>({persisted:true})} as Response;
+  }
+  if(url.endsWith('/library')&&firstLibraryRead){firstLibraryRead=false;await new Promise<void>(resolve=>{releaseLibrary=resolve;});}
+  const data=url.endsWith('/library')?library:url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Skills tab chat'}}]}:url.endsWith('/updates')?{enabled:false}:[];
+  return {ok:true,status:200,json:async()=>data} as Response;
+ });
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<App/>);});await openTools(tree);
+  const tools=activeRoot(tree).findByType(ToolsScreen);
+  const body=activeRoot(tree).findByProps({testID:'section-body'});
+  const assertTools=()=>{
+   expect(activeRoot(tree).findByType(ToolsScreen)).toBe(tools);
+   expect(tools.props.active).toBe(true);
+   expect(activeRoot(tree).findByProps({testID:'section-body'})).toBe(body);
+   expect(activeRoot(tree).findAllByType(SectionViewport)).toHaveLength(1);
+   expect(activeRoot(tree).findByType(SectionHeading).props.title).toBe('Tools');
+   expect(allText(activeRoot(tree))).toContain('Tools');
+  };
+  const selected=(label:string)=>tools.findAll(node=>node.props.accessibilityLabel===label&&node.props.accessibilityState?.selected===true).length>0;
+  await press(tools,'Skills');assertTools();expect(selected('Skills')).toBe(true);
+  expect(allText(activeRoot(tree))).toContain('Loading skills…');
+  expect(activeRoot(tree).findAllByProps({testID:'section-loading-overlay'})).toHaveLength(0);
+  await press(tools,'MCP');assertTools();expect(selected('MCP')).toBe(true);
+  await act(async()=>releaseLibrary());assertTools();expect(selected('MCP')).toBe(true);
+  await press(tools,'Skills');assertTools();expect(selected('Skills')).toBe(true);
+  expect(allText(activeRoot(tree))).toContain(original.description);
+  expect(allText(activeRoot(tree))).toContain('Summarize shipped changes');
+  const search=activeRoot(tree).findByProps({accessibilityLabel:'Search installed skills'});
+  act(()=>search.props.onChangeText('database'));
+  expect(activeRoot(tree).findAllByProps({testID:'library-skill-release-notes'})).toHaveLength(0);
+  await press(activeRoot(tree),'Edit skill migration-review');assertTools();expect(selected('Skills')).toBe(true);
+  const markdown=activeRoot(tree).findByProps({accessibilityLabel:'Skill Markdown'});
+  act(()=>markdown.props.onChangeText('# Review\nCheck rollback safety'));
+  await press(activeRoot(tree),'Refresh library');assertTools();
+  expect(activeRoot(tree).findByProps({accessibilityLabel:'Skill Markdown'})).toBe(markdown);
+  expect(markdown.props.value).toBe('# Review\nCheck rollback safety');
+  await press(activeRoot(tree),'Save skill');
+  const writes=fetcher.mock.calls.filter(([,init])=>init?.method==='PATCH');
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0][1]!.body as string)).toEqual({field:'skill',name:'migration-review',expected:original,value:{...original,markdown:'# Review\nCheck rollback safety'}});
+  expect(allText(activeRoot(tree))).toContain('Saved and checked.');
+  await press(activeRoot(tree),'Back to previous menu');assertTools();expect(selected('Skills')).toBe(true);
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Skill Markdown'})).toHaveLength(0);
+  expect(search.props.value).toBe('database');
+  await press(tools,'MCP');assertTools();expect(selected('MCP')).toBe(true);
+  expect(tools.findAll(node=>node.type===View&&node.props.testID==='tools-connections')).toHaveLength(1);
+  await press(tools,'Extensions');assertTools();expect(selected('Extensions')).toBe(true);
+  await press(tools,'Skills');assertTools();expect(selected('Skills')).toBe(true);
+  expect(activeRoot(tree).findByProps({accessibilityLabel:'Search installed skills'})).toBe(search);
+  expect(search.props.value).toBe('database');
+  await press(activeRoot(tree),'Back to previous menu');
+  expect(activeRoot(tree).findAllByType(ToolsScreen)).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({testID:'section-overlay'})).toHaveLength(0);
  }finally{if(tree)await act(async()=>tree.unmount());}
 });

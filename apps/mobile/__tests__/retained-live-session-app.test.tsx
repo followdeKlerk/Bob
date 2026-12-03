@@ -1033,16 +1033,20 @@ test('Skills reopen reuses one library read; mutation and explicit refresh each 
   await navigateTo(app.tree,'Tools');
   await act(async()=>button(root,'Skills').props.onPress());
   expect(root.findByProps({accessibilityLabel:'Search installed skills'})).toBeDefined();
-  await act(async()=>button(root,'Back to previous menu').props.onPress());
+  const tools=root.findByType(ToolsScreen);
+  await act(async()=>button(root,'MCP').props.onPress());
   await act(async()=>button(root,'Skills').props.onPress());expect(requests).toEqual(['GET']);
-  await act(async()=>button(root,'Back to previous menu').props.onPress());
+  await act(async()=>button(root,'Extensions').props.onPress());
   await act(async()=>button(root,'Skills').props.onPress());expect(requests).toEqual(['GET']);
+  expect(root.findByType(ToolsScreen)).toBe(tools);expect(tools.props.page).toBe('skills');
   expect(root.findAllByProps({testID:'section-loading-overlay'})).toHaveLength(0);
   await act(async()=>button(root,'New skill').props.onPress());
   await act(async()=>{root.findByProps({accessibilityLabel:'Skill name'}).props.onChangeText('example');root.findByProps({accessibilityLabel:'Skill Markdown'}).props.onChangeText('Updated skill');});
   await act(async()=>button(root,'Save skill').props.onPress());expect(requests).toEqual(['GET','PATCH','GET']);
   await act(async()=>button(root,'Back to previous menu').props.onPress());
-  await act(async()=>button(root,'Back to previous menu').props.onPress());await act(async()=>button(root,'Skills').props.onPress());
+  await act(async()=>button(root,'Back to previous menu').props.onPress());
+  expect(root.findAllByType(ToolsScreen)).toHaveLength(0);
+  await navigateTo(app.tree,'Tools');await act(async()=>button(root,'Skills').props.onPress());
   expect(button(root,'Edit skill example')).toBeDefined();expect(requests).toEqual(['GET','PATCH','GET']);
   await act(async()=>button(root,'Refresh library').props.onPress());expect(requests).toEqual(['GET','PATCH','GET','GET']);
   await navigateTo(app.tree,'Chat');expect(draft(root)).toBe(editor);expect(editor.props.value).toBe('Keep my composer');expect(list(root)).toBe(history);expect(app.latest(a)).toBe(stream);expect(stream.close).not.toHaveBeenCalled();
@@ -1090,14 +1094,22 @@ test('library in-flight dedup survives route races, offline retry and backend sw
   const first=activeHost(app.tree);await navigateTo(app.tree,'Tools');await act(async()=>button(first,'Skills').props.onPress());
   expect(reads.a).toBe(1);expect(button(first,'Retry loading')).toBeDefined();offline=false;
   await act(async()=>button(first,'Retry loading').props.onPress());expect(reads.a).toBe(2);
-  expect(first.findAllByProps({testID:'section-loading-overlay'}).length).toBeGreaterThan(0);
-  await act(async()=>button(first,'Back to previous menu').props.onPress());await act(async()=>button(first,'Skills').props.onPress());expect(reads.a).toBe(2);
+  // Loading belongs to the inline tab, never an overlay that removes Tools.
+  const tools=first.findByType(ToolsScreen);
+  expect(tools.props.page).toBe('skills');expect(tools.props.active).toBe(true);
+  expect(first.findAllByType(NativeText).some(node=>node.props.children==='Loading skills…')).toBe(true);
+  expect(first.findAllByProps({testID:'section-loading-overlay'})).toHaveLength(0);
+  await act(async()=>button(first,'MCP').props.onPress());expect(tools.props.page).toBe('connections');
+  await act(async()=>button(first,'Skills').props.onPress());expect(reads.a).toBe(2);
+  expect(first.findByType(ToolsScreen)).toBe(tools);expect(tools.props.page).toBe('skills');
   await switchBackend(app.tree,b);const second=activeHost(app.tree);await navigateTo(app.tree,'Tools');await act(async()=>button(second,'Skills').props.onPress());
   expect(reads.b).toBe(1);expect(button(second,'Edit skill B skill')).toBeDefined();
   await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'A only',templates:{},skills:{'A skill':{description:'A',markdown:'A',enabled:true}}})} as Response));release=undefined;
   expect(activeHost(app.tree)).toBe(second);expect(button(second,'Edit skill B skill')).toBeDefined();
+  expect(second.findAllByProps({accessibilityLabel:'Edit skill A skill'})).toHaveLength(0);
   await switchBackend(app.tree,a);await navigateTo(app.tree,'Tools');await act(async()=>button(first,'Skills').props.onPress());
   expect(reads.a).toBe(2);expect(button(first,'Edit skill A skill')).toBeDefined();
+  expect(first.findAllByProps({accessibilityLabel:'Edit skill B skill'})).toHaveLength(0);
  }finally{if(release)await act(async()=>release!({ok:true,status:200,json:async()=>({instructions:'cleanup',templates:{},skills:{}})} as Response));await app.close();}
 });
 
@@ -1304,10 +1316,16 @@ test('skill save and archive use exact reviewed values; failed readback preserve
   failRead=true;await act(async()=>button(root,'Save skill').props.onPress());
   expect(writes).toEqual([{field:'skill',name:'example',expected:before,value:{...before,markdown:'Edited skill'}}]);
   expect(root.findByProps({accessibilityLabel:'Skill Markdown'}).props.value).toBe('Edited skill');expect(button(root,'Save skill').props.disabled).toBe(true);
-  await act(async()=>button(root,'Refresh library').props.onPress());await act(async()=>button(root,'Continue editing skill').props.onPress());
-  expect(root.findByProps({accessibilityLabel:'Skill Markdown'}).props.value).toBe('Edited skill');expect(button(root,'Save skill').props.disabled).toBe(false);
+  const skillEditor=root.findByProps({accessibilityLabel:'Skill Markdown'});
+  await act(async()=>button(root,'Refresh library').props.onPress());
+  expect(root.findByProps({accessibilityLabel:'Skill Markdown'})).toBe(skillEditor);
+  expect(root.findByType(ToolsScreen).props.page).toBe('skills');
+  expect(skillEditor.props.value).toBe('Edited skill');expect(button(root,'Save skill').props.disabled).toBe(false);
+  expect(writes).toHaveLength(1);
   // Re-open authoritative saved skill before destructive archive: the old base
   // remains stale after uncertainty, rather than silently authorizing overwrite.
+  await act(async()=>button(root,'Back to previous menu').props.onPress());
+  expect(root.findByType(ToolsScreen).props.page).toBe('skills');
   await act(async()=>button(root,'Edit skill example').props.onPress());
   act(()=>button(root,'Archive selected skill').props.onPress());expect(writes).toHaveLength(1);
   const confirm=alerts.mock.calls.at(-1)![2]!.find(item=>item.style==='destructive')!;await act(async()=>confirm.onPress!());

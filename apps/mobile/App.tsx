@@ -47,7 +47,7 @@ import {visualDisplayHeight} from './visual-display-capability';
 import {ThemeProvider} from './theme-provider';
 import {AppearanceSettings} from './components/appearance-settings';
 import {CacheSettings} from './components/cache-settings';
-import {ToolsScreen,ToolsPresentationCache} from './components/tools-screen';
+import {ToolsScreen,ToolsPresentationCache,type ToolsPage} from './components/tools-screen';
 import {SkillLibraryList} from './components/library-sections';
 import {cacheGeneration,readChatListCache,writeChatListCache} from './download-cache';
 import {SettingsHome} from './components/settings-home';
@@ -383,6 +383,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const windowSize = useWindowDimensions();
   const [visualWidth,setVisualWidth] = useState(0);
   const [sectionLoading,setSectionLoading]=useState(false),[sectionError,setSectionError]=useState(''),[modelLoading,setModelLoading]=useState(false);
+  const [toolsPage,setToolsPage]=useState<ToolsPage>('modules');
   const sectionRequest=useRef(0);
   const sectionTransport=JSON.stringify([backend?.backendId,backend?.endpoint,shell.connectionRevisions[backend?.backendId??'']??0]);
   const sectionOwner=useRef(sectionTransport);sectionOwner.current=sectionTransport;
@@ -475,6 +476,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   useEffect(()=>{if(view)startupVisit?.mark('snapshot-applied');},[startupVisit,view]);
   const readOnly=readOnlyProfile(conversationProfile.profile);
   const ordinaryChat=conversationProfile.known&&!readOnly;
+  const skillsAllowed=!chat||ordinaryChat;
+  const skillsVisible=screen==='Tools'&&toolsPage==='skills'&&skillsAllowed;
   useEffect(()=>{startupVisit?.begin('profile-known');if(conversationProfile.known)startupVisit?.mark('profile-known');if(ordinaryChat)startupVisit?.mark('profile-writable');},[startupVisit,conversationProfile.known,ordinaryChat]);
   useEffect(()=>{if(!active||screen!=='Chat'||!composerReady||!ordinaryChat)return;const frame=requestAnimationFrame(()=>{startupVisit?.mark('editor-ready');onEditorReady?.();});return()=>cancelAnimationFrame(frame);},[active,screen,composerReady,ordinaryChat,onEditorReady,startupVisit]);
   const readOnlyMessage=conversationReadOnlyMessage(conversationProfile.profile);
@@ -1036,7 +1039,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   useEffect(()=>shell.metadata.subscribe(event=>{if(event.scope===sectionTransport)agentOverview.retry();}),[sectionTransport,shell.metadata,agentOverview.retry]);
   function backSection(){
     Keyboard.dismiss();
-    if(screen==='Skills'&&skillEditing){skillEditorEpoch.current++;setSkillEditing(false);return;}
+    if(skillsVisible&&skillEditing){skillEditorEpoch.current++;setSkillEditing(false);return;}
     const parent=sectionTrail.current.pop()??'Agents';
     if(parent==='Chat'){showChat();return;}
     run(()=>openSection(parent,false));
@@ -1044,21 +1047,25 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   async function openSection(name: string,remember=true,refresh=false) {
     // Retired UI routes must not be revived by a stale navigation callback.
     if(name==='Prompts'||name==='Conversation settings')return;
+    // Keep legacy Skills callers, but resolve them to the inline Tools tab.
+    const needsLibrary=name==='Skills';
+    if(needsLibrary&&!skillsAllowed)return;
+    if(needsLibrary){name='Tools';setToolsPage('skills');}
+    else if(name==='Tools')setToolsPage('modules');
     if(remember&&name!==screen)sectionTrail.current.push(screen);
     const b=backend,transport=sectionTransport;
-    const needsLibrary=name==='Skills';
     if(refresh&&b&&needsLibrary)menuReads.invalidate(menuReadScope(b),'library');
     const cached=b&&needsLibrary?menuReads.peek(menuReadScope(b),'library'):undefined;
     const ticket=++sectionRequest.current;setSectionError('');setSectionLoading(needsLibrary&&!cached);
     if(cached){observeLibrary(cached);} // Local reopen paints without a loading frame.
-    setScreen(name);setDrawer(false);if(name==='Skills')setSkillEditing(false);
+    setScreen(name);setDrawer(false);if(needsLibrary&&!refresh)setSkillEditing(false);
     // Notes lives on a separately retained root plane. Publish its selection in
     // this tap transaction, not only after rendering the session-local screen.
     // Otherwise the native menu can finish exiting before that second commit,
     // exposing the old Chat for several frames (physical216, three repeats).
     if(name==='Notes'&&active)shell.reportVisible({scope:target?sessionKey(target):'',screen:name,drawer:false,ordinaryChat,child,activeAgentCount:activeAgents.length,requests:view?.docs['bob.phone-tools']?.requests});
     try{
-    if (name === 'Skills') {
+    if (needsLibrary) {
       const {value:l} = await readLibrary(b);
       if (!isVisible()||sectionOwner.current!==transport||sectionRequest.current!==ticket) return;
       observeLibrary(l);
@@ -1351,12 +1358,12 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       {screen!=='Terminal'&&screen!=='Schedules'&&screen!=='Chat'&&screen!=='Notes'&&screen!=='Workstations'&&screen!=='Agents'&&(
         <MenuTheme><MotionSurface transitionKey={screen} testID="section-overlay" style={[StyleSheet.absoluteFill,{backgroundColor:menuColors.background,zIndex:25,bottom:Math.max(0,keyboardInset-insets.bottom)}]}>
           <SectionViewport>
-          <SectionHeading title={screen==='Storage & cache'?'Caching':screen==='Skills'&&skillEditing?(skillName?'Edit skill':'New skill'):screen} subtitle={screen==='Skills'&&skillEditing?'Reusable instructions for Bob. Changes apply after saving.':undefined}/>
-          <SectionBody fadeTop={!['Voice','Phone & location','Connection','App & updates'].includes(screen)} footer={<SectionActions overlay onBack={backSection}>{screen==='Skills'&&<><RoundAction label="Refresh library" icon={RefreshCw} disabled={sectionLoading} onPress={()=>run(()=>openSection(screen,false,true))}/>{skillEditing&&<SectionAction text="Save" label="Save skill" primary disabled={libraryOps.blocked||sectionLoading} onPress={()=>run(async()=>{await saveLibrarySkill();})}/>}</>}</SectionActions>}>{clearance=>
+          <SectionHeading title={screen==='Storage & cache'?'Caching':screen}/>
+          <SectionBody fadeTop={!['Voice','Phone & location','Connection','App & updates'].includes(screen)} footer={<SectionActions overlay onBack={backSection}>{skillsVisible&&<><RoundAction label="Refresh library" icon={RefreshCw} disabled={sectionLoading} onPress={()=>run(()=>openSection('Skills',false,true))}/>{skillEditing&&<SectionAction text="Save" label="Save skill" primary disabled={libraryOps.blocked||sectionLoading} onPress={()=>run(async()=>{await saveLibrarySkill();})}/>}</>}</SectionActions>}>{clearance=>
           <ScrollView ref={sectionScroll} testID="section-body" style={{flex:1}} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} contentContainerStyle={[menuStyles.messages,{paddingTop:16,paddingHorizontal:16,paddingBottom:clearance+24,gap:16}]}>
 
-          {sectionLoading?<View testID="section-loading-overlay" style={{minHeight:160,alignItems:'center',justifyContent:'center',gap:12}}><ActivityIndicator color={menuColors.accent}/><Text typography="ui" style={menuStyles.caption}>Loading {screen.toLowerCase()}…</Text></View>:<>
-          {!!sectionError&&<View style={{gap:8}}><Text typography="ui" style={menuStyles.caption}>{sectionError}</Text><Button menu label="Retry loading" onPress={()=>run(()=>openSection(screen,false,true))}/></View>}
+          {sectionLoading&&screen!=='Tools'?<View testID="section-loading-overlay" style={{minHeight:160,alignItems:'center',justifyContent:'center',gap:12}}><ActivityIndicator color={menuColors.accent}/><Text typography="ui" style={menuStyles.caption}>Loading {screen.toLowerCase()}…</Text></View>:<>
+          {!!sectionError&&screen!=='Tools'&&<View style={{gap:8}}><Text typography="ui" style={menuStyles.caption}>{sectionError}</Text><Button menu label="Retry loading" onPress={()=>run(()=>openSection(screen,false,true))}/></View>}
           {screen === 'Todos' && <View>
             {(view?.docs['bob.todos']?.items ?? []).map((item: any, index: number) => <View key={index}>
               <Button menu label={`${item.done ? '✓' : '○'} ${item.text}`} onPress={() => run(async () => { const items = [...view!.docs['bob.todos'].items]; items[index] = { ...item, done: !item.done }; await request(`chats/${chat}/todos`, 'PUT', { items }); })} />
@@ -1365,8 +1372,9 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
             <TextInput typography="ui" accessibilityLabel="New todo" style={menuStyles.input} value={todoText} onChangeText={setTodoText} placeholder="Next task" placeholderTextColor={menuColors.muted} />
             <Button menu label="Add todo" disabled={!chat || !todoText.trim()} onPress={() => run(async () => { await request(`chats/${chat}/todos`, 'PUT', { items: [...(view?.docs['bob.todos']?.items ?? []), { text: todoText, done: false }] }); setTodoText(''); })} />
           </View>}
-          {screen==='Skills'&&!!libraryOps.message&&<Text typography="ui" accessibilityLiveRegion="polite" style={menuStyles.caption}>{libraryOps.message}</Text>}
           {screen === 'Tools' && backend && <ToolsScreen
+            page={toolsPage}
+            onPageChange={page=>{Keyboard.dismiss();skillEditorEpoch.current++;setToolsPage(page);if(page!=='skills'){sectionRequest.current++;setSectionLoading(false);setSectionError('');}}}
             presentation={toolsPresentation}
             backendId={backend.backendId}
             workstationName={workstationLabel(backend,backends)}
@@ -1383,11 +1391,16 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               setDraft(previous=>previous?`${previous}\n\n${prompt}`:prompt);showChat();
             }:undefined}
           />}
-          {screen === 'Skills' && !sectionError && (
-            <>
+          {screen==='Tools'&&<View testID="tools-skills" style={!skillsVisible?{display:'none'}:undefined}>
+            {skillsVisible&&sectionLoading&&<Text typography="ui" style={menuStyles.caption}>Loading skills…</Text>}
+            {skillsVisible&&!!sectionError&&<View style={{gap:8}}><Text typography="ui" style={menuStyles.caption}>{sectionError}</Text><Button menu label="Retry loading" onPress={()=>run(()=>openSection('Skills',false,true))}/></View>}
+            {skillsVisible&&!!libraryOps.message&&<Text typography="ui" accessibilityLiveRegion="polite" style={menuStyles.caption}>{libraryOps.message}</Text>}
+            {skillsAllowed&&!sectionError&&!!library&&<>
               <View testID="skill-library-list" style={skillEditing?{display:'none'}:undefined}><SkillLibraryList skills={library?.skills??{}} selected={skillName} onSelect={(name,value)=>{skillEditorEpoch.current++;libraryDrafts.editSkill(name,{...value,description:value.description??''});}} onNew={()=>{skillEditorEpoch.current++;libraryDrafts.newSkill();}}/></View>
               {!skillEditing&&(skillName||skillText)&&<Button menu label="Continue editing skill" onPress={()=>setSkillEditing(true)}/>}
               {skillEditing&&<View style={menuStyles.editorForm}>
+              <Text typography="ui" accessibilityRole="header" style={menuStyles.fieldLabel}>{skillName?'Edit skill':'New skill'}</Text>
+              <Text typography="ui" style={menuStyles.caption}>Reusable instructions for Bob. Changes apply after saving.</Text>
               <View style={menuStyles.field}>
                 <Text typography="ui" style={menuStyles.fieldLabel}>Name</Text>
                 <TextInput
@@ -1445,8 +1458,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
                 <Button menu label="Archive selected skill" disabled={!skillName||libraryOps.blocked||sectionLoading||libraryDrafts.skillBase?.name!==skillName} onPress={() => {const editor=skillEditorEpoch.current,name=skillName,base=libraryDrafts.skillBase;if(!base||libraryOps.blocked)return;Alert.alert('Archive this skill?', 'It will no longer appear in the active skill library. Your editor text will be retained. Bob can restore archived skills later.', [{text:'Cancel',style:'cancel'},{text:'Archive skill',style:'destructive',onPress:()=>{if(isVisible()&&skillEditorEpoch.current===editor)run(()=>changeLibrary({field:'skill',name,expected:base.value,value:null},()=>{if(skillEditorEpoch.current===editor)libraryDrafts.acknowledgeArchive(name);}));}}]);}} />
               </View>
               </View>}
-            </>
-          )}
+            </>}
+          </View>}
           {screen === 'Settings' && <>
             {readOnly&&<Text typography="ui" style={menuStyles.caption}>{readOnlyMessage}</Text>}
             <SettingsHome readOnly={readOnly} onOpen={name=>run(()=>openSection(name))}/>

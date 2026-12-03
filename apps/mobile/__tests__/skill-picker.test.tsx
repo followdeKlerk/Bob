@@ -80,29 +80,27 @@ test('native command rows filter and select like skills without submitting or ch
  await act(async()=>tree.unmount());
 });
 
-test('suggestions have a fixed heading and Cancel-left footer outside the scalable, unboxed results',async()=>{
+test('compact suggestions keep the dismiss action in the heading, clear of the scrollable rows',async()=>{
  const {Text:AppText}=require('../components/app-text');
- const {SectionActions}=require('../components/section-ui');
+ const onDismiss=jest.fn();
  let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<SkillPicker scope="layout" query="" loadLibrary={async()=>library} bottom={300} maxHeight={220} onSelect={()=>{}} onDismiss={()=>{}}/>);});
- const scroll=tree.root.findByType(ScrollView),footer=tree.root.findByType(SectionActions);
+ await act(async()=>{tree=Renderer.create(<SkillPicker scope="layout" query="" loadLibrary={async()=>library} bottom={300} maxHeight={220} onSelect={()=>{}} onDismiss={onDismiss}/>);});
+ const scroll=tree.root.findByType(ScrollView),heading=tree.root.findByProps({testID:'skill-picker-heading'});
  expect(scroll.findAllByProps({testID:'skill-picker-heading'})).toHaveLength(0);
- expect(scroll.findAllByType(SectionActions)).toHaveLength(0);
- expect(footer.findByProps({testID:'section-footer-leading'}).findAll(node=>node.props.accessibilityLabel==='Dismiss command suggestions').length).toBeGreaterThan(0);
- expect(footer.parent!.props.testID).toBe('section-footer-overlay');
- const before=StyleSheet.flatten(scroll.props.contentContainerStyle).paddingBottom;
- act(()=>footer.parent!.props.onLayout({nativeEvent:{layout:{height:144}}}));
- expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingBottom).toBeGreaterThan(before);
- expect(tree.root.findByType(ScrollView)).toBe(scroll);
+ expect(scroll.findAllByProps({accessibilityLabel:'Dismiss command suggestions'})).toHaveLength(0);
+ const dismiss=heading.findByProps({accessibilityLabel:'Dismiss command suggestions'});
+ expect(StyleSheet.flatten(dismiss.props.style)).toMatchObject({width:48,minHeight:48});
+ act(()=>dismiss.props.onPress());expect(onDismiss).toHaveBeenCalledTimes(1);
+ expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingBottom).toBeLessThan(12);
  for(const row of scroll.findAllByType(Pressable)){
-  expect(StyleSheet.flatten(row.props.style).minHeight).toBeGreaterThanOrEqual(48);
+  expect(StyleSheet.flatten(row.props.style).minHeight).toBe(48);
   expect(StyleSheet.flatten(row.props.style).borderTopWidth).toBeUndefined();
  }
  expect(tree.root.findAllByType(AppText).every(node=>node.props.typography==='ui')).toBe(true);
  await act(async()=>tree.unmount());
 });
 
-test('skill suggestions share a quiet panel with inset separators and bounded descriptions, never clamped names or disabled-state ambiguity',async()=>{
+test('skill suggestions share a quiet panel with inset separators and names only, never clamped names or disabled-state ambiguity',async()=>{
  const {Text:AppText}=require('../components/app-text');
  const name='a-long-skill-name-that-must-still-wrap-at-large-font-sizes',description='A detailed explanation. '.repeat(30);
  let tree!:Renderer.ReactTestRenderer;
@@ -113,10 +111,11 @@ test('skill suggestions share a quiet panel with inset separators and bounded de
   const divider=tree.root.findByProps({testID:'skill-picker-separator'});
   expect(StyleSheet.flatten(divider.props.style)).toMatchObject({marginHorizontal:12,height:StyleSheet.hairlineWidth});
   const row=tree.root.findByProps({accessibilityLabel:`Use skill ${name}`});
-  expect(row.props.accessibilityHint).toBe(description);
+  expect(row.props.accessibilityHint).toBeUndefined();
   const title=row.findAllByType(AppText).find(node=>node.props.children[1]===name)!;
   expect(title.props.numberOfLines).toBeUndefined();
-  const summary=row.findAllByType(AppText).find(node=>node.props.children===description)!;expect(summary.props.numberOfLines).toBe(3);
+  expect(row.findAllByType(AppText)).toEqual([title]);
+  expect(JSON.stringify(tree.toJSON())).not.toContain(description);
   expect(tree.root.findByProps({accessibilityLabel:'Use skill disabled (disabled)'}).props.accessibilityState.disabled).toBe(true);
  }finally{await act(async()=>tree.unmount());}
 });
