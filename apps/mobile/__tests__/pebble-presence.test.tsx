@@ -45,6 +45,16 @@ const factual=(tree:Renderer.ReactTestRenderer,text:string)=>{
  expect(jest.getTimerCount()).toBe(0);
 };
 
+test('hideSpeech suppresses duplicate status text when the work pill owns the row',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<PebblePresence active scope="one" activity={activity('waiting','Waiting for model…')} hideSpeech/>);});
+ expect(tree.root.findAllByType(PebbleBob)).toHaveLength(1);
+ expect(tree.root.findAllByProps({testID:'pebble-speech'})).toHaveLength(0);
+ await act(async()=>tree.update(<PebblePresence active scope="one" activity={activity('connection','Reconnecting…')} hideSpeech={false}/>));
+ factual(tree,'Reconnecting…');
+ await act(async()=>tree.unmount());
+});
+
 test('only the factual label remains after prolonged work; no filler timers are ever scheduled',async()=>{
  const timeout=jest.spyOn(globalThis,'setTimeout'),interval=jest.spyOn(globalThis,'setInterval');
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(render());});

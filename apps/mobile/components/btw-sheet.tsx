@@ -54,7 +54,7 @@ function BtwSheetContent({visible,active,conversationId,initial,request,onClose}
  const overlay=<MenuTheme>  {/* Android Modal resizes its own window for the IME; don't apply Activity insets twice. */}
   <KeyboardAvoidingView pointerEvents={displayed?'auto':'none'} accessibilityElementsHidden={!displayed} importantForAccessibility={displayed?'auto':'no-hide-descendants'} enabled={Platform.OS==='ios'} behavior="padding" style={[{flex:1,justifyContent:'flex-end'},hostAvailable&&Platform.OS==='android'&&{paddingBottom:overlayKeyboard??0}]}>
    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000088'},transition.backdrop]}/>
-   <AnimatedSafeAreaView edges={['top','bottom']} testID="btw-sheet" style={[{height:'90%',backgroundColor:colors.background,borderTopLeftRadius:22,borderTopRightRadius:22,borderWidth:1,borderColor:colors.border},transition.panel]}>
+   <AnimatedSafeAreaView edges={['top','bottom']} testID="btw-sheet" style={[{height:'90%',backgroundColor:colors.background,borderTopLeftRadius:16,borderTopRightRadius:16,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.subtle},transition.panel]}>
     <View style={{paddingHorizontal:18,paddingTop:15,paddingBottom:8,gap:5}}>
      <Text accessibilityRole="header" style={{fontSize:23,fontWeight:'600'}}>BTW · side chat</Text>
      <Text style={{fontSize:13,lineHeight:19,color:colors.muted}}>Main task continues · no tools · not added to main chat</Text>

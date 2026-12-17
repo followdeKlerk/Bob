@@ -31,7 +31,7 @@ test('navigation retains a non-owning same-window exit and reverses without dela
  await act(async()=>{tree=Renderer.create(render(true));});
  expect(tree.root.findAllByType(Modal)).toHaveLength(0);
  layoutDrawer(tree);
- act(()=>press(tree,'Tasks').props.onPress());expect(select).toHaveBeenCalledWith('Todos');
+ act(()=>press(tree,'Notes').props.onPress());expect(select).toHaveBeenCalledWith('Notes');
  await act(async()=>tree.update(render(false)));
  const oldExit=exit();expect(oldExit).toBeDefined();expect(tree.root.findByProps({testID:'overlay-exiting'}).props.pointerEvents).toBe('none');
  await act(async()=>tree.update(render(true)));expect(oldExit.stop).toHaveBeenCalled();
@@ -49,7 +49,7 @@ test('real navigation hands ownership to model picker then immediately back to t
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<Harness/>);});
  const editor=tree.root.findByProps({testID:'underlying-editor'});
  layoutDrawer(tree);
- act(()=>press(tree,'Tasks').props.onPress());expect(delivered).toHaveBeenCalledWith('Todos');
+ act(()=>press(tree,'Notes').props.onPress());expect(delivered).toHaveBeenCalledWith('Notes');
  const oldExit=exit();expect(tree.root.findAllByType(Modal)).toHaveLength(0);
  const owner=tree.root.findByProps({testID:'overlay-active'});expect(owner.findAllByProps({accessibilityLabel:'Search models'}).length).toBeGreaterThan(0);
  if(Platform.OS==='android'){act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:240}));expect(StyleSheet.flatten(owner.findByType(KeyboardAvoidingView).props.style).paddingBottom).toBe(240);}
@@ -172,10 +172,11 @@ test('keyboard-open model search budgets a complete result row without losing th
   expect(cap).toBe(164);expect(260-cap).toBeGreaterThanOrEqual(96);
   expect(StyleSheet.flatten(list.props.style)).toMatchObject({flex:1,minHeight:0});
   const model=owner().findAll(n=>n.props.accessibilityLabel==='Select GPT-6.1 Sol (openai)'&&typeof n.props.onPress==='function')[0];
-  expect(StyleSheet.flatten(model.props.style).minHeight).toBe(72);
+  expect(StyleSheet.flatten(model.props.style).minHeight).toBe(54);
   expect(owner().findAll(n=>n.props.children==='All models')).toHaveLength(0);
   expect(owner().findAll(n=>n.props.title==='Model & thinking')).toHaveLength(0);
-  expect(owner().findAll(n=>n.props.accessibilityLabel==='Medium thinking').length).toBeGreaterThan(0);
+  const effortTrigger=owner().findAll(n=>n.props.accessibilityLabel==='Thinking effort'&&typeof n.props.onPress==='function')[0];
+  expect(effortTrigger).toBeDefined();expect(effortTrigger.props.accessibilityValue).toEqual({text:'Medium'});
   expect(owner().findAll(n=>n.props.accessibilityLabel==='Close model selection').length).toBeGreaterThan(0);
   expect(owner().findAll(n=>n.props.accessibilityLabel==='Apply model selection').length).toBeGreaterThan(0);
   expect(owner().findAll(n=>n.props.accessibilityLabel==='Search models'&&typeof n.props.onChangeText==='function')[0]).toBe(search);

@@ -37,17 +37,18 @@ export function KeyboardComposer({style,...props}:React.ComponentProps<typeof An
 }
 export function useNativeComposerMotion(){return !!useContext(ComposerProgress);}
 type DraftMotion={frame:ReturnType<typeof useAnimatedStyle>;input:ReturnType<typeof useAnimatedStyle>;controls:ReturnType<typeof useAnimatedStyle>;expansion:ReturnType<typeof useAnimatedStyle>};
-function NativeDraftGeometry({progress,height,trailingWidth,children}:{progress:SharedValue<number>;height:number;trailingWidth:number;children:(motion?:DraftMotion)=>React.ReactNode}){
+function NativeDraftGeometry({progress:imeProgress,keepExpanded,height,leadingWidth=56,trailingWidth,compactGap=8,children}:{progress:SharedValue<number>;keepExpanded:boolean;height:number;leadingWidth?:number;trailingWidth:number;compactGap?:number;children:(motion?:DraftMotion)=>React.ReactNode}){
+ const expanded=useSharedValue(1),progress=keepExpanded?expanded:imeProgress;
  const frame=useAnimatedStyle(()=>({paddingBottom:52*progress.value}));
- const input=useAnimatedStyle(()=>({height:48+(height-48)*progress.value,marginLeft:56*(1-progress.value),marginRight:(trailingWidth+8)*(1-progress.value)}));
- const controls=useAnimatedStyle(()=>({position:'absolute',left:0,right:0,bottom:0,height:48,marginTop:0}));
+ const input=useAnimatedStyle(()=>({height:48+(height-48)*progress.value,marginLeft:leadingWidth*(1-progress.value),marginRight:(trailingWidth+compactGap)*(1-progress.value)}));
+ const controls=useAnimatedStyle(()=>({position:'absolute',left:0,right:0,bottom:0,height:48,marginTop:0,gap:compactGap+(8-compactGap)*progress.value}));
  const expansion=useAnimatedStyle(()=>({width:48*progress.value,opacity:progress.value,overflow:'hidden'}));
  return children({frame,input,controls,expansion});
 }
 /** Morph with native IME progress, not a settled JS event or a second timer. */
-export function KeyboardDraftGeometry({enabled,height,trailingWidth,children}:{enabled:boolean;height:number;trailingWidth:number;children:(motion?:DraftMotion)=>React.ReactNode}){
+export function KeyboardDraftGeometry({enabled,keepExpanded=false,height,leadingWidth=56,trailingWidth,compactGap=8,children}:{enabled:boolean;keepExpanded?:boolean;height:number;leadingWidth?:number;trailingWidth:number;compactGap?:number;children:(motion?:DraftMotion)=>React.ReactNode}){
  const progress=useContext(ComposerProgress);
- return progress&&enabled?<NativeDraftGeometry progress={progress} height={height} trailingWidth={trailingWidth}>{children}</NativeDraftGeometry>:children();
+ return progress&&enabled?<NativeDraftGeometry progress={progress} keepExpanded={keepExpanded} height={height} leadingWidth={leadingWidth} trailingWidth={trailingWidth} compactGap={compactGap}>{children}</NativeDraftGeometry>:children();
 }
 function NativeCapsule({progress,style,...props}:React.ComponentProps<typeof Animated.View>&{progress:SharedValue<number>}){
  const geometry=useAnimatedStyle(()=>({padding:8*progress.value,gap:4*progress.value}));

@@ -18,10 +18,10 @@ test.each(['light','dark'] as const)('%s fade matches its host surface; default 
   expect(top.findByType(LinearGradient).props).toMatchObject({y1:'0%',y2:'100%'});
   expect(bottom.findByType(LinearGradient).props).toMatchObject({y1:'100%',y2:'0%'});
   expect(top.findByType(LinearGradient).props.id).not.toBe(bottom.findByType(LinearGradient).props.id);
-  for(const [fade,color] of [[top,tokens[scheme].colors.background],[bottom,tokens[scheme].colors.surface]] as const){
+  for(const [fade,color,mid] of [[top,tokens[scheme].colors.background,['0.5',.94,tokens[scheme].colors.background]],[bottom,tokens[scheme].colors.surface,['0.68',1,tokens[scheme].colors.surface]]] as const){
    const decoration=fade.findByType(View);
    expect(decoration.props).toMatchObject({pointerEvents:'none',accessible:false,importantForAccessibility:'no-hide-descendants'});
-   expect(fade.findAllByType(Stop).map(stop=>[stop.props.offset,stop.props.stopOpacity,stop.props.stopColor])).toEqual([['0',1,color],['0.5',.94,color],['1',0,color]]);
+   expect(fade.findAllByType(Stop).map(stop=>[stop.props.offset,stop.props.stopOpacity,stop.props.stopColor])).toEqual([['0',1,color],mid,['1',0,color]]);
   }
   await act(async()=>tree.update(render()));
   expect(tree.root.findAllByType(EdgeFade)[1].findAllByType(Stop).every(stop=>stop.props.stopColor===tokens[scheme].colors.background)).toBe(true);

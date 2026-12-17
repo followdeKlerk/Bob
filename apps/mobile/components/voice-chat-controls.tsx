@@ -1,6 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react';
 import {subscribeSpeech,speechState,stopSpeech} from '../speech';
-import {Alert,Animated,Easing,PanResponder,Pressable,StyleSheet,View,useWindowDimensions} from 'react-native';
+import {Alert,Animated,Easing,PanResponder,Pressable,View,useWindowDimensions} from 'react-native';
 import {voicePanelMetrics} from '../composer-geometry';
 import {ChevronDown,ChevronUp,Headphones,Mic,Square,X,Settings2,Volume2,Clock} from 'lucide-react-native';
 import {Button} from './ui/button';
@@ -138,7 +138,26 @@ export function VoiceChatPanel({state,session,maxHeight,identity,scope}:{state:V
  const waveMode:WaveformMode=state.phase==='listening'?'listening':state.phase==='speaking'?'speaking':['preparing','finishing','waiting'].includes(state.phase)?'thinking':'idle';
  const iconStyle={width:48,height:48,minWidth:48,minHeight:48,padding:0,flexShrink:0,borderRadius:24};
  const activePhase=state.phase==='listening'||state.phase==='speaking';
- const hintCopy=state.phase==='speaking'?'Tap avatar to interrupt':state.phase==='listening'?'Tap avatar when done':undefined;
+ const stageHints:Partial<Record<VoiceChatState['phase'],string>>={
+  idle:'Sends speech automatically · draft untouched',
+  preparing:'Starting microphone…',
+  listening:'Tap avatar when done · auto-sends',
+  finishing:'Processing speech…',
+  external:'Finish in the speech screen',
+  waiting:'Waiting for Bob’s reply',
+  speaking:'Tap avatar to interrupt',
+ };
+ const compactHints:Partial<Record<VoiceChatState['phase'],string>>={
+  idle:'Auto-sends · draft untouched',
+  preparing:'Starting microphone…',
+  listening:'Tap to finish · auto-sends',
+  finishing:'Processing speech…',
+  external:'Finish in speech screen',
+  waiting:'Waiting for reply',
+  speaking:'Tap to interrupt',
+ };
+ const hintCopy=stageHints[state.phase];
+ const compactHint=compactHints[state.phase];
 
  if(showStage&&!error){
   return <View testID="voice-chat-panel" {...panResponder.panHandlers} style={{maxHeight,paddingHorizontal:12,paddingTop:6,paddingBottom:10,alignItems:'center',gap:6}}>
@@ -179,7 +198,7 @@ export function VoiceChatPanel({state,session,maxHeight,identity,scope}:{state:V
      <Text typography="ui" numberOfLines={1} style={{fontSize:14,lineHeight:18,fontWeight:'600',color:colors.foreground,flexShrink:1}}>{phases[state.phase]}</Text>
      {waveMode!=='idle'&&<VoiceWaveform mode={waveMode} size="sm"/>}
     </View>
-    {!!state.partial.trim()&&<Text typography="ui" numberOfLines={1} style={{fontSize:12,lineHeight:16,color:colors.muted}}>{state.partial.trim()}</Text>}
+    {state.partial.trim()?<Text typography="ui" numberOfLines={1} style={{fontSize:12,lineHeight:16,color:colors.muted}}>{state.partial.trim()}</Text>:compactHint?<Text typography="ui" numberOfLines={1} style={{fontSize:12,lineHeight:16,color:colors.muted}}>{compactHint}</Text>:null}
    </View>
   </Pressable>}
   <View testID="voice-chat-fixed-controls" style={{flexDirection:'row',alignItems:'center',gap:2,flexShrink:0}}>
@@ -196,7 +215,7 @@ export function SpeechRecoveryControl({maxHeight=180}:{maxHeight?:number}){
  const state=useSyncExternalStore(subscribeSpeech,speechState,speechState);
  if(state.phase!=='stop-unconfirmed')return null;
  return <View testID="speech-stop-recovery" style={{paddingHorizontal:12,paddingTop:8,maxHeight}}>
-  <Text numberOfLines={2} accessibilityLiveRegion="polite" accessibilityLabel="Audio cleanup is unconfirmed. Microphone capture is blocked until cleanup succeeds." style={{color:colors.foreground,fontSize:13,lineHeight:18}}>Audio cleanup unconfirmed.</Text>
+  <Text numberOfLines={2} accessibilityLiveRegion="polite" accessibilityLabel="Audio cleanup is unconfirmed. Microphone capture is blocked until cleanup succeeds." style={{color:colors.foreground,fontSize:13,lineHeight:18}}>Audio cleanup unconfirmed — mic paused until Stop succeeds.</Text>
   <Button variant="ghost" accessibilityLabel="Retry stopping playback" onPress={()=>void stopSpeech()} style={{minHeight:48,height:'auto',minWidth:48,paddingHorizontal:12,paddingVertical:8}}><Text style={{color:colors.accent,fontSize:13,lineHeight:18}}>Retry Stop</Text></Button>
  </View>;
 }

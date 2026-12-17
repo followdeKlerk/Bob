@@ -1,4 +1,5 @@
-import {replyAssociation,replyOutputPlacement,replyOutputRows,withLiveResponse,type ReplyEntry} from '../chat-replies';
+import {replyAssociation,replyOutputPlacement,replyOutputRows,type ReplyEntry} from '../chat-replies';
+import {applyLiveTranscriptOverlay,buildBaseTranscriptLayout} from '../transcript-layout';
 const id='a841d08a-8b83-42cd-b8a7-2d61f2db7ae9';
 const association={version:1,first:1,answer:5};
 const file=(n=3):ReplyEntry=>({id:n,kind:'bob.file',mobileReply:association,data:{id,conversationId:7,name:'result.txt',mime:'text/plain',size:2,sha256:'a'.repeat(64)}});
@@ -31,20 +32,20 @@ test('several attachments retain their original order under one answer',()=>{
 });
 test('live and recorded prose share the native generation key, without duplicate cells',()=>{
  const message={role:'assistant',content:[{type:'text',text:'Here is'}]};
- const live=withLiveResponse([],[],{run:{taskId:99,first:1},generation:{message}});
+ const live=applyLiveTranscriptOverlay(buildBaseTranscriptLayout([]),[],{run:{taskId:99,first:1},generation:{message}});
  expect(live.entries).toHaveLength(1);expect(live.entries[0]).toMatchObject({displayKey:'generation:99',liveResponse:true});
- const final=answer(),done=withLiveResponse([final],[final],{});
+ const final=answer(),done=applyLiveTranscriptOverlay(buildBaseTranscriptLayout([final]),[final],{});
  expect(done.entries[0].displayKey).toBe(live.entries[0].displayKey);expect(done.entries[0].liveResponse).toBeUndefined();
- expect(withLiveResponse([final],[final],{run:{taskId:99},generation:{message}}).entries).toHaveLength(1);
+ expect(applyLiveTranscriptOverlay(buildBaseTranscriptLayout([final]),[final],{run:{taskId:99},generation:{message}}).entries).toHaveLength(1);
 });
 test('tools stay in recorded slots, failed attempts do not collide, and legacy generations retain fallback',()=>{
  const call:ReplyEntry={id:2,kind:'pi.assistant',byTaskId:99,model:[{role:'assistant',content:[{type:'toolCall',id:'a',name:'read'}]}]};
- expect(withLiveResponse([call],[call],{run:{taskId:99},generation:{message:call.model![0]}}).entries).toHaveLength(1);
+ expect(applyLiveTranscriptOverlay(buildBaseTranscriptLayout([call]),[call],{run:{taskId:99},generation:{message:call.model![0]}}).entries).toHaveLength(1);
  const failed={...answer(3),model:[{role:'assistant',content:'Partial',stopReason:'aborted'}]} as ReplyEntry;
- const pending=withLiveResponse([failed],[failed],{run:{taskId:99},generation:{message:{content:'New attempt'}}});
- expect(pending.entries).toHaveLength(2);expect(pending.entries[0].displayKey).toBeUndefined();expect(pending.entries[1].displayKey).toBe('generation:99');
- expect(withLiveResponse([],[],{run:{},generation:{message:{content:'Legacy'}}}).legacyLive).toBe(true);
- expect(withLiveResponse([],[],{generation:{message:{content:'Retained'}}}).entries).toHaveLength(0);
+ const pending=applyLiveTranscriptOverlay(buildBaseTranscriptLayout([failed]),[failed],{run:{taskId:99},generation:{message:{content:'New attempt'}}});
+ expect(pending.entries).toHaveLength(2);expect(pending.entries[0].displayKey).toBe('generation:99');expect(pending.entries[1].displayKey).toBeUndefined();
+ expect(applyLiveTranscriptOverlay(buildBaseTranscriptLayout([]),[],{run:{},generation:{message:{content:'Legacy'}}}).legacyLive).toBe(true);
+ expect(applyLiveTranscriptOverlay(buildBaseTranscriptLayout([]),[],{generation:{message:{content:'Retained'}}}).entries).toHaveLength(0);
 });
 
 test('a native final-answer range also places older cached files outside the newest snapshot',()=>{
@@ -55,9 +56,11 @@ test('a native final-answer range also places older cached files outside the new
 
 test('long histories keep previously keyed row objects while only live prose changes',()=>{
  const history=Array.from({length:2000},(_,i)=>({...answer(i+1),byTaskId:i+1,mobileReply:undefined}));
- const first=withLiveResponse(history,history,{run:{taskId:3000},generation:{message:{content:'Fresh'}}});
- const next=withLiveResponse(history,history,{run:{taskId:3000},generation:{message:{content:'Fresh text'}}});
- expect(next.entries.slice(0,2000).every((entry,i)=>entry===first.entries[i])).toBe(true);expect(next.entries).toHaveLength(2001);
+ const inverted=[...history].reverse();
+ const base=buildBaseTranscriptLayout(inverted);
+ const first=applyLiveTranscriptOverlay(base,history,{run:{taskId:3000},generation:{message:{content:'Fresh'}}});
+ const next=applyLiveTranscriptOverlay(base,history,{run:{taskId:3000},generation:{message:{content:'Fresh text'}}});
+ expect(next.entries.slice(1).every((entry,i)=>entry===first.entries[i+1])).toBe(true);expect(next.entries).toHaveLength(2001);
 });
 
 test('file and visual cells keep identity while moving beneath their own answer',()=>{

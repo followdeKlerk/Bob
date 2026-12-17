@@ -29,3 +29,13 @@ test('unsupported platforms cannot enable and explain the Android requirement',a
  expect(tree.root.findAllByType(Text).some(node=>node.props.children==='Phone tools require the updated Android app.')).toBe(true);
  expect(tree.root.findAll(node=>node.props.accessibilityLabel==='Request phone tools permissions')).toHaveLength(0);
 });
+
+test('shows per-permission readiness and workstation handoff status clearly',async()=>{
+ await mount(state({enabled:true,availability:'acknowledged',permissions:'2/4 permissions allowed; other tools remain available',permissionDetail:{calendar:false,contacts:true,camera:true}}));
+ expect(tree.root.findByProps({testID:'phone-tools-readiness'})).toBeDefined();
+ const allText=tree.root.findAllByType(Text).map(node=>Array.isArray(node.props.children)?node.props.children.join(''):node.props.children).filter(value=>typeof value==='string').join(' ');
+ expect(allText).toContain('Partially ready');
+ expect(allText).toContain('Calendar: Not allowed');
+ expect(allText).toContain('Contacts: Allowed');
+ expect(allText).toContain('Camera: Allowed');
+});

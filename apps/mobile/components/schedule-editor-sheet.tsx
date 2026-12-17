@@ -191,12 +191,12 @@ const styles=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
  input:{...menuChrome.input,minHeight:48,paddingHorizontal:12,paddingVertical:10,fontSize:15,color:colors.foreground},
  multiline:{minHeight:96},
  presets:{flexDirection:'row',flexWrap:'wrap',gap:8},
- chip:{...menuButtonChrome({colors,shadows}).pill,minHeight:38,paddingHorizontal:12,paddingVertical:6},
+ chip:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,paddingHorizontal:12,paddingVertical:8},
  chipSelected:{...menuButtonChrome({colors,shadows}).selected},
  chipText:{fontSize:13,lineHeight:18,color:colors.foreground},
  chipTextSelected:{fontWeight:'600'},
  error:{fontSize:13,lineHeight:20,color:colors.danger},
- chatLink:{minHeight:44,justifyContent:'center',alignSelf:'flex-start'},
+ chatLink:{minHeight:48,justifyContent:'center',alignSelf:'flex-start'},
  chatLinkText:{fontSize:13,lineHeight:20,color:colors.muted},
 }));
 

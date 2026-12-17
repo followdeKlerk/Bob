@@ -119,10 +119,10 @@ test.each([337,361].flatMap(width=>[1,2].flatMap(fontScale=>[false,true].flatMap
  }finally{await act(async()=>tree.unmount());}
 });
 
-test('empty inline and expanded drafts have no visible placeholder but retain accessible labels',async()=>{
+test('empty inline draft shows a subtle placeholder and expanded draft stays clean while both retain accessible labels',async()=>{
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<DraftInput scope="quiet" value="" onChangeText={()=>{}}/>);});
  try{
-  const input=tree.root.findByProps({accessibilityLabel:'Message draft'});expect(input.props.placeholder).toBeUndefined();expect(input.props.value).toBe('');
+  const input=tree.root.findByProps({accessibilityLabel:'Message draft'});expect(input.props.placeholder).toBe('Message Bob…');expect(input.props.value).toBe('');
   act(()=>input.props.onContentSizeChange({nativeEvent:{contentSize:{height:240}}}));
   act(()=>tree.root.findByProps({accessibilityLabel:'Expand message editor'}).props.onPress());
   expect(tree.root.findByProps({accessibilityLabel:'Expanded message draft'}).props.placeholder).toBeUndefined();
@@ -141,4 +141,53 @@ test('native IME geometry can suppress the independent composer layout animation
  expect(tree.root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);
  expect(input.props.value).toBe('Keep text');
  await act(async()=>tree.unmount());
+});
+
+test.each([337,361])('no-leading 3-action compact composer reserves 144dp with >=100dp usable typing space at %sdp',async width=>{
+ let tree!:Renderer.ReactTestRenderer;const change=jest.fn();
+ const capsuleInner=width-24-48-6-2;
+ const editor=(compact:boolean)=><View style={{width:capsuleInner}}><DraftInput scope="same" value="Unsent edited draft" onChangeText={change} compact={compact} trailingWidth={144} trailing={<><View testID="dictate" style={{width:48,height:48}}/><View testID="voice" style={{width:48,height:48}}/><View testID="send" style={{width:48,height:48}}/></>}/></View>;
+ await act(async()=>{tree=Renderer.create(editor(true));});
+ try{
+  const input=tree.root.findByType(TextInput),style=StyleSheet.flatten(input.props.style);
+  const controls=tree.root.findByProps({testID:'composer-controls'}),row=StyleSheet.flatten(controls.props.style);
+  expect(row.gap).toBe(0);
+  const trailingTotal=3*48+2*row.gap;
+  expect(style.marginLeft).toBe(0);
+  expect(style.marginRight).toBe(144);
+  expect(style.marginRight).toBeGreaterThanOrEqual(trailingTotal);
+  const padH=(style.paddingLeft??style.paddingHorizontal??0)+(style.paddingRight??style.paddingHorizontal??0);
+  const usableWidth=capsuleInner-style.marginLeft-style.marginRight-padH;
+  expect(usableWidth).toBeGreaterThanOrEqual(100);
+  for(const id of ['dictate','voice','send'])expect(StyleSheet.flatten(controls.findByProps({testID:id}).props.style)).toMatchObject({width:48,height:48});
+  await act(async()=>tree.update(editor(false)));
+  expect(tree.root.findByType(TextInput)).toBe(input);expect(input.props.value).toBe('Unsent edited draft');
+  expect(StyleSheet.flatten(input.props.style).marginRight).toBeUndefined();
+  expect(StyleSheet.flatten(controls.props.style).gap).toBe(8);
+  expect(change).not.toHaveBeenCalled();
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test.each([331,337,361])('integrated-leading 2-action compact composer reserves 48+96dp with >=145dp usable typing space at %sdp',async width=>{
+ let tree!:Renderer.ReactTestRenderer;const change=jest.fn();
+ const capsuleInner=width-24-2;
+ const editor=(compact:boolean)=><View style={{width:capsuleInner}}><DraftInput scope="same" value="Unsent edited draft" onChangeText={change} compact={compact} compactGap={0} trailingWidth={96} leading={<View testID="plus" style={{width:48,height:48}}/>} trailing={<><View testID="voice" style={{width:48,height:48}}/><View testID="send" style={{width:48,height:48}}/></>}/></View>;
+ await act(async()=>{tree=Renderer.create(editor(true));});
+ try{
+  const input=tree.root.findByType(TextInput),style=StyleSheet.flatten(input.props.style);
+  const controls=tree.root.findByProps({testID:'composer-controls'}),row=StyleSheet.flatten(controls.props.style);
+  expect(row.gap).toBe(0);
+  expect(style.marginLeft).toBe(48);
+  expect(style.marginRight).toBe(96);
+  const padH=(style.paddingLeft??style.paddingHorizontal??0)+(style.paddingRight??style.paddingHorizontal??0);
+  const usableWidth=capsuleInner-style.marginLeft-style.marginRight-padH;
+  expect(usableWidth).toBeGreaterThanOrEqual(145);
+  for(const id of ['plus','voice','send'])expect(StyleSheet.flatten(controls.findByProps({testID:id}).props.style)).toMatchObject({width:48,height:48});
+  await act(async()=>tree.update(editor(false)));
+  expect(tree.root.findByType(TextInput)).toBe(input);expect(input.props.value).toBe('Unsent edited draft');
+  expect(StyleSheet.flatten(input.props.style).marginLeft).toBeUndefined();
+  expect(StyleSheet.flatten(input.props.style).marginRight).toBeUndefined();
+  expect(StyleSheet.flatten(controls.props.style).gap).toBe(8);
+  expect(change).not.toHaveBeenCalled();
+ }finally{await act(async()=>tree.unmount());}
 });

@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {AppState,NativeModules,PermissionsAndroid,Platform} from 'react-native';
+import {NativeModules,PermissionsAndroid,Platform} from 'react-native';
 import * as Keychain from 'react-native-keychain';
 import {startPhoneLocation,stopPhoneLocation,usePhoneLocation} from '../use-phone-location';
 jest.mock('react-native-keychain',()=>({getGenericPassword:jest.fn(async()=>({password:'device-secret'}))}));

@@ -3,7 +3,7 @@ import {Alert,DeviceEventEmitter,NativeModules,Pressable,StyleSheet,View} from '
 import {Check,Download,Trash2,X} from 'lucide-react-native';
 import {Text} from './app-text';
 import {KineticProgressBar} from './kinetic-chrome';
-import {themed,useTheme,useThemedValue} from '../theme';
+import {menuRadii,themed,useTheme,useThemedValue} from '../theme';
 
 type ModelInfo={
  id:string;
@@ -116,7 +116,7 @@ export function VoiceModelsCard(){
       <X size={15} color={colors.foreground}/>
       <Text typography="ui" style={s.pillText}>Cancel</Text>
      </Pressable>:!model.installed?<Pressable accessibilityRole="button" accessibilityLabel={`Download ${model.name}`} onPress={()=>void startDownload(model.id)} style={[s.pill,s.pillPrimary]}>
-      <Download size={15} color={colors.background}/>
+      <Download size={15} color={colors.onAccent}/>
       <Text typography="ui" style={s.pillPrimaryText}>Download</Text>
      </Pressable>:<View style={s.actions}>
       <Pressable accessibilityRole="button" accessibilityLabel={model.active?`Disable ${model.name}`:`Use ${model.name}`} onPress={()=>void toggleActive(model)} style={[s.pill,model.active&&s.pillActive]}>
@@ -155,27 +155,27 @@ const sTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  title:{fontSize:16,lineHeight:22,fontWeight:'600',color:colors.foreground},
  subtitle:{fontSize:13,lineHeight:18,color:colors.muted},
  item:{paddingHorizontal:16,paddingVertical:12,gap:10},
- divider:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.border},
+ divider:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.subtle},
  rowTop:{flexDirection:'row',alignItems:'center',gap:12},
  info:{flex:1,minWidth:0,gap:2},
- kind:{fontSize:11,lineHeight:15,fontWeight:'600',color:colors.muted,textTransform:'uppercase',letterSpacing:0.4},
+ kind:{fontSize:12,lineHeight:17,fontWeight:'600',color:colors.muted},
  name:{fontSize:15,lineHeight:21,fontWeight:'600',color:colors.foreground},
  desc:{fontSize:12,lineHeight:17,color:colors.muted},
  actions:{flexDirection:'row',alignItems:'center',gap:6,flexShrink:0},
- pill:{flexDirection:'row',alignItems:'center',gap:5,minHeight:36,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:colors.background,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border},
+ pill:{flexDirection:'row',alignItems:'center',gap:5,minHeight:48,paddingHorizontal:12,paddingVertical:8,borderRadius:menuRadii.control,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border},
  pillPrimary:{backgroundColor:colors.accent,borderColor:colors.accent},
- pillActive:{backgroundColor:colors.selectedSurface,borderColor:colors.accent},
+ pillActive:{backgroundColor:colors.selectedSurface,borderColor:colors.selectedBorder},
  pillText:{fontSize:13,lineHeight:18,color:colors.foreground},
- pillPrimaryText:{fontSize:13,lineHeight:18,fontWeight:'600',color:colors.background},
- iconBtn:{width:36,height:36,borderRadius:18,alignItems:'center',justifyContent:'center'},
+ pillPrimaryText:{fontSize:13,lineHeight:18,fontWeight:'600',color:colors.onAccent},
+ iconBtn:{width:48,height:48,borderRadius:menuRadii.control,alignItems:'center',justifyContent:'center'},
  progressWrap:{gap:4},
  progressTrack:{height:6,borderRadius:3,backgroundColor:colors.background,overflow:'hidden'},
  progressFill:{height:6,borderRadius:3,backgroundColor:colors.accent},
  progressLabel:{fontSize:12,lineHeight:16,color:colors.muted},
- error:{fontSize:12,lineHeight:17,color:'#c93b2b'},
+ error:{fontSize:12,lineHeight:17,color:colors.danger},
  voicesWrap:{gap:6,paddingTop:2},
  voiceChips:{flexDirection:'row',flexWrap:'wrap',gap:6},
- chip:{paddingHorizontal:10,paddingVertical:6,borderRadius:999,backgroundColor:colors.background,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border},
- chipSelected:{backgroundColor:colors.selectedSurface,borderColor:colors.accent},
- chipText:{fontSize:12,lineHeight:16,color:colors.foreground},
+ chip:{minHeight:48,justifyContent:'center',paddingHorizontal:12,paddingVertical:8,borderRadius:menuRadii.control,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.subtle},
+ chipSelected:{backgroundColor:colors.selectedSurface,borderColor:colors.selectedBorder},
+ chipText:{fontSize:13,lineHeight:18,color:colors.foreground},
 }));

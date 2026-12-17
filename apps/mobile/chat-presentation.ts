@@ -55,8 +55,59 @@ export function learningStatusText(entry:ToolEntry):string|undefined {
  return text;
 }
 
+export type AgentExchangeRecipient={
+ agentKey:string;
+ name:string;
+ conversationId:number;
+ deliveryId:string;
+ state:'asked'|'working'|'replied'|'failed';
+};
+
+export type AgentExchangeSummary={
+ direction:'outgoing'|'incoming';
+ messageId:string;
+ replyToMessageId:string|null;
+ expectsReply:boolean;
+ senderAgentKey:string;
+ senderName:string;
+ senderConversationId:number;
+ recipients:AgentExchangeRecipient[];
+ preview:string;
+ createdAt:number;
+};
+
+export function parseAgentExchange(entry:ToolEntry):AgentExchangeSummary|undefined {
+ if(entry.kind!=='bob.agent-exchange')return undefined;
+ const d=entry.data;
+ if(!d||typeof d!=='object'||Array.isArray(d))return undefined;
+ const raw=d as Record<string,unknown>;
+ if(raw.direction!=='outgoing'&&raw.direction!=='incoming')return undefined;
+ if(typeof raw.messageId!=='string'||!raw.messageId)return undefined;
+ if(typeof raw.senderAgentKey!=='string'||typeof raw.senderName!=='string')return undefined;
+ const recipients=Array.isArray(raw.recipients)
+  ?raw.recipients.filter((r):r is AgentExchangeRecipient=>!!r&&typeof r==='object'&&typeof (r as any).agentKey==='string'&&typeof (r as any).name==='string'&&typeof (r as any).conversationId==='number')
+  :[];
+ return {
+  direction:raw.direction,
+  messageId:raw.messageId,
+  replyToMessageId:typeof raw.replyToMessageId==='string'?raw.replyToMessageId:null,
+  expectsReply:raw.expectsReply!==false,
+  senderAgentKey:raw.senderAgentKey,
+  senderName:raw.senderName,
+  senderConversationId:typeof raw.senderConversationId==='number'?raw.senderConversationId:0,
+  recipients,
+  preview:typeof raw.preview==='string'?raw.preview:'',
+  createdAt:typeof raw.createdAt==='number'?raw.createdAt:0,
+ };
+}
+
+export function isContextResetEntry(entry:ToolEntry):boolean {
+ return entry.kind==='pi.reset';
+}
+
 /** Transcript projection only: never delete stored tools or their recorded output. */
 export function hasVisibleChatContent(entry:ToolEntry):boolean {
+ if(entry.kind==='pi.reset'||parseAgentExchange(entry)!==undefined)return true;
  // Permission decisions are audit records. Actionable approvals and cancellation
  // are shown separately by ManagedAgyControls, not by transcript rows.
  if(entry.kind==='bob.managed-agy-permission-decision')return false;
@@ -98,7 +149,7 @@ export function compactMemoryStatuses<T extends ToolEntry>(entries:readonly T[])
 
 /** Compact presentation only; visible prose and unknown blocks keep message spacing. */
 export function isCompactActivityEntry(entry:ToolEntry):boolean {
- if(memoryStatusText(entry)!==undefined||learningStatusText(entry)!==undefined||entry.kind==='bob.subagent-report')return true;
+ if(entry.kind==='pi.reset'||parseAgentExchange(entry)!==undefined||memoryStatusText(entry)!==undefined||learningStatusText(entry)!==undefined||entry.kind==='bob.subagent-report')return true;
  if(entry.kind==='bob.user'||entry.kind==='pi.user'||!entry.model?.length)return false;
  let hasTool=false;
  for(const message of entry.model){

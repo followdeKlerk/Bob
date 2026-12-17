@@ -53,9 +53,9 @@ test('malformed metadata restore never grants ordinary capabilities',async()=>{
 function button(tree:Renderer.ReactTestRenderer,label:string){return tree.root.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0];}
 test('ordinary plus menu retains its full actions without a special attachment policy',async()=>{
  let tree!:Renderer.ReactTestRenderer;
- const props={bottom:0,maxHeight:500,disabled:false,onCamera:jest.fn(),onGallery:jest.fn(),onFiles:jest.fn(),onDrawing:jest.fn(),onModel:jest.fn(),onMore:jest.fn()};
+ const props={bottom:0,maxHeight:500,disabled:false,onCamera:jest.fn(),onGallery:jest.fn(),onFiles:jest.fn(),onDrawing:jest.fn()};
  await act(async()=>{tree=Renderer.create(<PlusMenu {...props}/>);});
- for(const label of ['Files','More','Camera','Gallery','Drawing','Model & thinking'])expect(button(tree,label)).toBeDefined();
+ for(const label of ['Files','Camera','Gallery','Drawing'])expect(button(tree,label)).toBeDefined();
  act(()=>button(tree,'Files').props.onPress());expect(props.onFiles).toHaveBeenCalledTimes(1);
  await act(async()=>tree.unmount());
 });

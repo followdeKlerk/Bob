@@ -60,7 +60,7 @@ function button(root:Renderer.ReactTestInstance,label:string){
 function list(root:Renderer.ReactTestInstance){return root.findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToOffset==='function')[0];}
 function draft(root:Renderer.ReactTestInstance){return root.findByProps({accessibilityLabel:'Message draft'});}
 function toolHeader(root:Renderer.ReactTestInstance){return root.findAll(node=>node.props.accessibilityLabel==='Tool details: read'&&node.props.accessibilityRole==='button'&&!!node.props.style)[0];}
-async function navigateTo(tree:Renderer.ReactTestRenderer,destination:'Chat'|'Agents'|'Notes'|'Workstations'|'Tools'|'Settings'|'Tasks'){
+async function navigateTo(tree:Renderer.ReactTestRenderer,destination:'Chat'|'Agents'|'Notes'|'Workstations'|'Tools'|'Settings'){
  for(let i=0;i<10;i++){
   const notes=tree.root.findAll(node=>node.type===View&&typeof node.props.testID==='string'&&node.props.testID.startsWith('workspace-notes:')&&node.props.pointerEvents==='auto')[0];
   const root=notes??activeHost(tree),navigation=root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false);
@@ -233,7 +233,7 @@ test.each(['visible Back','Android Back'] as const)('same-session targeted notif
  }finally{await app.close();}
 });
 
-test.each(['Notes','Workstations','Terminal','Settings','Tools','Tasks','Schedules'] as const)('%s has Back to the Sessions drawer but no app-wide trigger of its own',async destination=>{
+test.each(['Notes','Workstations','Terminal','Settings','Tools','Schedules'] as const)('%s has Back to the Sessions drawer but no app-wide trigger of its own',async destination=>{
  const app=await mount({cold:true});
  try{
   let root=activeHost(app.tree);
@@ -424,7 +424,7 @@ test('typing and prose snapshots do not republish unchanged notification labels;
   expect(labels).toHaveBeenCalledTimes(afterSwitch);
   const original=app.fetchMock.getMockImplementation()!;
   app.fetchMock.mockImplementation(async(input,init)=>String(input).includes('/agent-overview')?{ok:true,status:200,json:async()=>({backendId:b.backendId,sessions:[{conversationId:chat,title:'New authoritative title',status:'idle',agents:[]}]})} as Response:original(input,init));
-  await navigateTo(app.tree,'Tasks');
+  await navigateTo(app.tree,'Tools');
   expect(labels.mock.calls.some((args:any[])=>args[0]===b.backendId&&args[1].some((row:any)=>row.title==='New authoritative title'))).toBe(true);
   expect(draft(host(app.tree,a)).props.value).toBe('Retain this draft');
  }finally{await app.close();}
@@ -1053,32 +1053,19 @@ test('Skills reopen reuses one library read; mutation and explicit refresh each 
  }finally{await app.close();}
 });
 
-test('Tasks navigation shows the active conversation list and writes synthetic edits',async()=>{
+test('assistant checklist remains private to Bob and the plus menu has no duplicate model picker',async()=>{
  const app=await mount();
  try{
   const root=activeHost(app.tree);
   await app.publish(a,{'bob.todos':{items:[{text:'Synthetic task',done:false}]}});
-  await navigateTo(app.tree,'Tasks');
-  expect(button(root,'○ Synthetic task')).toBeDefined();
-  await act(async()=>button(root,'○ Synthetic task').props.onPress());
-  const writes=app.fetchMock.mock.calls.filter(([url,init])=>String(url).endsWith(`/chats/${chat}/todos`)&&init?.method==='PUT');
-  expect(writes).toHaveLength(1);
-  expect(JSON.parse(writes[0][1]!.body as string).items).toEqual([{text:'Synthetic task',done:true}]);
-  await app.publish(a,{'bob.todos':{items:[]}});
-  expect(root.findAllByProps({accessibilityLabel:'○ Synthetic task'})).toHaveLength(0);
-  await act(async()=>root.findByProps({accessibilityLabel:'New todo'}).props.onChangeText('Another synthetic task'));
-  await act(async()=>button(root,'Add todo').props.onPress());
-  const added=app.fetchMock.mock.calls.filter(([url,init])=>String(url).endsWith(`/chats/${chat}/todos`)&&init?.method==='PUT');
-  expect(JSON.parse(added[1][1]!.body as string).items).toEqual([{text:'Another synthetic task',done:false}]);
-  await app.publish(a,{'bob.todos':{items:[{text:'Another synthetic task',done:false}]}});
-  await act(async()=>button(root,'Remove task 1').props.onPress());
-  const removed=app.fetchMock.mock.calls.filter(([url,init])=>String(url).endsWith(`/chats/${chat}/todos`)&&init?.method==='PUT');
-  expect(JSON.parse(removed[2][1]!.body as string).items).toEqual([]);
-  await navigateTo(app.tree,'Chat');
-  expect(activeHost(app.tree)).toBe(root);
+  await act(async()=>button(root,'Chat actions').props.onPress());
+  const menu=app.tree.root.findByProps({testID:'overlay-active'});
+  expect(button(menu,'Notes')).toBeDefined();
+  for(const label of ['Tasks','New todo','Model & thinking'])expect(menu.findAllByProps({accessibilityLabel:label})).toHaveLength(0);
+  expect(root.findAll(n=>n.props.children==='Synthetic task')).toHaveLength(0);
+  expect(app.fetchMock.mock.calls.some(([url,init])=>String(url).endsWith('/todos')&&init?.method==='PUT')).toBe(false);
  }finally{await app.close();}
 });
-
 
 test('library in-flight dedup survives route races, offline retry and backend switches without cross-backend content',async()=>{
  const app=await mount();let release:((value:Response)=>void)|undefined;
@@ -1122,15 +1109,21 @@ test('model catalog reopens without another read while conversation config is al
    if(url.endsWith('/configure')){if(init.method==='GET')configReads++;else configured={...configured,...JSON.parse(init.body)};return{ok:true,status:200,json:async()=>configured} as Response;}
    return fetch(input,init);
   });
-  const root=activeHost(app.tree);const open=async()=>{await act(async()=>button(root,'Chat actions').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Model & thinking').props.onPress());};
-  await open();expect(catalogs).toBe(1);expect(configReads).toBe(1);expect(root.findByType(VoiceInputButton).props.active).toBe(false);
-  await act(async()=>root.findByType(ModelPicker).props.onClose());await open();expect(catalogs).toBe(1);expect(configReads).toBe(2);
-  await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Select Synthetic fast (example)').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'High thinking').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Apply model selection').props.onPress());
-  expect(configured.thinkingLevel).toBe('high');expect(configReads).toBe(3);await open();expect(configReads).toBe(4);expect(catalogs).toBe(1);
+  const root=activeHost(app.tree);const open=async()=>{
+   if(!app.tree.root.findAllByProps({testID:'agent-options-model-row'}).length)await act(async()=>root.findByProps({testID:'chat-header-identity'}).props.onPress());
+   const beforePicker=configReads;
+   await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Model').props.onPress());
+   expect(configReads).toBe(beforePicker+1);
+  };
+  await open();expect(catalogs).toBe(1);expect(root.findByType(VoiceInputButton).props.active).toBe(false);
+  await act(async()=>root.findByType(ModelPicker).props.onClose());await open();expect(catalogs).toBe(1);
+  const beforeApply=configReads;
+  await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Select Synthetic fast (example)').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Thinking effort').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'High thinking').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Apply model selection').props.onPress());
+  expect(configured.thinkingLevel).toBe('high');expect(configReads).toBe(beforeApply+1);await open();expect(catalogs).toBe(1);
   await act(async()=>root.findByType(ModelPicker).props.onClose());
   await navigateTo(app.tree,'Settings');expect(root.findAllByProps({accessibilityLabel:'Advanced'})).toHaveLength(0);
   expect(root.findAllByProps({accessibilityLabel:'Configure backend provider'})).toHaveLength(0);
-  await navigateTo(app.tree,'Chat');await open();expect(catalogs).toBe(1);expect(configReads).toBe(5);
+  await navigateTo(app.tree,'Chat');await open();expect(catalogs).toBe(1);
   expect(configured.model).toEqual({provider:'example',modelId:'fast'});expect(configured.thinkingLevel).toBe('high');
   expect(app.fetchMock.mock.calls.some(([url,init])=>String(url).endsWith('/provider')&&init?.method==='PUT')).toBe(false);
  }finally{await app.close();}
@@ -1190,11 +1183,12 @@ test('update indicator and management revoke native capture; late finals cannot 
   await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');expect(popup().props.visible).toBe(false);expect(voice.props.active).toBe(true);
   await final(id);await act(async()=>stale('Stale result after close'));expect(editor.props.value).toBe('Keep typed edits');expect(native.start).toHaveBeenCalledTimes(1);
   const fresh=await listen();await final(fresh,'fresh final');await final(fresh,'duplicate final');expect(editor.props.value).toBe('Keep typed edits fresh final');
-  // The existing Chat actions management route must also cancel a live microphone.
+  // Opening Chat actions must also cancel a live microphone.
   const managementId=await listen();await act(async()=>button(first,'Chat actions').props.onPress());expect(native.cancel).toHaveBeenCalledWith(managementId);
-  await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'More').props.onPress());await act(async()=>button(app.tree.root.findByProps({testID:'overlay-active'}),'Build & install').props.onPress());
-  expect(popup().props.visible).toBe(true);expect(button(app.tree.root,'Build app')).toBeDefined();expect(voice.props.active).toBe(false);
-  await final(managementId);await act(async()=>button(app.tree.root,'Close update bubble').props.onPress());await navigateTo(app.tree,'Chat');expect(voice.props.active).toBe(true);
+  const actions=app.tree.root.findByProps({testID:'overlay-active'});
+  expect(actions.findAllByProps({accessibilityLabel:'More'})).toHaveLength(0);
+  await act(async()=>button(actions,'Dismiss chat actions').props.onPress());
+  await final(managementId);expect(voice.props.active).toBe(true);
   // Explicit Settings management stays open across a same-chat notification.
   await navigateTo(app.tree,'Settings');await act(async()=>button(first,'App & updates').props.onPress());await act(async()=>button(first,'Build & install').props.onPress());
   await openNotification(a,chat);expect(activeHost(app.tree)).toBe(first);expect(popup().props.visible).toBe(true);expect(voice.props.active).toBe(false);
@@ -1399,18 +1393,20 @@ test('persisted Codex limits show both rings and details during refresh; an expl
  }finally{await app.close();}
 });
 
-test('Sessions opens the carousel editor, Back retains its tree, and a direct start opens the targeted chat',async()=>{
+test('Sessions opens the agent editor, Back retains its tree, and a direct start opens the targeted chat',async()=>{
  const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
  const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles?photos=1'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return Promise.resolve({ok:true,status:200,json:async()=>({conversationId:42})} as Response);return previous(url,options);});}});
  try{
   let root=activeHost(app.tree);expect(root.findByType(AgentsScreen).props.visible).toBe(true);
   const sessionList=root.findByProps({testID:'session-list'});
-  await act(async()=>button(root,'Start new session with Code reviewer').props.onLongPress());expect(app.tree.root.findByProps({testID:'agent-profiles-screen'})).toBeDefined();
+  await act(async()=>button(root,'Start chat with Code reviewer').props.onLongPress());
+  await act(async()=>button(app.tree.root,'Edit Code reviewer').props.onPress());
+  expect(app.tree.root.findByProps({testID:'agent-profiles-screen'})).toBeDefined();
   const discard=jest.spyOn(require('react-native').Alert,'alert').mockImplementation((_title:any,_message:any,buttons:any)=>buttons[1].onPress());
   try{await act(async()=>button(app.tree.root,'Cancel').props.onPress());}finally{discard.mockRestore();}
   expect(activeHost(app.tree).findByType(AgentsScreen).props.visible).toBe(true);
   expect(activeHost(app.tree).findByProps({testID:'session-list'})).toBe(sessionList);
-  await act(async()=>button(activeHost(app.tree),'Start new session with Code reviewer').props.onPress());
+  await act(async()=>button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress());
   expect(activeHost(app.tree).props.testID).toBe(`session-host:${a.backendId}:42`);
   const starts=app.fetchMock.mock.calls.filter(([url])=>String(url).endsWith('/v1/agent-profiles/saved-agent/start'));expect(starts).toHaveLength(1);expect(JSON.parse(String(starts[0][1]?.body)).requestId).toMatch(/^[0-9a-f-]{36}$/);
  }finally{await app.close();}
@@ -1420,8 +1416,8 @@ test('a departed workstation cannot be redirected by a late agent start',async()
  let finish!:(response:Response)=>void;const profile={id:'saved-agent',revision:1,archived:false,updatedAt:1,name:'Code reviewer',purpose:'Review changes',instructions:'',wisp:{variant:'classic',palette:'sage'}};
  const app=await mount({cold:true,beforeRender:fetchMock=>{const previous=fetchMock.getMockImplementation()!;fetchMock.mockImplementation((url:any,options:any)=>{const path=String(url);if(path.endsWith('/v1/agent-profiles?photos=1'))return Promise.resolve({ok:true,status:200,json:async()=>({profiles:[profile]})} as Response);if(path.endsWith('/v1/agent-profiles/saved-agent/start'))return new Promise<Response>(resolve=>{finish=resolve;});return previous(url,options);});}});
  try{
-  await act(async()=>{button(activeHost(app.tree),'Start new session with Code reviewer').props.onPress();await Promise.resolve();});expect(finish).toBeDefined();
-  // Workstation navigation remains available while the carousel start is pending.
+  await act(async()=>{button(activeHost(app.tree),'Start chat with Code reviewer').props.onPress();await Promise.resolve();});expect(finish).toBeDefined();
+  // Workstation navigation remains available while the agent start is pending.
   await switchBackend(app.tree,b);expect(activeHost(app.tree).props.testID).toBe(`session-host:${b.backendId}:7`);
   await act(async()=>finish({ok:true,status:200,json:async()=>({conversationId:42})} as Response));expect(activeHost(app.tree).props.testID).toBe(`session-host:${b.backendId}:7`);
  }finally{await app.close();}

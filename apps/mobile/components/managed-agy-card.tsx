@@ -38,8 +38,8 @@ export function ManagedAgyControls({run,respond}:{run:ManagedAgyRun;respond:(val
  // Completed/history runs have no presentation, not even an empty card.
  if(!running||(!needsOwnerDecision&&!run.canRespond))return null;
  const cardBorder=needsOwnerDecision?'#F59E0B66':`${colors.accent}66`;
- return <View testID="managed-agy-controls" style={{position:'relative',overflow:'hidden',borderRadius:20,borderWidth:1,borderColor:cardBorder,backgroundColor:colors.surface,padding:14,gap:10}}>
-  <KineticProgressBar active={running} tint={needsOwnerDecision?'#F59E0B':colors.accent} inset={14}/>
+ return <View testID="managed-agy-controls" style={{position:'relative',overflow:'hidden',borderRadius:16,borderWidth:1,borderColor:cardBorder,backgroundColor:colors.surface,padding:14,gap:10}}>
+  <KineticProgressBar active={running} tint={needsOwnerDecision?'#F59E0B':colors.accent} inset={16}/>
   {needsOwnerDecision&&a&&<>
    <View style={{flexDirection:'row',alignItems:'center',gap:10}}>
     <KineticStatusBadge mode="attention"/>

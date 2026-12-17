@@ -58,7 +58,7 @@ export function AgentReportActivity({entry,children}:{entry:ToolEntry;children:R
  return <PassiveActivity title="Agent report" detail={typeof name==='string'&&name?name:undefined} status="received" accessibilityLabel={inputAttribution(entry).label!}>{children}</PassiveActivity>;
 }
 
-const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
+const stylesTheme=themed(({colors})=>StyleSheet.create({
  details:{paddingLeft:21,paddingBottom:10,gap:6},
  facts:{gap:4,paddingBottom:4},
  factRow:{flexDirection:'row',alignItems:'center',gap:8},

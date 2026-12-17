@@ -65,7 +65,7 @@ test('menu palettes follow real System changes and explicit overrides without re
 });
 
 test('appearance radios update memoized content without remounting or losing the focused draft',async()=>{
- await mount(<Stateful/>);const input=tree!.root.findByProps({accessibilityLabel:'Message draft'}),probe=tree!.root.findByProps({testID:'probe'}),code=tree!.root.findByProps({testID:'markdown-code-block'});
+ await mount(<Stateful/>);const input=tree!.root.findByProps({accessibilityLabel:'Message draft'}),probe=tree!.root.findByProps({testID:'probe'});tree!.root.findByProps({testID:'markdown-code-block'});
  const lightStyle=probe.props.style,markdown=tree!.root.findByProps({testID:'markdown-content'});
  await act(async()=>{input.props.onFocus();input.props.onChangeText('Unsent\nmessage');});
  for(const mode of ['Dark','Light','System']){

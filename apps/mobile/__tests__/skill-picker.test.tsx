@@ -107,7 +107,7 @@ test('skill suggestions share a quiet panel with inset separators and names only
  await act(async()=>{tree=Renderer.create(<SkillPicker scope="polish" query="" loadLibrary={async()=>({skills:{[name]:{description,enabled:true},disabled:{description:'Unavailable skill',enabled:false}}})} bottom={300} maxHeight={250} onSelect={()=>{}} onDismiss={()=>{}}/>);});
  try{
   const panel=StyleSheet.flatten(tree.root.findByProps({testID:'skill-picker'}).props.style);
-  expect(panel.borderRadius).toBe(24);expect(panel.borderWidth).toBeUndefined();
+  expect(panel.borderRadius).toBe(16);expect(panel.borderWidth).toBe(StyleSheet.hairlineWidth);
   const divider=tree.root.findByProps({testID:'skill-picker-separator'});
   expect(StyleSheet.flatten(divider.props.style)).toMatchObject({marginHorizontal:12,height:StyleSheet.hairlineWidth});
   const row=tree.root.findByProps({accessibilityLabel:`Use skill ${name}`});

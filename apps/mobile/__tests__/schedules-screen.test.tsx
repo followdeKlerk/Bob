@@ -4,7 +4,7 @@ import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {AppState,StyleSheet,View,Text as NativeText} from 'react-native';
 import {SectionHeading,SectionActions,RoundAction,SectionSegments,SectionAction} from '../components/section-ui';
-import {colors,menuChrome} from '../theme';
+import {menuChrome} from '../theme';
 import {APP_FONT_FAMILY,APP_UI_FONT_FAMILY} from '../typography';
 import {SchedulesScreen,ScheduleReceipt,ScheduleAlert,scheduleFrequency,type ScheduleJob} from '../components/schedules-screen';
 jest.mock('uuid',()=>({v4:()=> '11111111-1111-4111-8111-111111111111'}));
@@ -112,7 +112,7 @@ test('schedule footer has return left and Refresh/Create right below a separate 
   await act(async()=>press(tree,'Refresh schedules'));expect(request).toHaveBeenCalledTimes(2);
   act(()=>press(tree,'Create a schedule in chat'));expect(compose).toHaveBeenCalledWith('Create a schedule: ');
   const pause=tree.root.findAll(node=>node.props.accessibilityLabel==='Pause'&&typeof node.props.onPress==='function')[0];
-  expect(StyleSheet.flatten(pause.props.style)).toMatchObject({borderRadius:999,borderWidth:1,borderColor:menuTheme.colors.border});
+  expect(StyleSheet.flatten(pause.props.style)).toMatchObject({borderRadius:12,borderWidth:StyleSheet.hairlineWidth,borderColor:menuTheme.colors.border});
   expect(tree.root.findAllByType(View).some(node=>{const style=StyleSheet.flatten(node.props.style);return style?.backgroundColor===menuTheme.colors.panel&&style?.borderRadius===menuChrome.card.borderRadius;})).toBe(true);
   await act(async()=>tree.update(<ScheduleReceipt job={job} onOpen={()=>{}}/>));
   const receipt=tree.root.findAll(node=>node.props.accessibilityLabel==='View schedule Check release notes'&&typeof node.props.onPress==='function')[0];
@@ -165,7 +165,7 @@ test('schedule filters opt into intrinsic wrapping while shared segments keep th
   const defaultList=tree.root.findAll(node=>node.props.accessibilityRole==='tablist')[0];
   expect(StyleSheet.flatten(defaultList.props.style).flexWrap).toBeUndefined();
   const defaultTab=tree.root.findAll(node=>node.props.accessibilityRole==='tab'&&typeof node.props.onPress==='function')[0];
-  expect(StyleSheet.flatten(defaultTab.props.style)).toMatchObject({flex:1,paddingHorizontal:4});
+  expect(StyleSheet.flatten(defaultTab.props.style)).toMatchObject({flex:1,paddingHorizontal:6});
   expect(StyleSheet.flatten(defaultTab.props.style).flexBasis).toBeUndefined();
  }finally{await act(async()=>tree.unmount());}
 });
@@ -191,5 +191,23 @@ test('cron frequency formatting, Run now action, and native Create sheet work cl
   await act(async()=>{titleInput.props.onChangeText('Morning digest');instructionsInput.props.onChangeText('Summarize inbox');});
   await act(async()=>press(tree,'Save schedule'));
   expect(posts[1]).toMatchObject({conversationId:9,operation:{action:'create',title:'Morning digest',kind:'reminder',text:'Summarize inbox',cron:'0 9 * * *'}});
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('collapsed schedule cards show compact next and last run summaries from actual data with 48dp summary targets',async()=>{
+ const pausedJob:ScheduleJob={...job,id:'b'.repeat(32),title:'Paused check',state:'paused',nextRunAt:undefined,history:[]};
+ const request=jest.fn(async()=>({jobs:[job,pausedJob]}));
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<SchedulesScreen visible request={request} onCompose={()=>{}} onOpenChat={()=>{}}/>);});
+ try{
+  const activeText=text(tree);
+  expect(activeText).toContain('Next:');
+  expect(activeText).toContain('Last: no change ·');
+  const summaryButton=tree.root.findAll(n=>n.props.accessibilityLabel==='Check release notes, active. Show details')[0];
+  expect(StyleSheet.flatten(summaryButton.props.style).minHeight).toBeGreaterThanOrEqual(48);
+  await act(async()=>press(tree,'Paused'));
+  const pausedText=text(tree);
+  expect(pausedText).toContain('Next: Paused');
+  expect(pausedText).toContain('Last: Not run yet');
  }finally{await act(async()=>tree.unmount());}
 });

@@ -46,13 +46,13 @@ test('a failed multi-select staging removes partial copies without admitting att
  expect(add).not.toHaveBeenCalled();expect(NativeModules.BobFiles.removeAttachment).toHaveBeenCalledWith('staged');
  await act(async()=>tree.unmount());
 });
-test('compact menu exposes common actions and moves advanced actions behind More',async()=>{
- const gallery=jest.fn(),more=jest.fn(),drawing=jest.fn();let tree!:Renderer.ReactTestRenderer;
- await act(async()=>{tree=Renderer.create(<PlusMenu bottom={90} maxHeight={400} disabled={false} onCamera={()=>{}} onGallery={gallery} onFiles={()=>{}} onDrawing={drawing} onModel={()=>{}} onMore={more}/>);});
- for(const label of ['Camera','Gallery','Files','Drawing','Model & thinking','More'])expect(find(tree,label)).toBeDefined();
+test('compact menu exposes common actions without a More menu',async()=>{
+ const gallery=jest.fn(),drawing=jest.fn();let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<PlusMenu bottom={90} maxHeight={400} disabled={false} onCamera={()=>{}} onGallery={gallery} onFiles={()=>{}} onDrawing={drawing}/>);});
+ for(const label of ['Camera','Gallery','Files','Drawing'])expect(find(tree,label)).toBeDefined();
  await act(async()=>find(tree,'Drawing').props.onPress());expect(drawing).toHaveBeenCalledTimes(1);
  await act(async()=>find(tree,'Gallery').props.onPress());expect(gallery).toHaveBeenCalledTimes(1);
- await act(async()=>find(tree,'More').props.onPress());expect(more).toHaveBeenCalledTimes(1);
+ expect(find(tree,'More')).toBeUndefined();
  expect(find(tree,'Updates')).toBeUndefined();await act(async()=>tree.unmount());
 });
 test('Android 14 limited photo permission is accepted without assuming whole-library access',async()=>{
@@ -155,11 +155,11 @@ test('attachment modal keeps Close left and Add right in a separate bottom foote
   expect(list.findAllByProps({testID:'section-footer'})).toHaveLength(0);
   expect(footer.findByProps({testID:'section-footer-leading'}).findAllByType(RoundAction).map(node=>node.props.label)).toEqual(['Close add files']);
   expect(StyleSheet.flatten(heading.findAllByType(View)[0].props.style)).toMatchObject({paddingHorizontal:16,paddingTop:16,paddingBottom:8});
-  expect(StyleSheet.flatten(find(tree,'report.pdf').props.style)).toMatchObject({minHeight:64});
-  expect(StyleSheet.flatten(find(tree,'Gallery tab').props.style)).toMatchObject({borderRadius:999,minHeight:48});
+  expect(StyleSheet.flatten(find(tree,'report.pdf').props.style)).toMatchObject({minHeight:56});
+  expect(StyleSheet.flatten(find(tree,'Gallery tab').props.style)).toMatchObject({borderRadius:10,minHeight:48});
   expect(footer.findByProps({testID:'section-footer-actions'}).findAll(node=>node.props.accessibilityLabel==='Add 0 attachments').length).toBeGreaterThan(0);
-  expect(StyleSheet.flatten(find(tree,'Add 0 attachments').props.style)).toMatchObject({borderRadius:999,borderWidth:1,borderColor:colors.foreground,backgroundColor:colors.surface});
-  expect(StyleSheet.flatten(tree.root.findByProps({testID:'page-search'}).props.style)).toMatchObject({borderRadius:999,backgroundColor:colors.surface});
+  expect(StyleSheet.flatten(find(tree,'Add 0 attachments').props.style)).toMatchObject({borderRadius:12,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.accent,backgroundColor:colors.accent});
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'page-search'}).props.style)).toMatchObject({borderRadius:12,backgroundColor:colors.surface});
   await act(async()=>find(tree,'report.pdf').props.onPress());
   expect(StyleSheet.flatten(find(tree,'report.pdf').props.style)).toMatchObject({borderColor:colors.selectedBorder,backgroundColor:colors.selectedSurface});
   await act(async()=>find(tree,'Close add files').props.onPress());expect(close).toHaveBeenCalledTimes(1);
@@ -253,7 +253,7 @@ test('picker tabs wrap whole intrinsic-width controls without restricting scalab
  await act(async()=>{tree=Renderer.create(<AttachmentPicker initialTab="files" limit={1000} onClose={()=>{}} onAdd={()=>{}}/>);});
  try{
   const tabs=tree.root.findAll(node=>node.props.accessibilityRole==='tablist')[0];
-  expect(StyleSheet.flatten(tabs.props.style)).toMatchObject({flexDirection:'row',flexWrap:'wrap',gap:8});
+  expect(StyleSheet.flatten(tabs.props.style)).toMatchObject({flexDirection:'row',flexWrap:'wrap',gap:2});
   for(const label of ['Gallery tab','Files tab']){
    const tab=find(tree,label),style=StyleSheet.flatten(tab.props.style);
    expect(style).toMatchObject({flexGrow:1,flexShrink:0,flexBasis:'auto',minHeight:48,maxWidth:'100%'});

@@ -16,8 +16,8 @@ export function AppearanceSettings(){
  // Reflow whole choices before short labels break into letter fragments.
  const choiceWidth=Math.ceil(80*Math.max(1,fontScale));
  return <SettingsGroup title="Theme">
-  <View accessibilityRole="radiogroup" accessibilityLabel="Theme" style={{flexDirection:'row',flexWrap:'wrap',gap:8,paddingVertical:8}}>
-   {options.map(({value,label,icon:Icon})=><TouchTarget haptic={false} key={value} accessibilityRole="radio" accessibilityLabel={`${label} theme`} accessibilityState={{checked:preference===value}} onPress={()=>choose(value)} style={[chrome.pill,{flex:1,flexBasis:choiceWidth,minWidth:choiceWidth,minHeight:56,padding:8,gap:5},preference===value&&chrome.selected]}><Icon size={20} color={colors.foreground}/><Text typography="ui" style={{...chrome.label,fontSize:15,lineHeight:23,color:colors.foreground,maxWidth:'100%'}}>{label}</Text></TouchTarget>)}
+  <View accessibilityRole="radiogroup" accessibilityLabel="Theme" style={{flexDirection:'row',flexWrap:'wrap',gap:6,paddingVertical:8}}>
+   {options.map(({value,label,icon:Icon})=>{const active=preference===value;return <TouchTarget haptic={false} key={value} accessibilityRole="radio" accessibilityLabel={`${label} theme`} accessibilityState={{checked:active}} onPress={()=>choose(value)} style={[chrome.pill,{flex:1,flexBasis:choiceWidth,minWidth:choiceWidth,minHeight:52,padding:8,gap:6},active&&chrome.selected]}><Icon size={18} color={active?colors.foreground:colors.muted}/><Text typography="ui" style={{...chrome.label,fontSize:15,lineHeight:22,color:active?colors.foreground:colors.muted,maxWidth:'100%'}}>{label}</Text></TouchTarget>;})}
   </View>
   <Text typography="ui" style={{color:colors.muted,fontSize:13,lineHeight:20,paddingBottom:8}}>Light uses beige menus. Dark uses dark menus. System follows your phone. Your choice is saved on this phone.</Text>
   {!!(error||storageError)&&<Text typography="ui" accessibilityLiveRegion="polite" style={{color:colors.foreground,fontSize:13,lineHeight:20,paddingBottom:8}}>{error||storageError}</Text>}

@@ -127,6 +127,6 @@ test('mixed recall/save phases compact by adjacent label only, never receipt or 
   {id:8,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'unknown',data:'keep visible'}]}]},
   {id:9,kind:'bob.memory-status',data:{phase:'unknown'}},
  ];
- for(const row of ordinary){expect(isCompactActivityEntry(row)).toBe(false);expect(chatEntryGap(tool,row)).toBe(16);expect(chatEntryGap(row,tool)).toBe(16);}
- expect(chatEntryGap(tool,undefined)).toBe(16);
+ for(const row of ordinary){expect(isCompactActivityEntry(row)).toBe(false);expect(chatEntryGap(tool,row)).toBe(10);expect(chatEntryGap(row,tool)).toBe(10);}
+ expect(chatEntryGap(tool,undefined)).toBe(10);
  });

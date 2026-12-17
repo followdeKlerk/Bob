@@ -57,3 +57,20 @@ test('unsupported app explains the Android requirement and has no battery/refres
 test('accepted launch shows Connecting before Android publishes the foreground service',async()=>{
  await mount(state({enabled:true,running:false,status:'connecting'}));expect(text()).toContain('Connecting');expect(text()).not.toContain('Paused ·');
 });
+
+test('shows workstation connection summary and opt-in safe diagnostic details when provided',async()=>{
+ await act(async()=>{
+  tree=Renderer.create(<KeepConnectedSettings state={state()} workstation={{name:'Home PC',health:{tone:'warning',badge:'Offline',rowDetail:'Selected · backend unreachable',summary:'Bob cannot reach this workstation right now.',nextStep:'Check Tailscale on both devices.',safeDetail:'Backend HTTPS stream unreachable'}}}/>);
+ });
+ expect(tree!.root.findByProps({testID:'workstation-connection-card'})).toBeDefined();
+ expect(text()).toContain('Home PC');
+ expect(text()).toContain('Offline');
+ expect(text()).toContain('Check Tailscale on both devices.');
+ expect(text()).not.toContain('60020–60027');
+ const toggle=control('Connection diagnostic details');
+ expect(toggle.props.accessibilityState.expanded).toBe(false);
+ await act(async()=>{toggle.props.onPress();});
+ expect(control('Connection diagnostic details').props.accessibilityState.expanded).toBe(true);
+ expect(text()).toContain('Backend HTTPS stream unreachable');
+ expect(text()).toContain('60020–60027');
+});

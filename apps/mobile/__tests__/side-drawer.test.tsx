@@ -87,7 +87,7 @@ test('New chat uses the coordinated light menu palette and remains available in 
 });
 
 test('drawer has a thin readable right edge without changing its full-height scroll layout',()=>{
- expect(StyleSheet.flatten(tree.root.findByProps({testID:'drawer-panel'}).props.style)).toMatchObject({borderRightWidth:1,borderRightColor:colors.foreground,height:'100%',overflow:'hidden'});
+ expect(StyleSheet.flatten(tree.root.findByProps({testID:'drawer-panel'}).props.style)).toMatchObject({borderRightWidth:StyleSheet.hairlineWidth,borderRightColor:colors.subtle,height:'100%',overflow:'hidden'});
 });
 
 test('embedded Workstations is a full-width destination with pairing but no sessions',async()=>{
@@ -121,7 +121,7 @@ test('session rows are compact single-line targets with independent working indi
  await act(async()=>tree.update(render()));
  for(const label of ['Selected idle session','Another session working']){
   const row=button(label),style=StyleSheet.flatten(row.props.style);
-  expect(style.minHeight).toBe(50);expect(style.marginBottom).toBeUndefined();expect(style.borderWidth).toBeUndefined();
+  expect(style.minHeight).toBe(48);expect(style.marginBottom).toBeUndefined();expect(style.borderWidth).toBeUndefined();
   expect(row.findAllByType(Text)[0].props.numberOfLines).toBe(1);
  }
  expect(button('Selected idle session').props.accessibilityState).toMatchObject({selected:true,busy:false});
@@ -153,8 +153,8 @@ test('visible session overflow is an independent 48dp target that opens controls
  for(const label of ['Rename','Pin to top','Archive','Delete']){
   const option=button(label);
   expect(StyleSheet.flatten(option.props.style).minHeight).toBeGreaterThanOrEqual(48);
-  const iconSurface=option.findAll(node=>StyleSheet.flatten(node.props.style)?.width===34)[0];
-  expect(StyleSheet.flatten(iconSurface.props.style)).toMatchObject({width:34,height:34});
+  const iconSurface=option.findAll(node=>StyleSheet.flatten(node.props.style)?.width===24)[0];
+  expect(StyleSheet.flatten(iconSurface.props.style)).toMatchObject({width:24,height:24});
   expect(StyleSheet.flatten(iconSurface.props.style).backgroundColor).toBeUndefined();
  }
  expect(dismiss).toHaveBeenCalled();expect(open).not.toHaveBeenCalled();expect(close).not.toHaveBeenCalled();expect(action).not.toHaveBeenCalled();
@@ -174,7 +174,7 @@ test('session filters use the Reusables track with scalable labels, 48dp targets
   for(const name of ['Chats','Archived','Trash']){
    expect(button(name).props.accessibilityState.selected).toBe(name===label);
    expect(button(name).findAllByType(Text)).toHaveLength(1);
-   expect(StyleSheet.flatten(button(name).props.style).backgroundColor).toBe(name===label?colors.selectedSurface:colors.surface);
+   expect(StyleSheet.flatten(button(name).props.style).backgroundColor).toBe(name===label?colors.selectedSurface:'transparent');
   }
  }
 });
@@ -280,4 +280,14 @@ test('workstation alias edit is a sibling target and does not open or switch the
  const alias=jest.fn();await act(async()=>tree.update(<SideDrawer embedded mode="workstations" visible onClose={close} navigation={[]} workspaces={[{id:'machine',label:'Desktop',onPress:open,onAlias:alias}]} conversations={[]} onNew={newChat} onSettings={()=>{}} disabled={false} pairing={null} onSessionAction={action}/>));
  act(()=>button('Edit alias for Desktop').props.onPress());expect(alias).toHaveBeenCalledTimes(1);expect(open).not.toHaveBeenCalled();
  act(()=>button('Desktop').props.onPress());expect(open).toHaveBeenCalledTimes(1);expect(alias).toHaveBeenCalledTimes(1);
+});
+
+test('workstation rows render truthful detail subtitles and optional summary banner',async()=>{
+ await act(async()=>tree.update(<SideDrawer embedded mode="workstations" visible onClose={close} navigation={[]} workstationSummary={<Text testID="ws-banner">Selected workstation offline</Text>} workspaces={[{id:'a',label:'Home PC',detail:'Selected · backend unreachable',selected:true,onPress:open},{id:'b',label:'Studio',detail:'Saved · select to check connection',onPress:open}]} conversations={[]} onNew={newChat} onSettings={()=>{}} disabled={false} pairing={null} onSessionAction={action}/>));
+ expect(tree.root.findByProps({testID:'ws-banner'})).toBeDefined();
+ const texts=tree.root.findAllByType(Text).map(node=>node.props.children);
+ expect(texts).toContain('Selected · backend unreachable');
+ expect(texts).toContain('Saved · select to check connection');
+ expect(button('Home PC').props.accessibilityHint).toBe('Selected · backend unreachable');
+ expect(button('Studio').props.accessibilityHint).toBe('Saved · select to check connection');
 });

@@ -30,7 +30,7 @@ export function SkillLibraryList({skills,selected,onSelect,onNew}:{skills:Record
  </View>;
 }
 const styles=themed(({colors,menuChrome})=>StyleSheet.create({
- library:{gap:16},card:{...menuChrome.card,padding:16,gap:12},heading:{flexDirection:'row',alignItems:'center',gap:12,minHeight:32},headingCopy:{flex:1,minWidth:0,gap:2},headingText:{fontSize:17,lineHeight:25,fontWeight:'600',color:colors.foreground,flexShrink:1},
- description:{fontSize:14,lineHeight:22,color:colors.muted},count:{fontSize:12,lineHeight:20,color:colors.muted},
- skill:{minHeight:72,flexDirection:'row',alignItems:'center',gap:12,paddingVertical:14,paddingHorizontal:8,borderRadius:12},divider:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.subtle},selected:{backgroundColor:colors.selectedSurface},skillCopy:{flex:1,minWidth:0,gap:4},name:{fontSize:16,lineHeight:24,color:colors.foreground},
+ library:{gap:14},card:{...menuChrome.card,padding:14,gap:10},heading:{flexDirection:'row',alignItems:'center',gap:10,minHeight:32},headingCopy:{flex:1,minWidth:0,gap:2},headingText:{fontSize:16,lineHeight:23,fontWeight:'600',color:colors.foreground,flexShrink:1},
+ description:{fontSize:13,lineHeight:20,color:colors.muted},count:{fontSize:12,lineHeight:19,color:colors.muted},
+ skill:{minHeight:56,flexDirection:'row',alignItems:'center',gap:12,paddingVertical:10,paddingHorizontal:8,borderRadius:10},divider:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.subtle},selected:{backgroundColor:colors.selectedSurface},skillCopy:{flex:1,minWidth:0,gap:3},name:{fontSize:15,lineHeight:22,fontWeight:'500',color:colors.foreground},
 }));

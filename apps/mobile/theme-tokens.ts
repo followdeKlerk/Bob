@@ -6,10 +6,10 @@ export type ThemeColors={[K in keyof typeof darkColors]:string};
 export const lightColors:ThemeColors={background:'#e8dfd0',navigationSurface:'#e5dfd4',assistantBubble:'#d5c5ae',ownerBubble:'#ddcfbb',bubbleMuted:'#554d40',panel:'#f0e8dc',iconSurface:'#e9e4da',selectedSurface:'#e2ddd2',selectedBorder:'#736b5e',surface:'#eee5d8',composer:'#f0e8dc',foreground:'#292720',body:'#343129',muted:'#655f54',border:'#958d7f',subtle:'#e6e0d5',accent:'#302d27',onAccent:'#fffdf8',navigationInk:'#3e382e',destructive:'#e2ddd2',danger:'#9b3428'};
 // Compatibility for non-rendering consumers; app components use useTheme.
 export const colors=darkColors;
-export const menuRadii={card:24,control:24,icon:14} as const;
+export const menuRadii={card:16,control:12,icon:10} as const;
 export function makeMenuChrome(colors:ThemeColors){return {
  card:{borderRadius:menuRadii.card,borderWidth:1,borderColor:colors.subtle,backgroundColor:colors.panel},
- control:{borderRadius:menuRadii.control,minHeight:48,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface},
+ control:{borderRadius:menuRadii.control,minHeight:48,borderWidth:1,borderColor:colors.subtle,backgroundColor:colors.surface},
  input:{borderRadius:menuRadii.control,minHeight:48,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface},
  icon:{borderRadius:menuRadii.icon,backgroundColor:colors.iconSurface},
  selected:{borderColor:colors.selectedBorder,backgroundColor:colors.selectedSurface},

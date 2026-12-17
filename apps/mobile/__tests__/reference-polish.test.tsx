@@ -25,7 +25,7 @@ test.each(['dark','light'] as const)('skill catalog has a readable grouped hiera
  const render=(selected='')=><ThemeContext.Provider value={theme}><SkillLibraryList skills={skills} selected={selected} onSelect={onSelect} onNew={onNew}/></ThemeContext.Provider>;
  await act(async()=>{tree=Renderer.create(render());});
  const search=tree!.root.findByType(PageSearch),row=button(tree!,'Edit skill writing-guide');
- expect(StyleSheet.flatten(row.props.style)).toMatchObject({minHeight:72});
+ expect(StyleSheet.flatten(row.props.style)).toMatchObject({minHeight:56});
  expect(row.props.accessibilityHint).toContain('Enabled');
  expect(tree!.root.findAllByType(NativeText).every(n=>n.props.allowFontScaling!==false)).toBe(true);
  const longName=button(tree!,'Edit skill a-very-long-name-that-must-wrap-on-a-small-phone-without-clipping').findAllByType(Text)[0];
@@ -61,7 +61,7 @@ test.each(['dark','light'] as const)('destructive session action has explicit co
  const danger=button(tree!,'Delete'),normal=button(tree!,'Archive');
  expect(StyleSheet.flatten(danger.findByType(Text).props.style).color).toBe(menuTheme.colors.danger);
  expect(StyleSheet.flatten(normal.findByType(Text).props.style).color).toBe(menuTheme.colors.foreground);
- expect(StyleSheet.flatten(danger.props.style)).toMatchObject({minHeight:56,minWidth:48});
+ expect(StyleSheet.flatten(danger.props.style)).toMatchObject({minHeight:50,minWidth:48});
  expect(onAction).not.toHaveBeenCalled();
 });
 
@@ -71,7 +71,7 @@ test('large-font theme choices reflow before short labels fragment, without shri
  await act(async()=>{tree=Renderer.create(<AppearanceSettings/>);});
  for(const label of ['System','Light','Dark']){
   const choice=button(tree!,`${label} theme`);
-  expect(StyleSheet.flatten(choice.props.style)).toMatchObject({flexBasis:120,minWidth:120,minHeight:56});
+  expect(StyleSheet.flatten(choice.props.style)).toMatchObject({flexBasis:120,minWidth:120,minHeight:52});
   const text=choice.findByType(Text);
   expect(text.props.allowFontScaling).not.toBe(false);expect(text.props.numberOfLines).toBeUndefined();
  }

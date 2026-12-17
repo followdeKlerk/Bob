@@ -11,6 +11,7 @@ import {TerminalKeyRow} from './terminal-key-row';
 import {useOverlayBack} from './overlay-host';
 import {themed,useThemedValue,useTheme} from '../theme';
 import {terminalConnection,terminalKeyLayout,terminalNative,terminalStatus,type TerminalControl,type TerminalState,type TerminalStatus,type TerminalTarget} from '../terminal';
+import {terminalFailureDiagnosis} from '../connection-diagnostics';
 
 const NativeTerminal=requireNativeComponent<ViewProps&{session:string;active:boolean;control?:TerminalControl;onState:(event:NativeSyntheticEvent<TerminalState>)=>void}>('BobTerminalView');
 type Props={visible:boolean;target?:TerminalTarget;workstation?:string;allowed:boolean;bottomInset?:number;menuOpen?:boolean;menu?:React.ReactNode;onBack:()=>void;request:(path:string,method?:string,body?:unknown,signal?:AbortSignal)=>Promise<unknown>};
@@ -21,7 +22,7 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
  const styles=useThemedValue(stylesTheme),{colors}=useTheme(),window=useWindowDimensions(),overlayBack=useOverlayBack();
  const menuTheme=useMenuTheme(),menuStyles=stylesTheme(menuTheme),menuColors=menuTheme.colors;
  const [frame,setFrame]=useState({width:0,height:0}),[headerHeight,setHeaderHeight]=useState(44),[footerHeight,setFooterHeight]=useState(64);
- const [status,setStatus]=useState<TerminalStatus>(),[phase,setPhase]=useState<Phase>('idle'),[message,setMessage]=useState(''),[handle,setHandle]=useState<string>(),[more,setMore]=useState(false),[ctrl,setCtrl]=useState(false),[control,setControl]=useState<TerminalControl>(),[endUnknown,setEndUnknown]=useState(false);
+ const [status,setStatus]=useState<TerminalStatus>(),[phase,setPhase]=useState<Phase>('idle'),[message,setMessage]=useState(''),[hint,setHint]=useState(''),[handle,setHandle]=useState<string>(),[more,setMore]=useState(false),[ctrl,setCtrl]=useState(false),[control,setControl]=useState<TerminalControl>(),[endUnknown,setEndUnknown]=useState(false);
  const [foreground,setForeground]=useState(AppState.currentState!=='background'&&AppState.currentState!=='inactive');
  const scope=target?`${target.backendId}:${target.conversationId}`:'';
  const latest=useRef({visible,scope,allowed,request,target,foreground});latest.current={visible,scope,allowed,request,target,foreground};
@@ -38,7 +39,7 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
   const selected=latest.current.target,captured=latest.current.scope;
   if(!selected||!latest.current.visible||!latest.current.allowed||!latest.current.foreground||busy.current!==undefined)return;
   const ticket=++generation.current;busy.current=ticket;
-  setMore(false);setMessage('');setPhase('checking');clearLocal();
+  setMore(false);setMessage('');setHint('');setPhase('checking');clearLocal();
   const controller=new AbortController();read.current=controller;
   const timer=setTimeout(()=>controller.abort(),15000);
   try{
@@ -47,8 +48,8 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
    if(!current(ticket,captured))return;
    if(controller.signal.aborted)throw Error('Expired read');
    const next=terminalStatus(raw);setStatus(next);setEndUnknown(false);
-   if(!native||!capability.available){setPhase('unavailable');setMessage(capability.reason??'The native terminal is unavailable in this build.');return;}
-   if(!next.available){setPhase('unavailable');setMessage(next.reason??'Mosh is unavailable on this workstation.');return;}
+   if(!native||!capability.available){setPhase('unavailable');setMessage(capability.reason??'The native terminal is unavailable in this build.');setHint('Embedded terminal requires the arm64 Android build with the packaged Mosh client.');return;}
+   if(!next.available){setPhase('unavailable');setMessage(next.reason??'Mosh is unavailable on this workstation.');setHint('Terminal requires host mosh-server, tmux, Python 3, and UDP ports 60020–60027 over Tailscale (separate from chat pairing).');return;}
    if(!connectAfter){setPhase('closed');setMessage(next.session?'Session available.':'Session ended.');return;}
    setPhase('starting');
    // The menu selection is admission. Never retry a failed POST on a timer or resume.
@@ -71,13 +72,14 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
    if(!current(ticket,captured))return;
    const code=(cause as {httpStatus?:number}|undefined)?.httpStatus;
    if(typeof code==='number'&&code>=400&&code<500&&code!==408&&code!==429)pending.current=undefined;
-   setPhase('failed');setMessage(code===429?'All terminal slots are in use. End an existing terminal session to open a new one.':'Could not open terminal. Tap Reconnect to try again.');
+   const diagnosis=terminalFailureDiagnosis(cause,'bootstrap',controller.signal.aborted);
+   setPhase('failed');setMessage(diagnosis.message);setHint(diagnosis.hint??'');
   }finally{clearTimeout(timer);if(busy.current===ticket)busy.current=undefined;}
  }
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;invalidate();};},[]);
  useEffect(()=>{pending.current=undefined;setStatus(undefined);setEndUnknown(false);},[scope]);
  useEffect(()=>{
-  setMore(false);setHandle(undefined);setCtrl(false);setControl(undefined);setMessage('');
+  setMore(false);setHandle(undefined);setCtrl(false);setControl(undefined);setMessage('');setHint('');
   if(visible&&allowed&&target)void check(true);
   return()=>invalidate();
   // App passes an inline request adapter; only a deliberate entry/scope change admits work.
@@ -85,7 +87,7 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
  useEffect(()=>{
   const listener=AppState.addEventListener('change',state=>{
    const active=state==='active';latest.current.foreground=active;setForeground(active);
-   if(!active){invalidate();setHandle(undefined);setCtrl(false);setMore(false);setPhase('closed');setMessage('Session paused.');}
+   if(!active){invalidate();setHandle(undefined);setCtrl(false);setMore(false);setPhase('closed');setMessage('Session paused.');setHint('');}
   });return()=>listener.remove();
  },[]);
  useEffect(()=>{if(!more)return;const listener=BackHandler.addEventListener('hardwareBackPress',()=>{if(overlayBack())return true;setMore(false);return true;});return()=>listener.remove();},[more,overlayBack]);
@@ -117,19 +119,20 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
   if(value.session!==prepared.current||!latest.current.visible||!latest.current.foreground)return;
   if(value.acknowledged!==undefined&&value.acknowledged===commands.current[0]?.sequence){commands.current.shift();setControl(commands.current[0]);}
   if(typeof value.ctrl==='boolean')setCtrl(value.ctrl);
-  if(value.phase==='running'){setPhase('running');setMessage('');}
-  else if(value.phase==='failed'||value.phase==='closed'){clearLocal();setPhase(value.phase);setMessage('Terminal disconnected.');}
+  if(value.phase==='running'){setPhase('running');setMessage('');setHint('');}
+  else if(value.phase==='failed'){clearLocal();const diagnosis=terminalFailureDiagnosis(undefined,'native-disconnect');setPhase('failed');setMessage(diagnosis.message);setHint(diagnosis.hint??'');}
+  else if(value.phase==='closed'){clearLocal();setPhase('closed');setMessage('Terminal disconnected.');setHint('');}
  }
  async function endSession(id:string,captured:string,confirmationGeneration:number){
   const selected=latest.current.target;
   if(!mounted.current||confirmationGeneration!==generation.current||!selected||latest.current.scope!==captured||!latest.current.visible||!latest.current.foreground||!latest.current.allowed||busy.current!==undefined)return;
-  const ticket=++generation.current;busy.current=ticket;clearLocal();setPhase('checking');setMessage('');
+  const ticket=++generation.current;busy.current=ticket;clearLocal();setPhase('checking');setMessage('');setHint('');
   try{
    const result=await latest.current.request(`chats/${selected.conversationId}/terminal`,'DELETE',{sessionId:id}) as {ended?:boolean};
    if(!current(ticket,captured))return;
    if(result?.ended!==true)throw Error('Unconfirmed');
-   pending.current=undefined;setStatus(previous=>previous?{...previous,session:undefined}:previous);setEndUnknown(false);setPhase('closed');setMessage('Session ended.');
-  }catch{if(current(ticket,captured)){setEndUnknown(true);setPhase('failed');setMessage('Could not confirm session closure. Check status before retrying.');}}
+   pending.current=undefined;setStatus(previous=>previous?{...previous,session:undefined}:previous);setEndUnknown(false);setPhase('closed');setMessage('Session ended.');setHint('');
+  }catch{if(current(ticket,captured)){const diagnosis=terminalFailureDiagnosis(undefined,'end-session');setEndUnknown(true);setPhase('failed');setMessage(diagnosis.message);setHint(diagnosis.hint??'');}}
   finally{if(busy.current===ticket)busy.current=undefined;}
  }
  function confirmEnd(){
@@ -162,6 +165,7 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
     {(!handle||unavailable)&&<ScrollView contentContainerStyle={styles.empty} keyboardShouldPersistTaps="handled">
      {loading&&!unavailable?<><ActivityIndicator color={colors.foreground} accessibilityLabel="Opening terminal"/><Text typography="ui" style={styles.message}>Connecting…</Text></>:<>
       {!!(unavailable||message)&&<Text typography="ui" accessibilityLiveRegion="polite" style={styles.message}>{unavailable||message}</Text>}
+      {!unavailable&&!!hint&&<Text typography="ui" style={styles.hint}>{hint}</Text>}
       {!unavailable&&<SectionAction label={endUnknown?'Check status':'Reconnect'} disabled={!foreground} onPress={()=>void check(!endUnknown)}/>}
      </>}
     </ScrollView>}
@@ -185,7 +189,7 @@ export function TerminalScreen({visible,target,workstation,allowed,bottomInset=0
  </View>;
 }
 const stylesTheme=themed(theme=>{const {colors}=theme;return StyleSheet.create({
- root:{position:'absolute',top:0,right:0,bottom:0,left:0,zIndex:25,backgroundColor:colors.background},workspace:{flex:1},viewport:{flex:1,minHeight:0},native:{flex:1},empty:{flexGrow:1,justifyContent:'center',alignItems:'center',padding:20,gap:16},message:{fontSize:15,lineHeight:23,color:colors.muted,textAlign:'center'},
+ root:{position:'absolute',top:0,right:0,bottom:0,left:0,zIndex:25,backgroundColor:colors.background},workspace:{flex:1},viewport:{flex:1,minHeight:0},native:{flex:1},empty:{flexGrow:1,justifyContent:'center',alignItems:'center',padding:20,gap:16},message:{fontSize:15,lineHeight:23,color:colors.muted,textAlign:'center'},hint:{fontSize:13,lineHeight:20,color:colors.muted,textAlign:'center',maxWidth:360},
  disabled:{opacity:0.4},hidden:{display:'none'},compactPanel:{maxHeight:'100%',padding:8,paddingBottom:8},compactHeading:{paddingBottom:2,justifyContent:'flex-end'},
- moreOverlay:{...StyleSheet.absoluteFill,justifyContent:'flex-end',backgroundColor:'#00000088'},morePanel:{maxHeight:'90%',backgroundColor:colors.background,borderColor:colors.border,borderWidth:1,borderTopLeftRadius:24,borderTopRightRadius:24,padding:16,paddingBottom:20},moreHeading:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingBottom:8},moreTitle:{fontSize:18,lineHeight:26,color:colors.foreground,flexShrink:1},menuRow:{minHeight:52,height:'auto',paddingVertical:12,paddingHorizontal:12,flexDirection:'row',justifyContent:'flex-start',gap:14,borderRadius:16},menuText:{fontSize:16,lineHeight:24,color:colors.foreground,flexShrink:1},
+ moreOverlay:{...StyleSheet.absoluteFill,justifyContent:'flex-end',backgroundColor:'#00000088'},morePanel:{maxHeight:'90%',backgroundColor:colors.background,borderColor:colors.subtle,borderWidth:StyleSheet.hairlineWidth,borderTopLeftRadius:16,borderTopRightRadius:16,padding:16,paddingBottom:20},moreHeading:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingBottom:8},moreTitle:{fontSize:17,lineHeight:24,fontWeight:'600',color:colors.foreground,flexShrink:1},menuRow:{minHeight:48,height:'auto',paddingVertical:10,paddingHorizontal:12,flexDirection:'row',justifyContent:'flex-start',gap:12,borderRadius:12},menuText:{fontSize:15,lineHeight:22,color:colors.foreground,flexShrink:1},
 });});

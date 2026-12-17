@@ -97,7 +97,7 @@ test('default stays off until preference known; enable asks missing permissions 
  await mount();expect(api.enabled).toBe(false);expect(PermissionsAndroid.requestMultiple).not.toHaveBeenCalled();
  await act(async()=>{await Promise.all([api.toggle(),api.toggle()]);});
  expect(PermissionsAndroid.requestMultiple).toHaveBeenCalledTimes(1);expect(PermissionsAndroid.requestMultiple).toHaveBeenCalledWith([PermissionsAndroid.PERMISSIONS.READ_CALENDAR,PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR,PermissionsAndroid.PERMISSIONS.READ_CONTACTS,PermissionsAndroid.PERMISSIONS.CAMERA]);
- expect(api.enabled).toBe(true);expect(api.permissions).toContain('0/4');
+ expect(api.enabled).toBe(true);expect(api.permissions).toContain('0/3');
  await render({requests:[item({action:'timer_set',parameters:{seconds:30}})]});expect(NativeModules.BobPhoneTools.execute).toHaveBeenCalledTimes(1);
 });
 

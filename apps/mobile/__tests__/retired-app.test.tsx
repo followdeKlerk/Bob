@@ -107,7 +107,7 @@ test('no retired integration creation/setup controls in empty chat or Sessions; 
   expect(activeRoot(tree).findByType(DraftInput).props.scope).toBe(`${a.backendId}:10`);
   expect(activeRoot(tree).findByType(DraftInput).props.editable).toBe(true);
   await press(tree,'Chat actions');
-  for(const label of ['Files','Camera','Gallery','Drawing','Model & thinking','More'])expect(button(tree,label)).toBeDefined();
+  for(const label of ['Files','Camera','Gallery','Drawing'])expect(button(tree,label)).toBeDefined();
   expect(fetchMock.mock.calls.some(([url])=>String(url).includes('chat-profiles'))).toBe(false);
  }finally{await act(async()=>tree.unmount());}
 });
@@ -202,12 +202,13 @@ test('late lookup from previous backend cannot retire the new backend’s same-n
  fetchMock.mockImplementation(async(input:any,options?:any)=>String(input)===`${a.endpoint}/v1/chats/7/configure`?pending.promise:defaultApi(input,options));
  const tree=await mount(7);
  try{
-  expect(button(tree,'Send message').props.disabled).toBe(true);
+  expect(button(tree,'Send message')).toBeUndefined();
+  expect(activeRoot(tree).findByType(DraftInput).props.editable).toBe(false);
   await switchBackend(tree);await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onOpenSession(7));
   await act(async()=>pending.resolve(response({profile})));
   expect(activeRoot(tree).findByType(DraftInput).props.scope).toBe(`${b.backendId}:7`);expect(activeRoot(tree).findByType(DraftInput).props.editable).toBe(true);
   expect(text(tree)).not.toContain(LOCAL_CHAT_REMOVED);
-  await press(tree,'Chat actions');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Model & thinking')).toBeDefined();expect(button(tree,'Camera')).toBeDefined();
+  await press(tree,'Chat actions');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Model & thinking')).toBeUndefined();expect(button(tree,'Camera')).toBeDefined();
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -251,8 +252,9 @@ test('ordinary chat still sends with subagents and exposes model, settings and a
   await navigate(tree,'Chat');
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
   await act(async()=>draft.props.onChangeText('Keep this draft while choosing a model'));
-  await press(tree,'Chat actions');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Model & thinking')).toBeDefined();
-  await press(tree,'Model & thinking');
+  await press(tree,'Chat actions');expect(button(tree,'Conversation settings')).toBeUndefined();expect(button(tree,'Model & thinking')).toBeUndefined();
+  await act(async()=>activeRoot(tree).findByProps({testID:'chat-header-identity'}).props.onPress());
+  await press(tree,'Model');
   expect(activeRoot(tree).findAllByType(PlusMenu)).toHaveLength(0);
   const picker=activeRoot(tree).findByType(require('../components/model-picker').ModelPicker);
   expect(picker.props.visible).toBe(true);

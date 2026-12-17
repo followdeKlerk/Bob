@@ -1,3 +1,6 @@
+import {TurnActivityRow,TurnActivitySheet} from './components/turn-activity';
+import type {TurnActivity} from './turn-activity';
+import {useTurnTimeline} from './use-turn-timeline';
 import {MenuTheme,useMenuTheme} from './menu-theme';
 import {useSessionShell,type SessionShell,type SessionDestination} from './use-session-shell';
 import {sessionKey,type SessionTarget} from './retained-sessions';
@@ -24,22 +27,18 @@ import {openSpeechSettings,speechState,subscribeSpeech,stopSpeech} from './speec
 import {SPEECH_CAPTURE_HELP} from './components/speech-options';
 import {VoiceModelsCard} from './components/voice-models-card';
 import 'react-native-get-random-values';
-import Animated from 'react-native-reanimated';
 import {Button as KitButton} from './components/ui/button';
 import {Text as KitText} from './components/ui/text';
-import {Plus, ArrowUp, ArrowDown, ArrowLeft, Square, ChevronRight, ChevronDown, Paperclip, X, RefreshCw} from 'lucide-react-native';
+import {Plus, ArrowUp, ArrowDown, ArrowLeft, Square, ChevronRight, ChevronDown, X, RefreshCw} from 'lucide-react-native';
 import {menuRadii,themed,useTheme,useThemedValue} from './theme';
 import {surfaceAnchors} from './surface-placement';
-import {replyOutputPlacement,replyOutputRows,type ReplyEntry} from './chat-replies';
+import {replyOutputPlacement,replyOutputRows} from './chat-replies';
 import {ChatMotionProvider} from './chat-motion';
 import {useTranscriptLayout,TranscriptGaps,TranscriptSeparator,entryTimestamp} from './transcript-layout';
 import {AppMotionProvider} from './app-motion';
-import {PebblePresence} from './components/pebble-presence';
-import {helperPortraits} from './components/helper-satellites';
 import {composerActivity} from './composer-activity';
 import {MotionSurface,PersistentMotionSurface} from './components/motion-surface';
 import {OverlayHost,useOverlayHost,useOverlayScope} from './components/overlay-host';
-import {useModalTransition} from './components/modal-transition';
 import {MessageEntrance,MessageEntrances} from './components/message-entrance';
 import {KeyboardLayout,KeyboardComposer,KeyboardCapsule,nativeKeyboardLayout} from './components/keyboard-layout';
 import {InlineSurface} from './components/inline-surface';
@@ -50,10 +49,18 @@ import {CacheSettings} from './components/cache-settings';
 import {ToolsScreen,ToolsPresentationCache,type ToolsPage} from './components/tools-screen';
 import {SkillLibraryList} from './components/library-sections';
 import {cacheGeneration,readChatListCache,writeChatListCache} from './download-cache';
+import {clearBackendSessionsCache} from './sessions-cache';
 import {SettingsHome} from './components/settings-home';
 import {SettingsGroup,SettingsRow,SectionHeading,SectionActions,SectionAction,SectionBody,SectionViewport,RoundAction} from './components/section-ui';
-import {Bell,Clock3,Volume2,MapPin,SlidersHorizontal,Download,Stethoscope,Users,BookOpen} from 'lucide-react-native';
+import {Bell,Volume2,MapPin,SlidersHorizontal,Download,Stethoscope,BookOpen} from 'lucide-react-native';
 import {AgentsScreen} from './components/agents-screen';
+import {CommandPalette} from './components/command-palette';
+import {MessageSearchSheet} from './components/message-search-sheet';
+import {WorkQueueSheet,type DeliveryCheckState} from './components/work-queue-sheet';
+import {resolveMessageSearchMatchIndex} from './message-search';
+import {type NavigationActionId} from './navigation-catalog';
+import {buildWorkQueueSnapshot,canCheckOutgoingDelivery,canRetryOutgoingFromQueue,isNativeBackgroundItem,parseDeliveryAdmission} from './work-status';
+import {buildConversationContextDisplay} from './context-usage';
 import {type BottomDestination} from './components/bottom-tabs';
 import {ChatNavigation} from './components/chat-navigation';
 import {MenuReadCache} from './menu-read-cache';
@@ -75,21 +82,24 @@ import {useBuildStatus} from './use-build-status';
 import {OutgoingAttachments} from './components/outgoing-attachments';
 import {visibleOutgoing,editableUnsentAttachments,mergeOutgoing,outgoingAnchor,outgoingLabel,transcriptKey,type OutgoingMessage} from './message-outbox';
 import {QuestionCard,type Question} from './components/question-card';
-import {NotesScreen} from './components/notes-screen';
+import {NotesScreen,MAX_NOTE_DRAFT_INSERT_CHARS} from './components/notes-screen';
 import {DraftInput,composerTransition} from './components/draft-input';
 import {SkillPicker} from './components/skill-picker';
 import {skillQuery,pickerRequest} from './skill-picker';
 import {useBackNavigation} from './use-back-navigation';
 import {PhoneToolsSettings} from './components/phone-tools-settings';
 import {KeepConnectedSettings} from './components/keep-connected-settings';
+import {workstationHealth} from './connection-diagnostics';
 import {copyAppDiagnostics} from './app-diagnostics';
 import {ModelContent} from './components/model-content';
 import {ChatBubble,needsWideBubble} from './components/chat-bubble';
+import {ChatHeader,CHAT_HEADER_HEIGHT} from './components/chat-header';
+import {EdgeFade} from './components/edge-fade';
+import {chatPalettes} from './chat-theme';
 import {PeerAdmission} from './components/peer-admission';
 import {AttachmentPicker} from './components/attachment-picker';
 import {PlusMenu} from './components/plus-menu';
 import {PlusMenuPlacement} from './components/plus-menu-placement';
-import {SheetDragHandle,useSheetDrag} from './components/sheet-drag-handle';
 import {MessageActionSheet,type BubbleActionTarget} from './components/message-action-sheet';
 import {TouchTarget} from './components/touch-target';
 import {AttachmentThumbnail,type DraftAttachment} from './components/attachment-thumbnail';
@@ -97,10 +107,13 @@ import {DrawingEditor} from './components/drawing-editor';
 import {useScopedSnapshot} from './use-scoped-snapshot';
 import {useLibraryDrafts,useLibraryOperations,type LibraryChange} from './use-library-editor';
 import {useChatFollow} from './use-chat-follow';
-import {ModelPicker,type ModelChoice} from './components/model-picker';
+import {ModelPicker,type ModelChoice,type ModelOption} from './components/model-picker';
+import {RuntimePicker,DEFAULT_CHAT_RUNTIMES,compactRuntimeLabel,type ChatRuntimeId,type ChatRuntimeOption,type ExternalRuntimeId,type ExternalRuntimeModelChoice,type RuntimeModelCatalog,type RuntimeThinkingOption} from './components/runtime-picker';
 import {linkToolResults} from './tool-results';
 import {useTranscriptLiveTools} from './transcript-live-tools';
-import {hasInlineChatContent,isRecordedToolGeneration,inputAttribution,isActiveSubagent,memoryStatusText,learningStatusText,compactMemoryStatuses,isCompactActivityEntry} from './chat-presentation';
+import {hasInlineChatContent,inputAttribution,isActiveSubagent,isContextResetEntry,memoryStatusText,learningStatusText,compactMemoryStatuses,isCompactActivityEntry,parseAgentExchange} from './chat-presentation';
+import {ChatExchangeMarker} from './components/chat-exchange-marker';
+import {AwaitingRepliesPill,type AwaitingReplyItem} from './components/awaiting-replies-pill';
 import {ToolContent} from './components/tool-content';
 import {CHAT_CONTENT_GAP} from './tool-presentation';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -110,8 +123,6 @@ import {
   AppState,
   NativeModules,
   useWindowDimensions,
-  DeviceEventEmitter,
-  Animated as NativeAnimated,
   Keyboard,
   PermissionsAndroid,
   Platform,
@@ -128,7 +139,7 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
 import {readBackendCredential,replaceBackendCredential} from './backend-credential';
-import {reuseSnapshotEntries} from './snapshot-cache';
+import {reuseSnapshotEntries,sameSnapshotValue} from './snapshot-cache';
 import {snapshotStream,type SnapshotStream,type SnapshotLifecycle} from './snapshot-stream';
 import {chatSnapshotStream,continuousSnapshotSupported,type ChatSnapshotStream} from './continuous-snapshot-stream';
 import {useStoredHistory} from './stored-history';
@@ -160,10 +171,10 @@ function Button({label,onPress,disabled=false,accessibilityLabel,menu=false}: {m
 
   return <KitButton variant="secondary" accessibilityLabel={accessibilityLabel??label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[styles.button,menu&&styles.menuButton]}><KitText style={[styles.buttonText,menu&&styles.menuButtonText]}>{label}</KitText></KitButton>;
 }
-function IconButton({icon:Icon,label,onPress,disabled=false,primary=false}:{icon:typeof Plus;label:string;onPress:()=>void;disabled?:boolean;primary?:boolean}) {
+function IconButton({icon:Icon,label,onPress,disabled=false,primary=false,accentFill,accentInk}:{icon:typeof Plus;label:string;onPress:()=>void;disabled?:boolean;primary?:boolean;accentFill?:string;accentInk?:string}) {
  const {colors}=useTheme();
 
- return <KitButton variant="ghost" size="icon" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={{width:48,height:48,borderRadius:24,backgroundColor:'transparent',opacity:disabled?0.4:1}}>{primary?<View pointerEvents="none" style={{width:32,height:32,borderRadius:16,backgroundColor:colors.accent,alignItems:'center',justifyContent:'center'}}><Icon size={Icon===Square?14:22} color={colors.onAccent} fill={Icon===Square?colors.onAccent:'none'} strokeWidth={2.6}/></View>:<Icon size={22} color={colors.foreground}/>}</KitButton>;
+ return <KitButton variant="ghost" size="icon" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={{width:48,height:48,borderRadius:24,backgroundColor:'transparent',opacity:disabled?0.4:1}}>{primary?<View pointerEvents="none" style={{width:36,height:36,borderRadius:18,backgroundColor:accentFill??colors.accent,alignItems:'center',justifyContent:'center'}}><Icon size={Icon===Square?14:20} color={accentInk??colors.onAccent} fill={Icon===Square?(accentInk??colors.onAccent):'none'} strokeWidth={2.4}/></View>:<Icon size={22} color={colors.foreground}/>}</KitButton>;
 }
 /** Unlabelled card when the page heading already supplies the section name. */
 function SettingsCard({children}:{children:React.ReactNode}) {
@@ -214,18 +225,27 @@ type TranscriptActions={
   answerQuestion:(questionId:string,text:string)=>Promise<void>;
   setVisualWidth:(width:number)=>void;
   openMessageActions:(target:BubbleActionTarget)=>void;
+  openConversation:(conversationId:number)=>void;
 };
-const TranscriptRow=React.memo(function TranscriptRow({item,dateLabel,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurface,scheduleJob,optimistic,remoteArtifactIds,results,messageEntrances,actionsRef}:{
-  item:Entry;dateLabel?:string;isChild:boolean;backend?:Backend;backends:Backend[];active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;
+function BubbleDeliveryStatus({delivery,failed,itemId,ordinaryChat,onRemove,onRetry}:{delivery?:string;failed?:OutgoingMessage;itemId:number;ordinaryChat:boolean;onRemove:(messageId:string,fileId:string)=>void;onRetry:(item:OutgoingMessage)=>void}){
+  const {colors}=useTheme();
+  return <>
+    {delivery&&<Text accessibilityLiveRegion={itemId<0?'polite':'none'} style={{color:colors.bubbleMuted,fontSize:11,lineHeight:18,minHeight:18,marginTop:6,alignSelf:'flex-end'}}>{delivery}</Text>}
+    {failed&&<View style={{gap:4}}>{failed.attachmentRecovery&&editableUnsentAttachments(failed)&&failed.files.map(file=><Button key={file.id} label={`Remove ${file.name} from unsent message`} disabled={!ordinaryChat} onPress={()=>onRemove(failed.id,file.id)}/>)}{!!failed.lastError&&<Text style={{color:colors.bubbleMuted,fontSize:12,lineHeight:19}}>{failed.lastError}</Text>}<Button disabled={!ordinaryChat} label={failed.admitted||failed.uncertain?"Check delivery":"Retry sending"} onPress={()=>onRetry(failed)}/></View>}
+  </>;
+}
+const TranscriptRow=React.memo(function TranscriptRow({item,turn,inActivity=false,onTurn,dateLabel,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurface,scheduleJob,optimistic,remoteArtifactIds,results,messageEntrances,actionsRef}:{
+  item:Entry;turn?:TurnActivity;inActivity?:boolean;onTurn:(id:string)=>void;dateLabel?:string;isChild:boolean;backend?:Backend;backends:Backend[];active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;
   inlineSurface?:{backendId:string;rootScope:string;value:ReturnType<typeof InteractiveSummary.parse>};
   scheduleJob?:any;optimistic?:OutgoingMessage;remoteArtifactIds:string[];
   results:Map<string,any>;messageEntrances:MessageEntrances;actionsRef:React.RefObject<TranscriptActions>;
 }){
-  const {colors}=useTheme();
+  const {colors,scheme}=useTheme();
+  const chatPalette=chatPalettes[scheme];
   const styles=useThemedValue(stylesTheme);
   if(item.inlineSurfaceId){return inlineSurface&&backend?<View testID={`surface-entry-${item.inlineSurfaceId}`}><InlineSurface backend={backend} surface={inlineSurface.value} onExpand={()=>actionsRef.current.openSurface(inlineSurface)}/></View>:null;}
   const attribution=inputAttribution(item),user=attribution.owner;
-  const memoryStatus=memoryStatusText(item),learningStatus=learningStatusText(item);
+  const memoryStatus=memoryStatusText(item),learningStatus=learningStatusText(item),agentExchange=parseAgentExchange(item);
   const peerAdmission=item.kind==='bob.peer-admission';
   const parsedArtifact=(item.kind==='bob.artifact'||item.kind==='bob.file')?Attachment.safeParse(item.data):undefined;
   const artifact=!!parsedArtifact?.success;
@@ -236,21 +256,25 @@ const TranscriptRow=React.memo(function TranscriptRow({item,dateLabel,isChild,ba
   const scheduleReceipt=item.kind==='bob.schedule-receipt',scheduleAlert=item.kind==='bob.schedule-alert';
   const mediaActive=active&&(isChild?screen==='Agents':screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor);
   const fileActive=active&&(isChild?screen==='Agents':screen==='Chat'&&!navigationOpen&&!actions);
-  const body=scheduleReceipt?<ScheduleReceipt job={scheduleJob} onOpen={()=>actionsRef.current.openSchedules()}/>:scheduleAlert?<ScheduleAlert data={item.data} onOpen={()=>actionsRef.current.openSchedules()}/>:originalText!==undefined?<Text selectable style={styles.message}>{originalText}</Text>:peerAdmission?<PeerAdmission data={item.data} peerName={backends.find(b=>b.backendId===(item.data as {peerId?:string}|undefined)?.peerId)?.name}/>:imageGroup&&backend?<ImageAttachments backend={backend} artifacts={imageGroup} active={mediaActive} fromBob={item.kind==='bob.file'} onOpen={image=>actionsRef.current.attachmentAction('preview',image)} onSave={image=>actionsRef.current.attachmentAction('save',image)}/>:artifact&&parsedArtifact?.success&&backend?<FileAttachment backend={backend} artifact={parsedArtifact.data} active={fileActive} fromBob={item.kind==='bob.file'} onOpen={()=>actionsRef.current.attachmentAction('preview',item.data)} onSave={()=>actionsRef.current.attachmentAction('save',item.data)}/>:item.model?.length?<View style={{gap:isCompactActivityEntry(item)?0:CHAT_CONTENT_GAP}}>{item.model.map((m,i)=>m.role==='toolResult'?<ToolContent quiet key={m.toolCallId??i} name={m.toolName??'Result'} content="Arguments are outside the loaded history." result={(m.toolCallId?results.get(m.toolCallId):undefined)??{content:m.content,status:m.isError?'failed':'done',isError:m.isError}}/>:<ModelContent bubbleText={m.role==='assistant'} speakable={m.role==='assistant'&&!item.liveResponse} streaming={!!item.liveResponse} showTools={!item.liveResponse} quietTools key={i} value={m.content} results={results}/>)}</View>:<Text selectable style={styles.message}>{fallback()}</Text>;
+  const body=scheduleReceipt?<ScheduleReceipt job={scheduleJob} onOpen={()=>actionsRef.current.openSchedules()}/>:scheduleAlert?<ScheduleAlert data={item.data} onOpen={()=>actionsRef.current.openSchedules()}/>:originalText!==undefined?<Text selectable style={[styles.message,user&&{color:chatPalette.ownerInk}]}>{originalText}</Text>:peerAdmission?<PeerAdmission data={item.data} peerName={backends.find(b=>b.backendId===(item.data as {peerId?:string}|undefined)?.peerId)?.name}/>:imageGroup&&backend?<ImageAttachments backend={backend} artifacts={imageGroup} active={mediaActive} fromBob={item.kind==='bob.file'} onOpen={image=>actionsRef.current.attachmentAction('preview',image)} onSave={image=>actionsRef.current.attachmentAction('save',image)}/>:artifact&&parsedArtifact?.success&&backend?<FileAttachment backend={backend} artifact={parsedArtifact.data} active={fileActive} fromBob={item.kind==='bob.file'} onOpen={()=>actionsRef.current.attachmentAction('preview',item.data)} onSave={()=>actionsRef.current.attachmentAction('save',item.data)}/>:item.model?.length?<View style={{gap:isCompactActivityEntry(item)?0:CHAT_CONTENT_GAP}}>{item.model.map((m,i)=>m.role==='toolResult'?<ToolContent quiet key={m.toolCallId??i} name={m.toolName??'Result'} content="Arguments are outside the loaded history." result={(m.toolCallId?results.get(m.toolCallId):undefined)??{content:m.content,status:m.isError?'failed':'done',isError:m.isError}}/>:<ModelContent bubbleText={m.role==='assistant'} speakable={m.role==='assistant'&&!item.liveResponse} streaming={!!item.liveResponse} showTools={!item.liveResponse&&!inActivity} showReasoning={!inActivity} quietTools key={i} value={m.content} results={results}/>)}</View>:<Text selectable style={[styles.message,user&&{color:chatPalette.ownerInk}]}>{fallback()}</Text>;
   const delivery=item.id<0?(item.data as {localDelivery?:string}|undefined)?.localDelivery:item.kind==='bob.user'&&(item.data as {requestId?:string}|undefined)?.requestId?'Sent':undefined;
   const failed=optimistic?.rejected?optimistic:undefined;
   const assistant=item.kind==='pi.assistant'||item.model?.some(m=>m.role==='assistant');
   const copyableText=originalText!==undefined?originalText:assistant&&item.model?.length?item.model.filter(m=>m.role==='assistant').map(m=>textOf(m.content)).filter(Boolean).join('\n').trim():undefined;
+  const hiddenByActivity=inActivity&&item.kind==='pi.assistant'&&!copyableText;
+  if(hiddenByActivity&&!turn&&!dateLabel)return null;
   const onBubbleLongPress=copyableText&&!(assistant&&needsWideBubble(copyableText))?()=>actionsRef.current.openMessageActions({text:copyableText,timestamp:entryTimestamp(item),canBtw:ordinaryChat&&!isChild}):undefined;
   return <View testID={`history-entry-${item.id}`}>
     {!!dateLabel&&<View testID={`chat-date-divider-${item.id}`} style={{alignItems:'center',paddingVertical:10}}><View style={{paddingHorizontal:12,paddingVertical:4,borderRadius:999,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border}}><Text typography="ui" style={{fontSize:11,lineHeight:16,color:colors.muted}}>{dateLabel}</Text></View></View>}
-    {memoryStatus!==undefined?<HindsightActivity entry={item}/>:learningStatus!==undefined?<LearningActivity entry={item}/>:item.kind==='bob.subagent-report'?<AgentReportActivity entry={item}>{body}</AgentReportActivity>:hasInlineChatContent(item)&&<MessageEntrance registry={messageEntrances} id={item.kind==='bob.user'?(item.data as {requestId?:string}|undefined)?.requestId:undefined}><ChatBubble onLongPress={onBubbleLongPress} style={imageGroup||(messageImages&&messageImages.length>1)?{width:'100%'}:undefined} variant={user?'owner':artifact&&item.kind==='bob.artifact'?'upload':'activity'}>{user||assistant||artifact||peerAdmission||scheduleReceipt||scheduleAlert?body:<Disclosure label={attribution.label??item.kind.replace(/^(pi|bob)\./,'').replaceAll('-',' ')}>{body}</Disclosure>}{!!messageImages?.length&&backend&&<ImageAttachments backend={backend} artifacts={messageImages} pendingAttachments={optimistic&&optimistic.files.length>0?<OutgoingAttachments inline item={optimistic} remoteArtifactIds={remoteArtifactIds}/>:undefined} active={mediaActive} fromBob={false} onOpen={image=>actionsRef.current.attachmentAction('preview',image)}/>}
-  {!messageImages?.length&&optimistic&&optimistic.files.length>0&&<OutgoingAttachments item={optimistic} remoteArtifactIds={remoteArtifactIds}/>}{delivery&&<Text accessibilityLiveRegion={item.id<0?'polite':'none'} style={{color:colors.bubbleMuted,fontSize:11,lineHeight:18,minHeight:18,marginTop:6,alignSelf:'flex-end'}}>{delivery}</Text>}{failed&&<View style={{gap:4}}>{failed.attachmentRecovery&&editableUnsentAttachments(failed)&&failed.files.map(file=><Button key={file.id} label={`Remove ${file.name} from unsent message`} disabled={!ordinaryChat} onPress={()=>actionsRef.current.removeUnsentAttachment(failed.id,file.id)}/>)}{!!failed.lastError&&<Text style={{color:colors.bubbleMuted,fontSize:12,lineHeight:19}}>{failed.lastError}</Text>}<Button disabled={!ordinaryChat} label={failed.admitted||failed.uncertain?"Check delivery":"Retry sending"} onPress={()=>actionsRef.current.retryOutgoing(failed)}/></View>}</ChatBubble></MessageEntrance>}
+    {turn&&<TurnActivityRow activity={turn} onPress={()=>onTurn(turn.id)}/>}
+    {!hiddenByActivity&&(isContextResetEntry(item)?<View testID={`context-reset-divider-${item.id}`} accessible accessibilityLabel="Context cleared" style={{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:14,paddingHorizontal:8}}><View style={{flex:1,height:StyleSheet.hairlineWidth,backgroundColor:colors.border}}/><Text typography="ui" style={{fontSize:12,lineHeight:16,color:colors.muted}}>Context cleared</Text><View style={{flex:1,height:StyleSheet.hairlineWidth,backgroundColor:colors.border}}/></View>:agentExchange?<ChatExchangeMarker exchange={agentExchange} onOpenConversation={actionsRef.current.openConversation}/>:memoryStatus!==undefined?<HindsightActivity entry={item}/>:learningStatus!==undefined?<LearningActivity entry={item}/>:item.kind==='bob.subagent-report'?<AgentReportActivity entry={item}>{body}</AgentReportActivity>:hasInlineChatContent(item)&&<MessageEntrance registry={messageEntrances} id={item.kind==='bob.user'?(item.data as {requestId?:string}|undefined)?.requestId:undefined}><ChatBubble onLongPress={onBubbleLongPress} style={imageGroup||(messageImages&&messageImages.length>1)?{width:'100%'}:undefined} variant={user?'owner':artifact&&item.kind==='bob.artifact'?'upload':'activity'}>{user||assistant||artifact||peerAdmission||scheduleReceipt||scheduleAlert?body:<Disclosure label={attribution.label??item.kind.replace(/^(pi|bob)\./,'').replaceAll('-',' ')}>{body}</Disclosure>}{!!messageImages?.length&&backend&&<ImageAttachments backend={backend} artifacts={messageImages} pendingAttachments={optimistic&&optimistic.files.length>0?<OutgoingAttachments inline item={optimistic} remoteArtifactIds={remoteArtifactIds}/>:undefined} active={mediaActive} fromBob={false} onOpen={image=>actionsRef.current.attachmentAction('preview',image)}/>}
+  {!messageImages?.length&&optimistic&&optimistic.files.length>0&&<OutgoingAttachments item={optimistic} remoteArtifactIds={remoteArtifactIds}/>}<BubbleDeliveryStatus delivery={delivery} failed={failed} itemId={item.id} ordinaryChat={ordinaryChat} onRemove={(id,fileId)=>actionsRef.current.removeUnsentAttachment(id,fileId)} onRetry={value=>actionsRef.current.retryOutgoing(value)}/></ChatBubble></MessageEntrance>)}
   </View>;
 });
 const EMPTY_STRING_ARRAY:string[]=[];
-const TranscriptView=React.memo(function TranscriptView({v,isChild,footerClearance,scope,child,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,pending,waitingForAnswer,composerHeight,surfaceError,outboxError,backend,backends,recorded,display,history,follow,inlineSurfaceById,outgoing,messageEntrances,actionsRef}:{
-  v?:Snapshot;isChild:boolean;footerClearance:number;scope:string;child?:number;active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;pending?:string;waitingForAnswer:boolean;composerHeight:number;surfaceError:string;outboxError?:string;backend?:Backend;backends:Backend[];
+const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChild,footerClearance,topClearance=0,scope,child,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,pending,waitingForAnswer,composerHeight,outboxError,backend,backends,recorded,display,history,follow,inlineSurfaceById,outgoing,messageEntrances,actionsRef}:{
+  onLiveRowChange?:(running:boolean)=>void;
+  v?:Snapshot;isChild:boolean;footerClearance:number;topClearance?:number;scope:string;child?:number;active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;pending?:string;waitingForAnswer:boolean;composerHeight:number;outboxError?:string;backend?:Backend;backends:Backend[];
   recorded:{entries:Entry[];rawEntries:Entry[];results:Map<string,any>};
   display:{entries:Entry[];gaps:ReadonlyMap<number,number>;dates:ReadonlyMap<number,string>;legacyLive:boolean};
   history:ReturnType<typeof useStoredHistory>;
@@ -258,7 +282,8 @@ const TranscriptView=React.memo(function TranscriptView({v,isChild,footerClearan
   inlineSurfaceById:Map<string,{backendId:string;rootScope:string;value:ReturnType<typeof InteractiveSummary.parse>}>;
   outgoing:OutgoingMessage[];messageEntrances:MessageEntrances;actionsRef:React.RefObject<TranscriptActions>;
 }){
-  const {colors}=useTheme();
+  const {colors,scheme}=useTheme();
+  const chatPalette=chatPalettes[scheme];
   const styles=useThemedValue(stylesTheme);
   const stored=history.page;
   const optimisticByLocalId=useMemo(()=>{
@@ -279,16 +304,30 @@ const TranscriptView=React.memo(function TranscriptView({v,isChild,footerClearan
     }
     return map;
   },[optimisticByLocalId,recorded.rawEntries]);
+  const timelineScope=JSON.stringify([scope,backend?.endpoint,backend?.deviceId,isChild?child:null]);
+  const timelineVisible=active&&(isChild?screen==='Agents'&&!navigationOpen:screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor);
+  const {byAnswer,live:liveTurn,ownedEntryIds,selected,openTurn,closeTurn}=useTurnTimeline(
+    timelineScope,timelineVisible,recorded.rawEntries,recorded.results,v?.docs['pi.live'],v?.docs['bob.runtime']?.activeRun,
+  );
+  const visibleLiveTurn=liveTurn&&(liveTurn.running||liveTurn.steps.length>0)?liveTurn:undefined;
+  // Share the actual row state, not a guess based on busy or a stale run ID.
+  const runningRow=!!visibleLiveTurn?.running;
+  useLayoutEffect(()=>{
+    if(!onLiveRowChange)return;
+    onLiveRowChange(runningRow);
+    return ()=>onLiveRowChange(false);
+  },[onLiveRowChange,runningRow]);
   const schedules=v?.docs['bob.schedules'];
   const renderItem=useCallback(({item}:{item:Entry})=>{
     const inlineSurface=item.inlineSurfaceId?inlineSurfaceById.get(item.inlineSurfaceId):undefined;
     const scheduleId=item.kind==='bob.schedule-receipt'?(item.data as {id?:string}|undefined)?.id:undefined;
     const optimistic=item.id<0?optimisticByLocalId?.get(item.id):undefined;
     const remoteArtifactIds=optimistic?(remoteArtifactIdsByChat?.get(optimistic.chat)??EMPTY_STRING_ARRAY):EMPTY_STRING_ARRAY;
-    return <TranscriptRow item={item} dateLabel={display.dates.get(item.id)} isChild={isChild} backend={backend} backends={backends} active={active} screen={screen} navigationOpen={navigationOpen} actions={actions} drawingEditor={drawingEditor} ordinaryChat={ordinaryChat} inlineSurface={inlineSurface} scheduleJob={scheduleId?schedules?.[scheduleId]:undefined} optimistic={optimistic} remoteArtifactIds={remoteArtifactIds} results={recorded.results} messageEntrances={messageEntrances} actionsRef={actionsRef}/>;
-  },[display.dates,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurfaceById,schedules,optimisticByLocalId,remoteArtifactIdsByChat,recorded.results,messageEntrances,actionsRef]);
-  const contentContainerStyle=useMemo(()=>[styles.messages,{gap:0},!isChild?{paddingTop:16,paddingBottom:16}:{paddingTop:footerClearance+16}],[styles.messages,isChild,footerClearance]);
-  const scrollIndicatorInsets=useMemo(()=>({top:0,bottom:isChild?footerClearance:0}),[isChild,footerClearance]);
+    const turn=!item.liveResponse?byAnswer.get(item.id):undefined;
+    return <TranscriptRow item={item} turn={turn?.steps.length?turn:undefined} inActivity={ownedEntryIds.has(item.id)} onTurn={openTurn} dateLabel={display.dates.get(item.id)} isChild={isChild} backend={backend} backends={backends} active={active} screen={screen} navigationOpen={navigationOpen} actions={actions} drawingEditor={drawingEditor} ordinaryChat={ordinaryChat} inlineSurface={inlineSurface} scheduleJob={scheduleId?schedules?.[scheduleId]:undefined} optimistic={optimistic} remoteArtifactIds={remoteArtifactIds} results={recorded.results} messageEntrances={messageEntrances} actionsRef={actionsRef}/>;
+  },[byAnswer,ownedEntryIds,openTurn,display.dates,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurfaceById,schedules,optimisticByLocalId,remoteArtifactIdsByChat,recorded.results,messageEntrances,actionsRef]);
+  const contentContainerStyle=useMemo(()=>[styles.messages,{gap:0},!isChild?{paddingTop:16,paddingBottom:topClearance+12}:{paddingTop:footerClearance+16}],[styles.messages,isChild,footerClearance,topClearance]);
+  const scrollIndicatorInsets=useMemo(()=>({top:isChild?0:topClearance,bottom:isChild?footerClearance:0}),[isChild,footerClearance,topClearance]);
   const maintainVisibleContentPosition=useMemo(()=>follow.following?undefined:{minIndexForVisible:0},[follow.following]);
   return (
     <ChatMotionProvider active={active&&(isChild?screen==='Agents':screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor)}>
@@ -328,8 +367,8 @@ const TranscriptView=React.memo(function TranscriptView({v,isChild,footerClearan
       keyExtractor={transcriptKeyExtractor}
       contentContainerStyle={contentContainerStyle}
       ItemSeparatorComponent={TranscriptSeparator}
-      ListHeaderComponentStyle={{paddingBottom:CHAT_CONTENT_GAP}}
-      ListFooterComponentStyle={{paddingTop:CHAT_CONTENT_GAP}}
+      ListHeaderComponentStyle={{paddingTop:CHAT_CONTENT_GAP}}
+      ListFooterComponentStyle={{paddingBottom:CHAT_CONTENT_GAP}}
       ListFooterComponent={<View style={{gap:12}}>
         {stored?.next&&<Button label={history.loading?'Loading history…':'Load earlier messages'} disabled={history.loading} onPress={()=>{follow.pause();actionsRef.current.loadHistory();}}/>}
         {!!history.error&&<View style={{gap:8}}><Text accessibilityLiveRegion="polite" style={styles.caption}>Couldn’t load stored history: {history.error}</Text><Button label="Retry loading history" disabled={history.loading} onPress={()=>actionsRef.current.refreshHistory()}/></View>}
@@ -338,8 +377,9 @@ const TranscriptView=React.memo(function TranscriptView({v,isChild,footerClearan
         {isChild&&!!emptyConversationMessage(history)&&<Text accessibilityLiveRegion="polite" style={styles.caption}>{emptyConversationMessage(history)}</Text>}
       </View>}
       scrollIndicatorInsets={scrollIndicatorInsets}
-      ListHeaderComponent={<View style={{gap:CHAT_CONTENT_GAP}} onLayout={event=>{if(!isChild)actionsRef.current.setVisualWidth(event.nativeEvent.layout.width);}}>
+      ListHeaderComponent={<View style={{gap:CHAT_CONTENT_GAP}} onLayout={event=>{const {width,height}=event.nativeEvent.layout;if(!isChild)actionsRef.current.setVisualWidth(width);follow.setHeaderHeight(height);}}>
         {!isChild&&!!outboxError&&<Text testID="outbox-storage-error" accessibilityLiveRegion="polite" style={styles.caption}>Device storage issue • keep Bob open. Pending messages may not be saved.</Text>}
+        {!!visibleLiveTurn&&<TurnActivityRow activity={visibleLiveTurn} onPress={()=>openTurn(visibleLiveTurn.id)}/>}
         <LiveStatus live={v?.docs['pi.live']} showProgress={isChild}/>
         {/* Native generation rows retain their list identity when committed.
             Older servers without a task identity keep the bounded legacy slot. */}
@@ -354,12 +394,13 @@ const TranscriptView=React.memo(function TranscriptView({v,isChild,footerClearan
       renderItem={renderItem}
     />
     </TranscriptGaps>
+    <TurnActivitySheet key={timelineScope} activity={selected} onClose={closeTurn}/>
     {isChild&&follow.showJump&&<Pressable accessibilityRole="button" accessibilityLabel="Scroll to latest child message" onPress={follow.resume} style={{position:'absolute',bottom:footerClearance+16,right:20,width:48,height:48,borderRadius:24,alignItems:'center',justifyContent:'center',backgroundColor:colors.surface,borderColor:colors.border,borderWidth:1}}><ArrowDown size={22} color={colors.foreground}/></Pressable>}
     </View>
     </ChatMotionProvider>
   );
 });
-const SessionMain=React.memo(function SessionMain({target,active,command,destination,shell,menuReads,updateIndicator,updatesOpen=false,onUpdates,onUpdatesVisible,onEditorReady}:{updateIndicator?:React.ReactNode;onEditorReady?:()=>void;updatesOpen?:boolean;menuReads:MenuReadCache;target?:SessionTarget;active:boolean;command:number;destination:SessionDestination;shell:SessionShell;onUpdates?:()=>void;onUpdatesVisible?:(value:{scope:string;visible:boolean})=>void}) {
+const SessionMain=React.memo(function SessionMain({target,active,command,destination,shell,menuReads,updateIndicator,updatesOpen=false,onUpdates,onUpdatesVisible,onEditorReady,onNoteDraftReady}:{updateIndicator?:React.ReactNode;onEditorReady?:()=>void;updatesOpen?:boolean;menuReads:MenuReadCache;target?:SessionTarget;active:boolean;command:number;destination:SessionDestination;shell:SessionShell;onUpdates?:()=>void;onUpdatesVisible?:(value:{scope:string;visible:boolean})=>void;onNoteDraftReady?:(handler?:{scope:string;backendId:string;insert:(text:string)=>boolean})=>void}) {
   const {backends,setBackends,notifyEnabled,setNotifyEnabled,phoneTools,phoneLocation,keepConnected}=shell;
   const {outbox,backgroundOutbox,outgoing,outboxError,backgroundReady,drainOutbox,drainLatest,drafts,draftAttachments,setDraftAttachments,reportLoaded,attachmentCleanup}=shell.runtime;
   const backend=backends.find(value=>value.backendId===target?.backendId),chat=target?.chat;
@@ -376,6 +417,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const setChat=(id:number|undefined)=>{if(backend&&isVisible())shell.selectSession({backendId:backend.backendId,chat:id});};
 
  const {colors,scheme,shadows}=useTheme();
+ const chatPalette=chatPalettes[scheme];
  const styles=useThemedValue(stylesTheme);
  const menuTheme=useMenuTheme(),menuStyles=stylesTheme(menuTheme),menuColors=menuTheme.colors;
 
@@ -397,7 +439,6 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     if(event.scope!==sectionTransport)return;
     setChats(previous=>previous.map(item=>item.id===event.id?preserveReadOnlyProfile(item,{...item,meta:event.meta}):item));
   }),[sectionTransport,shell.metadata]);
-  const [actionsMore,setActionsMore]=useState(false);
   const [attachmentPicker,setAttachmentPicker]=useState<{scope:string;tab:'gallery'|'files';limit:number}>();
   const [drawingEditor,setDrawingEditor]=useState(false);
   const observedKeyboardInset = useKeyboardInset();
@@ -405,10 +446,12 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const keyboardInset=active?observedKeyboardInset:retainedKeyboard.current;
   const [composerHeight,setComposerHeight]=useState(84);
   const [composerRowHeight,setComposerRowHeight]=useState(50);
+  const chatTopInset=Platform.OS==='android'?insets.top:0;
+  const [chatHeaderHeight,setChatHeaderHeight]=useState(CHAT_HEADER_HEIGHT+16);
+  const effectiveHeaderClearance=Math.max(chatHeaderHeight,chatTopInset+CHAT_HEADER_HEIGHT+16);
   const plusMenuAnchor=useRef<React.ComponentRef<typeof View>>(null);
   const [aliasTarget,setAliasTarget]=useState<Backend>();
   const [chats, setChats] = useState<Chat[]>([]),
-    [chatCursor,setChatCursor]=useState<string>(),
 
     [draft, setDraft] = useState(''),
     [status, setStatus] = useState('Not paired'),
@@ -424,12 +467,13 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     [welcomeHelp, setWelcomeHelp] = useState(false),
     [welcomeManual, setWelcomeManual] = useState(false),
     [screen, setScreen] = useState<string>(()=>destination==='Sessions'?'Agents':destination==='Updates'?'Chat':destination),
-    [todoText, setTodoText] = useState(''),
     [surfaces, setSurfaces] = useState<{backendId:string; rootScope:string; value:ReturnType<typeof InteractiveSummary.parse>}[]>([]),
-    [surfaceError, setSurfaceError] = useState(''),
     [models, setModels] = useState<any[]>([]),
     [pending, setPending] = useState<string>();
   const [btwOpen,setBtwOpen]=useState(false),[btwIntent,setBtwIntent]=useState<{scope:string;id:string;text:string}>();
+  const [paletteOpen,setPaletteOpen]=useState(false),[paletteQuery,setPaletteQuery]=useState('');
+  const [messageSearchScope,setMessageSearchScope]=useState<string>();
+  const [workQueueScope,setWorkQueueScope]=useState<string>();
   const [messageActionTarget,setMessageActionTarget]=useState<BubbleActionTarget>();
   const sectionTrail=useRef<string[]>([]);
   // Late library actions must never replace a newer editor draft or visit.
@@ -451,6 +495,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     stream = useRef<ChatSnapshotStream | null>(null),
     draftReady = useRef(false);
   const scope = backend && chat ? `${backend.backendId}:${chat}` : '';
+  const messageSearchOpen=active&&screen==='Chat'&&!!backend&&!!chat&&!!scope&&messageSearchScope===scope;
+  const workQueueOpen=active&&screen==='Chat'&&!!backend&&!!chat&&!!scope&&workQueueScope===scope;
   const draftVisit=useRef({scope});if(draftVisit.current.scope!==scope)draftVisit.current={scope};
   const currentDraftVisit=draftVisit.current;
   const startupVisit=useMemo(()=>scope?startupTrace.open('conversation'):undefined,[currentDraftVisit]);
@@ -498,7 +544,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const canWriteConversation=(current=scope)=>isVisible()&&writableConversation.current.scope===current&&writableConversation.current.ordinaryChat;
   useEffect(()=>{
     if(!active)return;
-    setNavigationOpen(false);setActions(false);setDrawer(false);
+    setNavigationOpen(false);setActions(false);setDrawer(false);setPaletteOpen(false);setMessageSearchScope(undefined);setWorkQueueScope(undefined);
     if(destination==='Chat'||destination==='Updates'){showChat();if(destination==='Updates')onUpdates?.();return;}
     if(destination==='Notes'||destination==='Settings'||destination==='Tools'){run(()=>openSection(destination,false));return;}
     setScreen(destination==='Sessions'?'Agents':destination);
@@ -506,13 +552,22 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const attachments=draftAttachments[scope]??[];
   const hasDraft=!!draft.trim()||attachments.length>0;
   const latestDraft=useRef(draft);latestDraft.current=draft;
-  const [modelPickerTarget,setModelPickerTarget]=useState<{backend:Backend;chat:number;scope:string}>();
+  const [modelPickerTarget,setModelPickerTarget]=useState<{backend:Backend;chat:number;scope:string;runtime:ChatRuntimeId;returnToOptions?:boolean}>();
   const [modelChoice,setModelChoice]=useState<ModelChoice>({});
+  const [modelLoadError,setModelLoadError]=useState('');
+  const [runtimePickerTarget,setRuntimePickerTarget]=useState<{backend:Backend;chat:number;scope:string}>();
+  const [runtimeChoice,setRuntimeChoice]=useState<ChatRuntimeId>();
+  const [runtimeOptions,setRuntimeOptions]=useState<ChatRuntimeOption[]>(DEFAULT_CHAT_RUNTIMES);
+  const [runtimeModels,setRuntimeModels]=useState<Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>>({});
+  const [runtimeLoading,setRuntimeLoading]=useState(false);
+  const [externalCatalogs,setExternalCatalogs]=useState<Record<string,RuntimeModelCatalog>>({});
+  const [externalCatalogLoading,setExternalCatalogLoading]=useState(false);
+  const [externalCatalogError,setExternalCatalogError]=useState('');
   const skillPickerVisible=!!(active&&backend&&chat&&ordinaryChat&&screen==='Chat'&&draftFocused&&!slashDismissed&&slashQuery!==null&&skillPopupHeight>=48&&!drawer&&!actions&&!navigationOpen);
   const [voiceAdmissionEpoch,setVoiceAdmissionEpoch]=useState(0);
   const [dictationExternal,setDictationExternal]=useState(false);
   const [dictationState,setDictationState]=useState<DictationLiveState>();
-  const voiceOwnerActive=active&&screen==='Chat'&&ordinaryChat&&composerReady&&!navigationOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen&&!draftExpanded&&!attachmentPicker&&!modelPickerTarget&&!updatesOpen&&!skillPickerVisible&&!composerRecoveryVisible;
+  const voiceOwnerActive=active&&screen==='Chat'&&ordinaryChat&&composerReady&&!navigationOpen&&!paletteOpen&&!messageSearchOpen&&!workQueueOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen&&!draftExpanded&&!attachmentPicker&&!modelPickerTarget&&!runtimePickerTarget&&!updatesOpen&&!skillPickerVisible&&!composerRecoveryVisible;
   const voiceActive=voiceOwnerActive&&(foreground||dictationExternal);
   const voiceTransport=JSON.stringify([backend?.backendId,backend?.endpoint,chat??null,shell.connectionRevisions[backend?.backendId??'']??0]);
   const voiceVisit=useRef({transport:voiceTransport,active:voiceActive,generation:0});
@@ -551,7 +606,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     },
   }});
   const playbackState=useSyncExternalStore(subscribeSpeech,speechState,speechState);
-  const [composerHeadingHeight,setComposerHeadingHeight]=useState(76);
+  const [composerHeadingHeight,setComposerHeadingHeight]=useState(0);
   const voiceGeometry=composerGeometry({height:windowSize.height,keyboard:keyboardInset,top:insets.top,bottom:insets.bottom,fontScale:windowSize.fontScale,heading:composerHeadingHeight,attachments:attachments.length>0,voice:voiceChat.state.open,recovery:playbackState.phase==='stop-unconfirmed',status:composerNotices.length>0});
   const audioComposer=voiceChat.state.open||playbackState.phase==='stop-unconfirmed';
   const boundedComposer=audioComposer||voiceGeometry.constrained;
@@ -567,15 +622,17 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     else if(composerReady)void persistDraft(scope,draft,renderedDraftWriteVersion);
   };
   const modelRequest=useRef(0);
+  const runtimeRequest=useRef(0);
+  const catalogRequest=useRef(0);
   const [toolsPresentation]=useState(()=>new ToolsPresentationCache());
-  useEffect(()=>{modelRequest.current++;},[scope,active,backend?.endpoint]);
-  useEffect(()=>{setModelPickerTarget(undefined);setModelChoice({});setAttachmentPicker(undefined);setActions(false);setDrawingEditor(false);sectionTrail.current=[];},[scope]);
+  useEffect(()=>{modelRequest.current++;runtimeRequest.current++;catalogRequest.current++;},[scope,active,backend?.endpoint]);
+  useEffect(()=>{setModelPickerTarget(undefined);setModelChoice({});setModelLoadError('');setRuntimePickerTarget(undefined);setRuntimeChoice(undefined);setRuntimeOptions(DEFAULT_CHAT_RUNTIMES);setRuntimeModels({});setExternalCatalogLoading(false);setExternalCatalogError('');setAttachmentPicker(undefined);setActions(false);setDrawingEditor(false);sectionTrail.current=[];},[scope]);
   useEffect(()=>{if(!ordinaryChat){setModelPickerTarget(undefined);setDrawingEditor(false);setAttachmentPicker(undefined);setActions(false);}},[ordinaryChat]);
-  useEffect(()=>{if(!actions)setActionsMore(false);},[actions]);
-  useEffect(()=>setNavigationOpen(false),[scope,screen]);
+  useEffect(()=>{setNavigationOpen(false);setPaletteOpen(false);},[scope,screen]);
+  useEffect(()=>{if(screen!=='Chat'){setMessageSearchScope(undefined);setWorkQueueScope(undefined);}},[screen]);
+  useEffect(()=>{if(!active)setPaletteOpen(false);setMessageSearchScope(undefined);setWorkQueueScope(undefined);},[scope,active]);
   const pendingOperations=useRef(new Map<string,string>());
   const parentFollow=useChatFollow<Entry>(scope,true,active),childFollow=useChatFollow<Entry>(`${scope}:child:${child}`,true,active);
-  const parentList=parentFollow.list,childList=childFollow.list;
   const messageEntrances=useMemo(()=>new MessageEntrances(),[scope]);
   const parentHistory=useStoredHistory(backend?.backendId,chat,(path,signal)=>request(path,'GET',undefined,backend,signal),{refreshOnForeground:!continuous,diagnostic:startupVisit});
   const historyLatest=useRef(parentHistory);historyLatest.current=parentHistory;
@@ -583,6 +640,9 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   useEffect(()=>{skillEditorEpoch.current++;},[scope,screen]);
   useBackNavigation(()=>{
     if(composerRecoveryVisible){closeComposerRecovery();return true;}
+    if(messageSearchOpen){setMessageSearchScope(undefined);return true;}
+    if(workQueueOpen){setWorkQueueScope(undefined);return true;}
+    if(paletteOpen){setPaletteOpen(false);return true;}
     if(navigationOpen){setNavigationOpen(false);return true;}
     if(actions){setActions(false);return true;}
     if(screen==='Agents'&&agentTarget){setChild(undefined);setAgentTarget(undefined);return true;}
@@ -643,7 +703,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     if (!backend) return;
     setLibrary(undefined); setModels([]); setScreen(previous=>previous==='Workstations'||previous==='Agents'?previous:'Chat'); setSkillName(''); setSkillText('');
     setStatus('Connecting');
-    const b=backend,cacheEpoch=cacheGeneration(),metadataVersion=shell.metadata.version();let cancelled=false;setChats([]);setChatListBackend(b.backendId);setChatCursor(undefined);
+    const b=backend,cacheEpoch=cacheGeneration(),metadataVersion=shell.metadata.version();let cancelled=false;setChats([]);setChatListBackend(b.backendId);
     const applyMetadata=(rows:Chat[],after:number)=>shell.metadata.since(sectionTransport,after).reduce((items,event)=>items.map(item=>item.id===event.id?preserveReadOnlyProfile(item,{...item,meta:event.meta}):item),rows);
     void (async()=>{
       let cached:Chat[]=[];const listCacheTiming=startupVisit?.begin('list-cache');
@@ -672,7 +732,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
         let result;try{result=await request('chats','GET',undefined,b);timing?.();}catch(error){timing?.('error');throw error;}
         if(cancelled)return;
         const items=applyMetadata(mergeChatRows(cached,result.items),metadataVersion);
-        setChats(items);setChatCursor(result.next);if(!identity.current)setStatus('Ready · select a conversation');
+        setChats(items);if(!identity.current)setStatus('Ready · select a conversation');
         void writeChatListCache(`chats:${b.backendId}`,JSON.stringify(items),cacheEpoch);
       }catch{if(!cancelled)setStatus('Offline • cached history');}
     })();
@@ -734,7 +794,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
           if(!Array.isArray(data.view?.entries)||!data.view?.docs||typeof data.view.docs!=='object'||Array.isArray(data.view.docs))throw Error('Invalid snapshot shape');
           startupVisit?.mark(data.view.entries.length?'snapshot-nonempty':'snapshot-empty');
           authoritative=true;lastRaw=raw;setView(previous=>reuseSnapshotEntries(previous,data.view));
-          lastHelperPortraits=data.view.docs['bob.helper-portraits'];setLiveHelperPortraits(lastHelperPortraits);
+          const nextPortraits=data.view.docs['bob.helper-portraits'];
+          if(!sameSnapshotValue(lastHelperPortraits,nextPortraits)){lastHelperPortraits=nextPortraits;setLiveHelperPortraits(nextPortraits);}
           setStatus('Connected');
           cache.push(data.view,!data.view.docs?.['pi.live']?.run);
         },nextStatus=>{if(identity.current===current){if(nextStatus!=='Connected')setLiveHelperPortraits(undefined);if(nextStatus==='Authorization or identity rejected • pair again')initialization?.invalidate();startupVisit?.mark(nextStatus==='Connected'?'transport-connected':'transport-waiting');setStatus(nextStatus);}},()=>{void reconcilePending(b,chat,current).catch(()=>{});void historyLatest.current.refresh().catch(()=>{});void drainLatest.current(true,b.backendId);},snapshotLifecycle,continuousLatest.current,startupVisit);
@@ -851,7 +912,9 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       endpoint: p.endpoint,
       name: u.hostname,
       alias:backends.find(item=>item.backendId===p.backendId)?.alias,
+      ...(typeof result.deviceId==='string'&&result.deviceId.trim()?{deviceId:result.deviceId}:{}),
     };
+    await clearBackendSessionsCache(p.backendId);
     const list = [...backends.filter(x => x.backendId !== b.backendId), b];
     await AsyncStorage.setItem('backends', JSON.stringify(list));
     setBackends(list);shell.refreshBackend(b.backendId);
@@ -876,7 +939,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     const result=await request('chats','GET',undefined,b);
     if(!isVisible()||selectedBackend.current!==b.backendId)return;
     const items=mergeChatRows(chats,result.items);
-    setChats(items);setChatCursor(result.next);await writeChatListCache(`chats:${b.backendId}`,JSON.stringify(items),cacheEpoch);
+    setChats(items);await writeChatListCache(`chats:${b.backendId}`,JSON.stringify(items),cacheEpoch);
     }finally{pendingCreates.current.delete(b.backendId);setCreatingIds(new Set(pendingCreates.current));}
   }
   /** The one foreground enqueue path. Voice supplies explicit text and NO draft files. */
@@ -977,13 +1040,12 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   }
   useEffect(() => {
     const current = scope, b = backend;
-    if (!b || !chat || !ordinaryChat) { setSurfaces([]);setSurfaceError(''); return; }
+    if (!b || !chat || !ordinaryChat) { setSurfaces([]); return; }
     let cancelled = false;
     void request(`chats/${chat}/ui`, 'GET', undefined, b).then(result => {
       if (cancelled || identity.current !== current) return;
       setSurfaces(InteractiveSummary.array().parse(result).map(value => ({ backendId:b.backendId, rootScope:current, value })));
-      setSurfaceError('');
-    }).catch(() => { if (!cancelled && identity.current === current) setSurfaceError('Interactive surfaces unavailable while disconnected'); });
+    }).catch(() => {});
     return () => { cancelled = true; };
   }, [scope, view?.entries.length,ordinaryChat]);
   async function openSurface(item: {backendId:string; rootScope:string; value:ReturnType<typeof InteractiveSummary.parse>}) {
@@ -1005,22 +1067,208 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     });
     if (identity.current === current) setStatus('Stop settled');
   }
-  async function openModelPicker(){
+  const externalModelsToPickerOptions=(rt:ExternalRuntimeId,catalog:RuntimeModelCatalog):ModelOption[]=>[
+    {provider:rt,modelId:'__default__',name:'CLI default',available:true,thinkingLevels:[],isDefaultOption:true},
+    ...catalog.models.map(m=>({
+      provider:rt,
+      modelId:m.id,
+      name:m.name,
+      available:true,
+      thinkingLevels:m.thinkingLevels.map(t=>t.value),
+      thinkingLabels:Object.fromEntries(m.thinkingLevels.map(t=>[t.value,t.label])),
+      defaultThinkingLevel:m.defaultThinkingLevel,
+    })),
+  ];
+  const externalCatalogKey=(b:Backend,rt:ExternalRuntimeId)=>`${b.backendId}:${rt}`;
+  async function loadExternalCatalog(b:Backend,rt:ExternalRuntimeId,currentScope:string,refresh=false):Promise<RuntimeModelCatalog|undefined>{
+    const key=externalCatalogKey(b,rt);
+    if(!refresh&&externalCatalogs[key])return externalCatalogs[key];
+    const ticket=++catalogRequest.current;
+    setExternalCatalogLoading(true);
+    setExternalCatalogError('');
+    try{
+      const catalog=await request(`runtimes/${rt}/models${refresh?'?refresh=1':''}`,'GET',undefined,b) as RuntimeModelCatalog;
+      if(identity.current!==currentScope||catalogRequest.current!==ticket)return undefined;
+      setExternalCatalogs(prev=>({...prev,[key]:catalog}));
+      setExternalCatalogError('');
+      return catalog;
+    }catch(error){
+      if(identity.current===currentScope&&catalogRequest.current===ticket){
+        setExternalCatalogError(String((error as Error)?.message??error));
+      }
+      throw error;
+    }finally{
+      if(identity.current===currentScope&&catalogRequest.current===ticket)setExternalCatalogLoading(false);
+    }
+  }
+  async function openModelPicker(fromOptions=false,overrideRuntime?:ChatRuntimeId){
     const b=backend,id=chat,current=scope;if(!b||!id)throw Error('Open a conversation first');
     if(!canWriteConversation())throw Error('This conversation is read-only.');
+    const targetRuntime=overrideRuntime??activeRuntime;
     const ticket=++modelRequest.current;
-    setActions(false);setModelLoading(true);setModels(menuReads.peek(menuReadScope(b),'models')??[]);setModelChoice({});setModelPickerTarget({backend:b,chat:id,scope:current});
-    try{const [listed,configured]=await Promise.all([request('models','GET',undefined,b),request(`chats/${id}/configure`,'GET',undefined,b)]);
-    if(!canWriteConversation(current)||modelRequest.current!==ticket)return;setModels(listed);setModelChoice({model:configured.model,thinkingLevel:configured.thinkingLevel});}
-    finally{if(identity.current===current&&modelRequest.current===ticket)setModelLoading(false);}
+    setActions(false);
+    setRuntimePickerTarget(undefined);
+    setModelLoadError('');
+    setModelLoading(true);
+    if(targetRuntime==='pi'){
+      setModels(menuReads.peek(menuReadScope(b),'models')??[]);
+      setModelChoice({});
+      setModelPickerTarget({backend:b,chat:id,scope:current,runtime:'pi',returnToOptions:fromOptions});
+      try{
+        const [listed,configured]=await Promise.all([request('models','GET',undefined,b),request(`chats/${id}/configure`,'GET',undefined,b)]);
+        if(!canWriteConversation(current)||modelRequest.current!==ticket)return;
+        setModels(listed);
+        setModelChoice({model:configured.model,thinkingLevel:configured.thinkingLevel});
+      }catch(error){
+        if(identity.current===current&&modelRequest.current===ticket)setModelLoadError(String((error as Error)?.message??error));
+      }finally{
+        if(identity.current===current&&modelRequest.current===ticket)setModelLoading(false);
+      }
+      return;
+    }
+    const cachedCatalog=externalCatalogs[externalCatalogKey(b,targetRuntime)];
+    setModels(cachedCatalog?externalModelsToPickerOptions(targetRuntime,cachedCatalog):[]);
+    const existingChoice=(runtimeModels??chatRuntimeDoc?.models)?.[targetRuntime];
+    setModelChoice(existingChoice?.modelId
+      ?{model:{provider:targetRuntime,modelId:existingChoice.modelId},thinkingLevel:existingChoice.thinkingLevel}
+      :{model:{provider:targetRuntime,modelId:'__default__'}});
+    setModelPickerTarget({backend:b,chat:id,scope:current,runtime:targetRuntime,returnToOptions:fromOptions});
+    try{
+      const [observedRuntime,catalog]=await Promise.all([
+        request(`chats/${id}/runtime`,'GET',undefined,b),
+        loadExternalCatalog(b,targetRuntime,current,false),
+      ]);
+      if(!canWriteConversation(current)||modelRequest.current!==ticket)return;
+      if(observedRuntime?.runtime)setRuntimeChoice(observedRuntime.runtime as ChatRuntimeId);
+      if(Array.isArray(observedRuntime?.runtimes)&&observedRuntime.runtimes.length)setRuntimeOptions(observedRuntime.runtimes as ChatRuntimeOption[]);
+      setRuntimeModels((observedRuntime?.models??{}) as Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>);
+      if(catalog){
+        setModels(externalModelsToPickerOptions(targetRuntime,catalog));
+      }
+      const saved=(observedRuntime?.models?.[targetRuntime]??existingChoice) as ExternalRuntimeModelChoice|undefined;
+      setModelChoice(saved?.modelId
+        ?{model:{provider:targetRuntime,modelId:saved.modelId},thinkingLevel:saved.thinkingLevel}
+        :{model:{provider:targetRuntime,modelId:'__default__'}});
+    }catch(error){
+      if(identity.current===current&&modelRequest.current===ticket)setModelLoadError(String((error as Error)?.message??error));
+    }finally{
+      if(identity.current===current&&modelRequest.current===ticket)setModelLoading(false);
+    }
   }
-  async function applyModelChoice(choice:Required<ModelChoice>){
+  async function retryModelPickerLoad(){
+    const target=modelPickerTarget;if(!target||target.scope!==scope)return;
+    if(target.runtime==='pi'){await openModelPicker(target.returnToOptions,'pi');return;}
+    const ticket=++modelRequest.current;
+    setModelLoadError('');
+    setModelLoading(true);
+    try{
+      const catalog=await loadExternalCatalog(target.backend,target.runtime,target.scope,true);
+      if(!canWriteConversation(target.scope)||modelRequest.current!==ticket)return;
+      if(catalog)setModels(externalModelsToPickerOptions(target.runtime,catalog));
+    }catch(error){
+      if(identity.current===target.scope&&modelRequest.current===ticket)setModelLoadError(String((error as Error)?.message??error));
+    }finally{
+      if(identity.current===target.scope&&modelRequest.current===ticket)setModelLoading(false);
+    }
+  }
+  async function applyModelChoice(choice:ModelChoice){
     const target=modelPickerTarget;if(!target||!canWriteConversation(target.scope))throw Error('Conversation changed; reopen model selection');
-    await request(`chats/${target.chat}/configure`,'PUT',choice,target.backend);
-    const observed=await request(`chats/${target.chat}/configure`,'GET',undefined,target.backend);
-    if(observed.model?.provider!==choice.model.provider||observed.model?.modelId!==choice.model.modelId||observed.thinkingLevel!==choice.thinkingLevel)throw Error('Selection could not be confirmed; reopen to check');
+    if(target.runtime==='pi'){
+      if(!choice.model||!choice.thinkingLevel)throw Error('Choose a model and thinking level');
+      await request(`chats/${target.chat}/configure`,'PUT',{model:choice.model,thinkingLevel:choice.thinkingLevel},target.backend);
+      const observed=await request(`chats/${target.chat}/configure`,'GET',undefined,target.backend);
+      if(observed.model?.provider!==choice.model.provider||observed.model?.modelId!==choice.model.modelId||observed.thinkingLevel!==choice.thinkingLevel)throw Error('Selection could not be confirmed; reopen to check');
+      if(identity.current!==target.scope)return;
+      setModelChoice({model:observed.model,thinkingLevel:observed.thinkingLevel});setModelPickerTarget(undefined);
+      return;
+    }
+    const payload=choice.model
+      ?{runtime:target.runtime,modelId:choice.model.modelId,thinkingLevel:choice.thinkingLevel??null}
+      :{runtime:target.runtime,modelId:null,thinkingLevel:null};
+    const observed=await request(`chats/${target.chat}/runtime`,'PUT',payload,target.backend);
+    const confirmed=observed?.models?.[target.runtime] as ExternalRuntimeModelChoice|undefined;
+    if(choice.model){
+      if(confirmed?.modelId!==choice.model.modelId||(choice.thinkingLevel&&confirmed?.thinkingLevel!==choice.thinkingLevel)){
+        throw Error('Model selection could not be confirmed; reopen to check');
+      }
+    }else if(confirmed?.modelId){
+      throw Error('Default model reset could not be confirmed; reopen to check');
+    }
     if(identity.current!==target.scope)return;
-    setModelChoice({model:observed.model,thinkingLevel:observed.thinkingLevel});setModelPickerTarget(undefined);
+    if(observed?.runtime)setRuntimeChoice(observed.runtime as ChatRuntimeId);
+    if(Array.isArray(observed?.runtimes)&&observed.runtimes.length)setRuntimeOptions(observed.runtimes as ChatRuntimeOption[]);
+    setRuntimeModels((observed?.models??{}) as Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>);
+    setModelPickerTarget(undefined);
+  }
+  async function openRuntimePicker(){
+    const b=backend,id=chat,current=scope;if(!b||!id)throw Error('Open a conversation first');
+    const ticket=++runtimeRequest.current;
+    setActions(false);setMessageSearchScope(undefined);setWorkQueueScope(undefined);setModelPickerTarget(undefined);
+    setRuntimeLoading(true);
+    setExternalCatalogError('');
+    const snapshotRuntime=view?.docs['bob.runtime'];
+    const initialRuntime=(runtimeChoice??snapshotRuntime?.runtime??'pi') as ChatRuntimeId;
+    if(snapshotRuntime?.runtime&&!runtimeChoice)setRuntimeChoice(snapshotRuntime.runtime as ChatRuntimeId);
+    if(Array.isArray(snapshotRuntime?.runtimes)&&snapshotRuntime.runtimes.length)setRuntimeOptions(snapshotRuntime.runtimes as ChatRuntimeOption[]);
+    if(snapshotRuntime?.models)setRuntimeModels(snapshotRuntime.models as Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>);
+    setRuntimePickerTarget({backend:b,chat:id,scope:current});
+    try{
+      const observed=await request(`chats/${id}/runtime`,'GET',undefined,b);
+      if(identity.current!==current||runtimeRequest.current!==ticket)return;
+      const effectiveRuntime=(observed?.runtime??initialRuntime) as ChatRuntimeId;
+      setRuntimeChoice(effectiveRuntime);
+      if(Array.isArray(observed?.runtimes)&&observed.runtimes.length)setRuntimeOptions(observed.runtimes as ChatRuntimeOption[]);
+      setRuntimeModels((observed?.models??{}) as Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>);
+      if(canWriteConversation(current)){
+        if(effectiveRuntime==='pi'){
+          void Promise.all([request('models','GET',undefined,b),request(`chats/${id}/configure`,'GET',undefined,b)])
+            .then(([listed,configured])=>{
+              if(!canWriteConversation(current)||runtimeRequest.current!==ticket)return;
+              setModels(listed);
+              setModelChoice({model:configured.model,thinkingLevel:configured.thinkingLevel});
+            })
+            .catch(()=>{});
+        }else{
+          void loadExternalCatalog(b,effectiveRuntime,current,false).catch(()=>{});
+        }
+      }
+    }finally{if(identity.current===current&&runtimeRequest.current===ticket)setRuntimeLoading(false);}
+  }
+  async function applyRuntimeChoice(next:ChatRuntimeId){
+    const target=runtimePickerTarget;if(!target||!canWriteConversation(target.scope))throw Error('Conversation changed; reopen agent options');
+    const observed=await request(`chats/${target.chat}/runtime`,'PUT',{runtime:next},target.backend);
+    if(observed?.runtime!==next)throw Error('Runtime selection could not be confirmed; reopen to check');
+    if(identity.current!==target.scope)return;
+    setRuntimeChoice(observed.runtime as ChatRuntimeId);
+    if(Array.isArray(observed?.runtimes)&&observed.runtimes.length)setRuntimeOptions(observed.runtimes as ChatRuntimeOption[]);
+    setRuntimeModels((observed?.models??{}) as Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>);
+    setExternalCatalogError('');
+    if(next==='pi'){
+      void Promise.all([request('models','GET',undefined,target.backend),request(`chats/${target.chat}/configure`,'GET',undefined,target.backend)])
+        .then(([listed,configured])=>{
+          if(!canWriteConversation(target.scope))return;
+          setModels(listed);
+          setModelChoice({model:configured.model,thinkingLevel:configured.thinkingLevel});
+        })
+        .catch(()=>{});
+    }else{
+      void loadExternalCatalog(target.backend,next,target.scope,false).catch(()=>{});
+    }
+  }
+  async function applyInlineThinking(level:string){
+    const target=runtimePickerTarget;if(!target||!canWriteConversation(target.scope))throw Error('Conversation changed; reopen agent options');
+    if(activeRuntime==='pi'){
+      await request(`chats/${target.chat}/configure`,'PUT',{thinkingLevel:level},target.backend);
+      const observed=await request(`chats/${target.chat}/configure`,'GET',undefined,target.backend);
+      if(observed.thinkingLevel!==level)throw Error('Thinking level could not be confirmed; reopen to check');
+      if(identity.current!==target.scope)return;
+      setModelChoice({model:observed.model,thinkingLevel:observed.thinkingLevel});
+      return;
+    }
+    const observed=await request(`chats/${target.chat}/runtime`,'PUT',{runtime:activeRuntime,thinkingLevel:level},target.backend);
+    if(observed?.models?.[activeRuntime]?.thinkingLevel!==level)throw Error('Thinking level could not be confirmed; reopen to check');
+    if(identity.current!==target.scope)return;
+    setRuntimeModels((observed?.models??{}) as Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>);
   }
   function showChat(){setNavigationOpen(false);sectionTrail.current=[];sectionRequest.current++;setSectionLoading(false);setScreen('Chat');}
   function goSessions(){setChild(undefined);setAgentTarget(undefined);setAgentHistory(false);navigate('Agents');}
@@ -1047,10 +1295,12 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   async function openSection(name: string,remember=true,refresh=false) {
     // Retired UI routes must not be revived by a stale navigation callback.
     if(name==='Prompts'||name==='Conversation settings')return;
+    if(name==='Phone & location'&&readOnly)return;
     // Keep legacy Skills callers, but resolve them to the inline Tools tab.
     const needsLibrary=name==='Skills';
     if(needsLibrary&&!skillsAllowed)return;
     if(needsLibrary){name='Tools';setToolsPage('skills');}
+    else if(name==='MCP'){name='Tools';setToolsPage('connections');}
     else if(name==='Tools')setToolsPage('modules');
     if(remember&&name!==screen)sectionTrail.current.push(screen);
     const b=backend,transport=sectionTransport;
@@ -1082,8 +1332,28 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   },[ordinaryChat,agentRegistry,savedAgentRuns]);
   const activeAgents=agents.filter(([,agent])=>isActiveSubagent(agent.status));
   // No legacy fallback: older backends simply have no portrait projection.
-  const presenceHelpers=ordinaryChat&&status==='Connected'?helperPortraits(liveHelperPortraits):[];
-  useEffect(()=>{if(active)onUpdatesVisible?.({scope:target?sessionKey(target):'',visible:(screen==='Chat'||screen==='Agents')&&!navigationOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen});},[active,command,scope,screen,navigationOpen,actions,drawer,drawingEditor,btwOpen]);
+  const canInsertNoteDraft=active&&!!backend&&!!chat&&!!scope&&ordinaryChat&&!child&&composerReady&&draftError!=='load';
+  useEffect(()=>{
+    if(!active)return;
+    if(!canInsertNoteDraft||!backend||!scope){onNoteDraftReady?.(undefined);return;}
+    const targetScope=scope,targetVisit=currentDraftVisit,targetBackendId=backend.backendId;
+    onNoteDraftReady?.({
+      scope:targetScope,
+      backendId:targetBackendId,
+      insert:(text:string)=>{
+        const value=text.trim();
+        if(!value||value.length>MAX_NOTE_DRAFT_INSERT_CHARS)return false;
+        if(!isVisible()||identity.current!==targetScope||draftVisit.current!==targetVisit||!draftReady.current||!canWriteConversation(targetScope))return false;
+        const next=latestDraft.current?`${latestDraft.current}\n\n${value}`:value;
+        if(next.length>MAX_NOTE_DRAFT_INSERT_CHARS)return false;
+        setDraft(next);
+        showChat();
+        return true;
+      },
+    });
+    return()=>{onNoteDraftReady?.(undefined);};
+  },[active,canInsertNoteDraft,backend?.backendId,scope,currentDraftVisit,onNoteDraftReady]);
+  useEffect(()=>{if(active)onUpdatesVisible?.({scope:target?sessionKey(target):'',visible:(screen==='Chat'||screen==='Agents')&&!navigationOpen&&!paletteOpen&&!messageSearchOpen&&!workQueueOpen&&!actions&&!drawer&&!drawingEditor&&!btwOpen});},[active,command,scope,screen,navigationOpen,paletteOpen,messageSearchOpen,workQueueOpen,actions,drawer,drawingEditor,btwOpen]);
   // The workstation Notes plane is selected from this context. Publish in the
   // layout phase so hiding navigation cannot paint the old Chat underneath
   // before the root switches planes. Identity/revision guards stay in shell.
@@ -1106,7 +1376,14 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const displayedChild=agentTarget&&child===agentTarget.agent.conversationId?child:undefined;
   useEffect(()=>{setChild(undefined);setAgentTarget(undefined);setAgentHistory(false);},[scope]);
   useEffect(()=>{if(screen!=='Agents'){setChild(undefined);setAgentTarget(undefined);setAgentHistory(false);}},[screen]);
-  const busy = !!view?.docs['pi.live']?.run || !!view?.work?.some(t=>t.kind==='bob.mcp-ui-action'&&!t.background);
+  const chatRuntimeDoc=view?.docs['bob.runtime'] as {runtime?:ChatRuntimeId;runtimes?:ChatRuntimeOption[];models?:Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>;activeRun?:{status?:string;progress?:string}} | undefined;
+  const snapshotRuntimeId=chatRuntimeDoc?.runtime;
+  useEffect(()=>{if(snapshotRuntimeId)setRuntimeChoice(snapshotRuntimeId);},[snapshotRuntimeId]);
+  const activeRuntime:ChatRuntimeId=runtimeChoice??chatRuntimeDoc?.runtime??'pi';
+  const effectiveRuntimeModels:Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>={...(chatRuntimeDoc?.models??{}),...runtimeModels};
+  const externalRuntimeRunning=chatRuntimeDoc?.activeRun?.status==='running';
+  const externalRuntimeProgress=externalRuntimeRunning?chatRuntimeDoc?.activeRun?.progress:undefined;
+  const busy = !!view?.docs['pi.live']?.run || externalRuntimeRunning || !!view?.work?.some(t=>t.kind==='bob.mcp-ui-action'&&!t.background);
   const showStop=busy&&!hasDraft;
   const waitingForAnswer=!!view?.docs['bob.questions']?.pending&&!outgoing.some(item=>item.scope===scope&&item.message.questionId===view.docs['bob.questions'].pending.id&&(!item.rejected||item.admitted));
   const pebbleActivity=composerActivity({connection:status,hasConversation:!!chat,storageError:!!outboxError,sending:outgoing.some(item=>item.scope===scope&&!item.rejected&&!item.admitted),waitingForAnswer,live:view?.docs['pi.live'],work:view?.work});
@@ -1151,6 +1428,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   // beneath every new reply in the inverted chat list.
   const unlinkedSurfaces=surfaces.filter(item=>item.backendId===backend?.backendId&&item.rootScope===scope&&(item.value.conversationId!==chat||!parentLinked.surfaceAnchors.has(item.value.id.toLowerCase())));
   const parentDisplay=useTranscriptLayout(parentOutputEntries,parentLinked.rawEntries,view?.docs['pi.live']);
+  const parentDisplayEntriesRef=useRef(parentDisplay.entries);
+  parentDisplayEntriesRef.current=parentDisplay.entries;
   const childDisplay=useTranscriptLayout(childOutputEntries,childLinked.rawEntries,childView?.docs['pi.live']);
   useLayoutEffect(()=>{
     if(!active||screen!=='Chat'||!parentDisplay.entries.length)return;
@@ -1164,7 +1443,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     openSchedules:()=>run(()=>openSection('Schedules')),
     attachmentAction:(action,raw)=>run(()=>attachmentAction(action,raw)),
     removeUnsentAttachment:(messageId,fileId)=>run(async()=>{if(!canWriteConversation())return;await attachmentCleanup.removeFromMessage(messageId,fileId,scope);}),
-    retryOutgoing:failed=>run(async()=>{if(!canWriteConversation())return;if(!failed.foregroundUnsent&&!failed.foregroundDeviceId)await backgroundOutbox?.enqueue(failed,true);await outbox.update(failed.id,{rejected:false,attachmentRecovery:undefined,attempts:0,retryAt:undefined,retryAfterAt:undefined,lastError:undefined});await drainLatest.current(true,failed.backend.backendId);}),
+    retryOutgoing:failed=>run(async()=>{if(!canWriteConversation())return;const current=outbox.items.find(item=>item.id===failed.id&&item.scope===scope);if(!current||!current.rejected)return;if(!current.foregroundUnsent&&!current.foregroundDeviceId)await backgroundOutbox?.enqueue(current,true);await outbox.update(current.id,{rejected:false,attachmentRecovery:undefined,attempts:0,retryAt:undefined,retryAfterAt:undefined,lastError:undefined});await drainLatest.current(true,current.backend.backendId);}),
     loadHistory:()=>run(parentHistory.load),
     refreshHistory:()=>run(parentHistory.refresh),
     respondManagedAgy:value=>request(`chats/${chat}/managed-agy`,'POST',value,backend!),
@@ -1172,19 +1451,42 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     answerQuestion:(questionId,text)=>submit('steer',{questionId,text}),
     setVisualWidth:width=>setVisualWidth(previous=>Math.abs(previous-width)>.5?width:previous),
     openMessageActions:target=>{Keyboard.dismiss();setMessageActionTarget(target);},
+    openConversation:conversationId=>{Keyboard.dismiss();setChat(conversationId);},
   };
+  const [awaitingReplies,setAwaitingReplies]=useState<AwaitingReplyItem[]>([]);
+  const hasPendingAwaiting=awaitingReplies.some(r=>r.state==='asked'||r.state==='working');
+  useEffect(()=>{
+    setAwaitingReplies([]);
+  },[backend?.backendId,chat]);
+  useEffect(()=>{
+    if(!active||screen!=='Chat'||!backend||!chat||!ordinaryChat)return;
+    let cancelled=false;
+    const load=async()=>{
+      try{
+        const res=await request(`chats/${chat}/awaiting-replies`,'GET',undefined,backend) as {rows?:AwaitingReplyItem[]};
+        if(!cancelled&&Array.isArray(res?.rows))setAwaitingReplies(res.rows);
+      }catch{}
+    };
+    void load();
+    if(!hasPendingAwaiting)return()=>{cancelled=true;};
+    const timer=setInterval(()=>{void load();},4000);
+    return()=>{cancelled=true;clearInterval(timer);};
+  },[active,screen,backend?.backendId,chat,ordinaryChat,view?.entries.length,hasPendingAwaiting]);
   const childTranscriptActions=useRef<TranscriptActions>(null!);
   childTranscriptActions.current={
     ...parentTranscriptActions.current,
     loadHistory:()=>run(childHistory.load),
     refreshHistory:()=>run(childHistory.refresh),
   };
+  const [hasLiveRow,setHasLiveRow]=useState(false);
   function transcript(v?: Snapshot,isChild=false,footerClearance=0) {
     return (
       <TranscriptView
+        onLiveRowChange={isChild?undefined:setHasLiveRow}
         v={v}
         isChild={isChild}
         footerClearance={footerClearance}
+        topClearance={isChild?0:effectiveHeaderClearance}
         scope={scope}
         child={child}
         active={active}
@@ -1196,7 +1498,6 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
         pending={pending}
         waitingForAnswer={waitingForAnswer}
         composerHeight={composerHeight}
-        surfaceError={surfaceError}
         outboxError={outboxError}
         backend={backend}
         backends={backends}
@@ -1211,47 +1512,153 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       />
     );
   }
+  const terminalSupported=!!backend&&!!chat&&ordinaryChat&&!listedChat?.meta?.trashed&&!listedChat?.owner;
+  const terminalDisabledReason=!backend?'Connect a workstation first':!chat?'Open a conversation first':readOnly?'Read-only conversation':listedChat?.meta?.trashed?'Conversation is in Trash':listedChat?.owner?'Unavailable for helper sessions':!ordinaryChat?'Conversation profile unavailable':undefined;
+  const openPalette=useCallback((initialQuery='')=>{
+    Keyboard.dismiss();
+    setNavigationOpen(false);
+    setActions(false);
+    setPaletteQuery(initialQuery);
+    setPaletteOpen(true);
+  },[]);
+  const selectPaletteAction=(id:NavigationActionId)=>{
+    setPaletteOpen(false);
+    if(id==='Chat'){if(backend&&chat)showChat();return;}
+    if(id==='SearchMessages'){if(backend&&chat&&scope){showChat();setWorkQueueScope(undefined);setMessageSearchScope(scope);}return;}
+    if(id==='WorkQueue'){if(backend&&chat&&scope){showChat();setMessageSearchScope(undefined);setWorkQueueScope(scope);}return;}
+    if(id==='Terminal'){if(terminalSupported)navigate('Terminal');return;}
+    if(id==='Notes'||id==='Schedules'||id==='Tools'){if(backend)navigate(id);return;}
+    if(id==='Workstations'||id==='Settings'){navigate(id);return;}
+    if(id==='MCP'){if(backend)run(()=>openSection('MCP'));return;}
+    if(id==='Skills'){if(backend&&skillsAllowed)run(()=>openSection('Skills'));return;}
+    if(id==='Phone & location'&&readOnly)return;
+    run(()=>openSection(id));
+  };
+  const backgroundStatusAvailable=!!backgroundOutbox&&typeof NativeModules.BobOutbox?.status==='function';
+  const workSnapshot=useMemo(()=>buildWorkQueueSnapshot({scope,entries:parentLinked.rawEntries,outgoing,activity:pebbleActivity,busy,waitingForAnswer,ordinaryChat,backgroundStatusAvailable,agents:status==='Connected'?agents:[]}),[status,scope,parentLinked.rawEntries,outgoing,pebbleActivity,busy,waitingForAnswer,ordinaryChat,backgroundStatusAvailable,agents]);
+  const contextUsage=useMemo(()=>view?buildConversationContextDisplay({docs:view.docs,entries:view.entries,fallbackModel:conversationProfile.model}):undefined,[view,conversationProfile.model]);
+  const parentRawEntriesRef=useRef(parentLinked.rawEntries);
+  parentRawEntriesRef.current=parentLinked.rawEntries;
+  const [deliveryChecks,setDeliveryChecks]=useState<Record<string,DeliveryCheckState>>({});
+  const checkingDelivery=useRef(new Set<string>());
+  useEffect(()=>{setDeliveryChecks({});checkingDelivery.current.clear();},[scope,workQueueOpen]);
+  const checkDeliveryFromQueue=async(item:OutgoingMessage)=>{
+    if(!isVisible()||!canWriteConversation()||!ordinaryChat)return;
+    const checkScope=scope;
+    if(!checkScope||identity.current!==checkScope||item.scope!==checkScope)return;
+    const current=outbox.items.find(entry=>entry.id===item.id&&entry.scope===checkScope);
+    if(!current||!visibleOutgoing([current],checkScope,parentRawEntriesRef.current).length)return;
+    const bgAvailable=!!backgroundOutbox&&typeof NativeModules.BobOutbox?.status==='function';
+    if(!canCheckOutgoingDelivery(current,ordinaryChat,bgAvailable))return;
+    if(checkingDelivery.current.has(current.id))return;
+    checkingDelivery.current.add(current.id);
+    setDeliveryChecks(prev=>({...prev,[current.id]:{checking:true,message:prev[current.id]?.message}}));
+    const finish=(message:string)=>{
+      if(mounted.current&&identity.current===checkScope)setDeliveryChecks(prev=>({...prev,[current.id]:{checking:false,message}}));
+    };
+    const recheckLatest=()=>{
+      if(!mounted.current||identity.current!==checkScope)return undefined;
+      const latest=outbox.items.find(entry=>entry.id===current.id&&entry.scope===checkScope);
+      if(!latest||!visibleOutgoing([latest],checkScope,parentRawEntriesRef.current).length)return undefined;
+      if(!latest.admitted&&!latest.uncertain)return undefined;
+      return latest;
+    };
+    const applyConfirmedAdmission=async(latest:OutgoingMessage,admission:{status:string;entry?:number},source='workstation')=>{
+      await outbox.update(latest.id,{
+        admitted:true,
+        uncertain:false,
+        entry:admission.entry,
+        ...(admission.entry!==undefined?{rejected:false}:{}),
+        attempts:0,
+        retryAt:undefined,
+        retryAfterAt:undefined,
+        lastError:undefined,
+      });
+      finish(admission.entry!==undefined?`Delivery confirmed (entry ${admission.entry}).`:`Delivery confirmed by ${source}; waiting for transcript entry.`);
+    };
+    try{
+      if(current.foregroundDeviceId){
+        const workstation=backends.find(value=>value.backendId===current.backend.backendId);
+        if(!workstation){finish('Unable to verify delivery: workstation is no longer configured.');return;}
+        const result=await requestBackend(`chats/${current.chat}/operations/${current.id}`,'GET',undefined,workstation,undefined,current.foregroundDeviceId);
+        const latest=recheckLatest();
+        if(!latest)return;
+        const admission=parseDeliveryAdmission(result?.admission);
+        if(admission){await applyConfirmedAdmission(latest,admission,'workstation');return;}
+        finish(latest.admitted?'No receipt returned right now; message was already accepted. Nothing was resent.':'No delivery receipt found; outcome is still unconfirmed. Nothing was resent.');
+        return;
+      }
+      if(isNativeBackgroundItem(current)&&bgAvailable){
+        const raw=await NativeModules.BobOutbox.status(current.id);
+        const latest=recheckLatest();
+        if(!latest)return;
+        if(typeof raw!=='string'||!raw){
+          finish(latest.admitted?'No background receipt returned right now; message was already accepted. Nothing was resent.':'No background delivery receipt found; outcome is still unconfirmed. Nothing was resent.');
+          return;
+        }
+        const receipt=JSON.parse(raw) as import('./background-outbox').BackgroundReceipt;
+        if(receipt.state==='admitted'){
+          const admission=parseDeliveryAdmission(receipt.admission);
+          if(admission){await applyConfirmedAdmission(latest,admission,'background queue');return;}
+          finish('Background queue marked message accepted; waiting for transcript entry.');
+          return;
+        }
+        if(receipt.state==='pending'){
+          finish('Background delivery is still pending on this device. Nothing was resent.');
+          return;
+        }
+        if(receipt.state==='rejected'){
+          finish(latest.admitted
+            ?'Background queue did not confirm a new receipt; message was already accepted. Nothing was resent.'
+            :receipt.error
+              ?`Outcome still unconfirmed: ${receipt.error}. Nothing was resent.`
+              :'No confirmed receipt in background queue; outcome is still unconfirmed. Nothing was resent.');
+          return;
+        }
+        finish('Unable to verify background delivery status. Nothing was resent.');
+        return;
+      }
+      finish('Unable to verify delivery for this message. Nothing was resent.');
+    }catch(error){
+      finish(`Unable to verify delivery: ${String((error as Error)?.message??error)}`);
+    }finally{
+      checkingDelivery.current.delete(current.id);
+    }
+  };
+  const retryOutgoingFromQueue=(item:OutgoingMessage)=>{
+    if(!isVisible()||!canWriteConversation()||!ordinaryChat)return;
+    if(!scope||identity.current!==scope||item.scope!==scope)return;
+    const current=outbox.items.find(entry=>entry.id===item.id&&entry.scope===scope);
+    if(!current||!visibleOutgoing([current],scope,parentRawEntriesRef.current).length)return;
+    if(!canRetryOutgoingFromQueue(current,ordinaryChat))return;
+    parentTranscriptActions.current.retryOutgoing(current);
+  };
+  const inspectHelperFromQueue=(helperConversationId:number)=>{
+    if(!chat||!ordinaryChat)return;
+    const session=agentSessions.find(item=>item.conversationId===chat);
+    const overviewAgent=session?.agents.find(item=>item.conversationId===helperConversationId);
+    const liveHelper=workSnapshot.helpers.find(item=>item.conversationId===helperConversationId);
+    const agent=overviewAgent??(liveHelper?{name:liveHelper.name,conversationId:liveHelper.conversationId,status:liveHelper.status}:undefined);
+    if(!agent)return;
+    Keyboard.dismiss();
+    setWorkQueueScope(undefined);
+    setAgentTarget({parentId:chat,agent,title:session?.title??listedChat?.meta?.title??'Conversation'});
+    setChild(helperConversationId);
+    navigate('Agents');
+  };
   // Root sections keep navigation in the same heading slot as Chat.
-  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation selected="Agents" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
-  const plusOpen=!!(active&&actions&&!actionsMore&&ordinaryChat&&screen==='Chat');
+  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation selected="Agents" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} onOpenPalette={()=>openPalette('')} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
+  const plusOpen=!!(active&&actions&&ordinaryChat&&screen==='Chat');
   const plusOverlay=plusOpen?<MenuTheme><View testID="chat-actions-overlay" accessibilityViewIsModal pointerEvents={plusOpen?'auto':'none'} style={[StyleSheet.absoluteFill,{zIndex:40}]}>
           <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Dismiss chat actions" onPress={()=>setActions(false)}/>
-          <PlusMenuPlacement anchor={plusMenuAnchor} revision={[keyboardInset,composerRowHeight,composerHeight,windowSize.height].join(':')}><PlusMenu anchored disabled={!chat||!ordinaryChat||!!pending} onCamera={()=>run(()=>openAttachments('camera'))} onGallery={()=>run(()=>openAttachments('gallery'))} onFiles={()=>run(()=>openAttachments('files'))} onDrawing={()=>{setActions(false);Keyboard.dismiss();setDrawingEditor(true);}} onModel={()=>{setActions(false);Keyboard.dismiss();run(openModelPicker);}} onNavigate={dest=>{setActions(false);Keyboard.dismiss();navigate(dest);}} onMore={()=>{Keyboard.dismiss();setActionsMore(true);}}/></PlusMenuPlacement>
-        </View></MenuTheme>:null;
-  const plusHosted=useOverlayHost(plusOpen,plusOpen,plusOverlay,()=>{if(plusOpen)setActions(false);});
-  const moreOpen=active&&screen==='Chat'&&actions&&actionsMore&&ordinaryChat;
-  const moreTransition=useModalTransition(moreOpen,active&&screen==='Chat'&&ordinaryChat);
-  const moreDrag=useSheetDrag(()=>setActions(false),moreOpen);
-  const moreOverlay=moreTransition.mounted?<MenuTheme><View pointerEvents={moreOpen?'auto':'none'} style={[menuStyles.actionOverlay,{backgroundColor:'transparent'}]}><NativeAnimated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000088'},moreTransition.backdrop]}/>
-          <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Dismiss more chat actions" onPress={()=>setActions(false)}/>
-          <SafeAreaView edges={['bottom']} style={menuStyles.actionSheet}><NativeAnimated.View style={[{flexShrink:1},moreTransition.panel,moreDrag.dragStyle]}>
-            <View style={{marginHorizontal:-20,marginTop:-20}}><SheetDragHandle panHandlers={moreDrag.panHandlers}/><SectionHeading title="More actions"/></View>
-            <SectionBody style={{flex:undefined,flexShrink:1,marginHorizontal:-20,marginBottom:-20}} footer={<SectionActions overlay leading={<RoundAction icon={X} label="Close actions" onPress={()=>setActions(false)}/>}/>}>{clearance=>
-            <ScrollView showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingHorizontal:16,paddingTop:16,paddingBottom:clearance+24}}>
-              <Text typography="ui" accessibilityLiveRegion="polite" style={[menuStyles.caption,{marginBottom:12}]}>{backend?workstationLabel(backend,backends):'Workstation'} · {busy?'Working':status}</Text>
-              <SettingsGroup title="Messages">
-                {busy&&<Button label="Send now to steer Bob" disabled={!chat||!hasDraft||!!pending} onPress={()=>{setActions(false);run(()=>submit('steer'));}}/>}
-                <Button label="Send after this reply" disabled={!chat||!hasDraft||!!pending} onPress={()=>{setActions(false);run(()=>submit('followUp'));}}/>
-              </SettingsGroup>
-              {unlinkedSurfaces.length>0&&<SettingsGroup title="Conversation">
-                <Disclosure label="Other interactive surfaces">
+          <PlusMenuPlacement anchor={plusMenuAnchor} revision={[keyboardInset,composerRowHeight,composerHeight,windowSize.height].join(':')}><PlusMenu anchored disabled={!chat||!ordinaryChat||!!pending} onCamera={()=>run(()=>openAttachments('camera'))} onGallery={()=>run(()=>openAttachments('gallery'))} onFiles={()=>run(()=>openAttachments('files'))} onDrawing={()=>{setActions(false);Keyboard.dismiss();setDrawingEditor(true);}} onNavigate={dest=>{setActions(false);Keyboard.dismiss();navigate(dest);}}>
+                {unlinkedSurfaces.length>0&&<Disclosure label="Other interactive surfaces">
                   <Text typography="ui" style={menuStyles.caption}>Surfaces from Agents or older replies.</Text>
                   {unlinkedSurfaces.map(item=><Button key={`${item.value.conversationId}:${item.value.id}`} label={`Open ${item.value.title}`} onPress={()=>{setActions(false);run(()=>openSurface(item));}}/>)}
-                </Disclosure>
-              </SettingsGroup>}
-              <SettingsGroup title="App maintenance">
-                <SettingsRow title="Build & install" value="App and backend updates" icon={Download} disabled={!backend} onPress={()=>{setActions(false);onUpdates?.();}}/>
-              </SettingsGroup>
-              {(busy||activeAgents.length>0)&&<SettingsGroup title="Stop running work">
-                <Text typography="ui" style={[menuStyles.caption,{paddingVertical:8}]}>Stopping does not undo completed actions.</Text>
-                {busy&&<Button label="Stop Bob" onPress={()=>{setActions(false);run(()=>stop(false));}}/>}
-                <Button label="Stop Bob and subagents" onPress={()=>{setActions(false);run(()=>stop(true));}}/>
-              </SettingsGroup>}
-            </ScrollView>
-            }</SectionBody>
-          </NativeAnimated.View></SafeAreaView>
+                </Disclosure>}
+          </PlusMenu></PlusMenuPlacement>
         </View></MenuTheme>:null;
-  const moreHosted=useOverlayHost(moreOpen,moreTransition.mounted,moreOverlay,()=>{if(moreOpen)setActions(false);});
+  const plusHosted=useOverlayHost(plusOpen,plusOpen,plusOverlay,()=>{if(plusOpen)setActions(false);});
   if (backends.length === 0) return (
     <SafeAreaView edges={Platform.OS==='android'?['left','right','bottom']:undefined} style={styles.root}>
       {Platform.OS!=='android'&&<StatusBar hidden barStyle={colors.background==='#000000'?'light-content':'dark-content'} />}
@@ -1281,11 +1688,11 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       {/* Keep the same native list and viewport alive under section overlays.
           Unmounting here recreates FlatList at its initial offset on every return. */}
       <KeyboardLayout active={active&&foreground&&screen==='Chat'}>
-          <PersistentMotionSurface active={screen==='Chat'} testID="chat-viewport" pointerEvents={screen==='Chat'&&!composerRecoveryVisible?'auto':'none'} accessibilityElementsHidden={screen!=='Chat'||composerRecoveryVisible} importantForAccessibility={screen==='Chat'&&!composerRecoveryVisible?'auto':'no-hide-descendants'} style={{flex:1,opacity:screen==='Chat'?1:0}}>
+          <PersistentMotionSurface active={screen==='Chat'} testID="chat-viewport" pointerEvents={screen==='Chat'&&!composerRecoveryVisible?'auto':'none'} accessibilityElementsHidden={screen!=='Chat'||composerRecoveryVisible} importantForAccessibility={screen==='Chat'&&!composerRecoveryVisible?'auto':'no-hide-descendants'} style={{flex:1,opacity:screen==='Chat'?1:0,backgroundColor:chatPalette.canvas}}>
             {chat ? (
               transcript(view)
             ) : (
-              <View style={styles.empty}>
+              <View style={[styles.empty,{paddingTop:effectiveHeaderClearance+16}]}>
                 <Text style={styles.hero}>A conversation that stays.</Text>
                 <Text style={styles.caption}>
                   {backend?'Choose a conversation from Agents and Sessions or start a new one.':'Pair your backend to begin. Your machine owns the work.'}
@@ -1298,23 +1705,70 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
                 )}
               </View>
             )}
-            {parentFollow.showJump&&<Pressable accessibilityRole="button" accessibilityLabel="Scroll to latest message" onPress={parentFollow.resume} style={{position:'absolute',bottom:composerHeight+12,left:'50%',marginLeft:-24,width:48,height:48,borderRadius:24,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.border,alignItems:'center',justifyContent:'center',zIndex:30,...shadows.floating}}><ArrowDown size={23} color={colors.foreground}/></Pressable>}
+            {parentFollow.showJump&&<Pressable accessibilityRole="button" accessibilityLabel="Scroll to latest message" onPress={parentFollow.resume} style={{position:'absolute',bottom:composerHeight+12,left:'50%',marginLeft:-24,width:48,height:48,borderRadius:24,backgroundColor:chatPalette.floatingSurface,borderWidth:1,borderColor:chatPalette.floatingBorder,alignItems:'center',justifyContent:'center',zIndex:30,boxShadow:chatPalette.shadow}}><ArrowDown size={23} color={chatPalette.ink}/></Pressable>}
 
           </PersistentMotionSurface>
+          {(()=>{
+            const chatIdentity=view?.docs['bob.agent-identity'];
+            const chatAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
+            const baseContextLabel=!chat?'Sessions':listedChat?.meta?.title?.trim()||(readOnly?'Read-only chat':'Main chat');
+            const chatContextLabel=chat&&activeRuntime!=='pi'?`${compactRuntimeLabel(activeRuntime)} · ${baseContextLabel}`:baseContextLabel;
+            return <ChatHeader
+              topInset={chatTopInset}
+              agentName={chatAgentName}
+              contextLabel={chatContextLabel}
+              photo={chatIdentity?.photo}
+              bob={chatIdentity?chatIdentity.builtin===true:true}
+              visible={screen==='Chat'}
+              accessibilityHidden={composerRecoveryVisible}
+              showSearch
+              searchDisabled={!chat||!composerReady||!ordinaryChat}
+              onBack={goSessions}
+              onIdentityPress={chat&&scope?()=>{Keyboard.dismiss();run(openRuntimePicker);}:undefined}
+              onSearchPress={()=>{if(!canWriteConversation())return;Keyboard.dismiss();setActions(false);setWorkQueueScope(undefined);setMessageSearchScope(scope);}}
+              onHeightChange={height=>setChatHeaderHeight(previous=>Math.abs(previous-height)>.5?height:previous)}
+            />;
+          })()}
           <KeyboardComposer layout={nativeKeyboardLayout?undefined:composerTransition} testID="chat-composer" pointerEvents={screen==='Chat'&&!composerRecoveryVisible?'box-none':'none'} accessibilityElementsHidden={screen!=='Chat'||composerRecoveryVisible} importantForAccessibility={screen==='Chat'&&!composerRecoveryVisible?'auto':'no-hide-descendants'} onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composer,keyboardInset<=0&&styles.composerCompact,{opacity:screen==='Chat'?1:0,position:'absolute',left:0,right:0,bottom:Math.max(0,keyboardInset-insets.bottom),zIndex:20}]}>
-            <View testID="composer-heading" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0&&!voiceGeometry.constrained)setComposerHeadingHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composerHeading,voiceGeometry.constrained&&{height:48}]}>
-              <View style={{flex:1,minWidth:0}}>{voiceGeometry.constrained&&composerNotices.length>0?<ComposerStatusIndicator notices={composerNotices} onOpen={openComposerRecovery}/>:<>{voiceGeometry.constrained&&(attachments.length>0||playbackState.phase==='stop-unconfirmed')&&<Text numberOfLines={1} accessibilityLabel={attachments.length?`${attachments.length} draft attachments retained; previews collapsed during voice`:'Audio recovery'} style={{fontSize:13,lineHeight:18,color:colors.muted}}>{attachments.length?`${attachments.length} attached`:'Audio recovery'}</Text>}{ordinaryChat&&!voiceGeometry.constrained&&!voiceChat.state.open&&<PebblePresence active={active&&screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor&&!(btwOpen&&btwIntent?.scope===scope)} scope={scope} identity={view?.docs['bob.agent-identity']} activity={pebbleActivity} helpers={presenceHelpers}/>}{draftError&&<View style={{gap:4}}><Text accessibilityLiveRegion="polite" style={styles.caption}>{draftError==='load'?DRAFT_LOAD_WARNING:DRAFT_SAVE_WARNING}</Text><Button label={draftError==='load'?'Retry loading draft':'Retry saving draft'} onPress={retryComposerDraft}/></View>}{readOnly&&<Text testID="read-only-conversation" style={styles.caption}>{readOnlyMessage}</Text>}{!!chat&&!conversationProfile.known&&!!conversationProfile.error&&<Text style={styles.caption}>{conversationProfile.error}</Text>}</>}</View>
-              {ordinaryChat&&!voiceGeometry.constrained&&!voiceChat.state.open&&['idle','connecting','sending'].includes(pebbleActivity.phase)&&!!compactModelLabel(modelChoice.model??conversationProfile.model,modelChoice.thinkingLevel??conversationProfile.thinkingLevel)&&<TouchTarget testID="composer-model-pill" accessibilityRole="button" accessibilityLabel={`Model and thinking: ${compactModelLabel(modelChoice.model??conversationProfile.model,modelChoice.thinkingLevel??conversationProfile.thinkingLevel)}`} hitSlop={6} disabled={!composerReady||!!pending} onPress={()=>{Keyboard.dismiss();run(openModelPicker);}} style={{maxWidth:148,minHeight:32,paddingHorizontal:10,paddingVertical:6,borderRadius:999,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,alignItems:'center',justifyContent:'center',opacity:!composerReady||!!pending?0.4:1}}><Text typography="ui" numberOfLines={1} style={{fontSize:12,lineHeight:16,color:colors.muted}}>{compactModelLabel(modelChoice.model??conversationProfile.model,modelChoice.thinkingLevel??conversationProfile.thinkingLevel)}</Text></TouchTarget>}
-              <IconButton icon={ArrowLeft} label="Back to Sessions" onPress={goSessions}/>
-            </View>
-            {ordinaryChat&&busy&&hasDraft&&composerReady&&!pending&&!voiceGeometry.constrained&&<View pointerEvents="box-none" style={{flexDirection:'row',justifyContent:'flex-end',paddingRight:4,paddingBottom:6}}>
-              <TouchTarget testID="composer-btw-pill" accessibilityRole="button" accessibilityLabel="Send as BTW side chat" hitSlop={6} onPress={()=>{const text=draft.trim();Keyboard.dismiss();setDraft('');setBtwIntent({scope,id:uuid(),text});setBtwOpen(true);}} style={{flexDirection:'row',alignItems:'center',gap:6,minHeight:32,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:colors.surface,borderWidth:1,borderColor:`${colors.accent}66`,...shadows.floating}}>
-                <Text typography="ui" style={{fontSize:12,lineHeight:16,fontWeight:'600',color:colors.accent}}>BTW</Text>
-                <Text typography="ui" style={{fontSize:12,lineHeight:16,color:colors.muted}}>Side chat</Text>
+            {ordinaryChat&&!voiceGeometry.constrained&&!voiceChat.state.open&&awaitingReplies.length>0&&<AwaitingRepliesPill rows={awaitingReplies} onOpenConversation={conversationId=>{Keyboard.dismiss();setChat(conversationId);}} onDismiss={()=>{setAwaitingReplies([]);if(backend&&chat)void request(`chats/${chat}/awaiting-replies/dismiss`,'POST',{},backend).catch(()=>{});}}/>}
+            {(()=>{
+              const showConstrainedStatus=voiceGeometry.constrained&&composerNotices.length>0;
+              const showConstrainedHint=voiceGeometry.constrained&&!showConstrainedStatus&&(attachments.length>0||playbackState.phase==='stop-unconfirmed');
+              // Keep queue counts, helpers, recovery and requests for input distinct.
+              const timelineOwnsProgress=hasLiveRow&&!workSnapshot.queue.length&&!workSnapshot.activeHelperCount&&!waitingForAnswer&&
+                (externalRuntimeRunning||['waiting','preparing','thinking','writing','working'].includes(pebbleActivity.phase));
+              const showWorkPill=!timelineOwnsProgress&&ordinaryChat&&!voiceGeometry.constrained&&!voiceChat.state.open&&workSnapshot.hasInspectableWork&&!!workSnapshot.pillLabel;
+              const activityStatusText=externalRuntimeProgress||pebbleActivity.text;
+              const showActivityStatus=!timelineOwnsProgress&&(externalRuntimeRunning||!['idle','connecting','sending'].includes(pebbleActivity.phase))&&ordinaryChat&&!voiceGeometry.constrained&&!voiceChat.state.open&&!showWorkPill&&!!activityStatusText;
+              const showProfileError=!!chat&&!conversationProfile.known&&!!conversationProfile.error;
+              const hasHeadingContent=showConstrainedStatus||showConstrainedHint||showWorkPill||showActivityStatus||!!draftError||readOnly||showProfileError;
+              return <View testID="composer-heading" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>=0&&!voiceGeometry.constrained)setComposerHeadingHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={[styles.composerHeading,voiceGeometry.constrained?{height:48}:hasHeadingContent?styles.composerHeadingActive:styles.composerHeadingEmpty]}>
+                {(hasHeadingContent||voiceGeometry.constrained)&&<>
+                  <View style={{flex:1,minWidth:0}}>{showConstrainedStatus?<ComposerStatusIndicator notices={composerNotices} onOpen={openComposerRecovery}/>:<>{showConstrainedHint&&<Text numberOfLines={1} accessibilityLabel={attachments.length?`${attachments.length} draft attachments retained; previews collapsed during voice`:'Audio recovery'} style={{fontSize:13,lineHeight:18,color:colors.muted}}>{attachments.length?`${attachments.length} attached`:'Audio recovery'}</Text>}{showActivityStatus&&<Text testID="composer-activity-status" numberOfLines={1} accessibilityLiveRegion="polite" style={styles.caption}>{activityStatusText}</Text>}{draftError&&<View style={{gap:4}}><Text accessibilityLiveRegion="polite" style={styles.caption}>{draftError==='load'?DRAFT_LOAD_WARNING:DRAFT_SAVE_WARNING}</Text><Button label={draftError==='load'?'Retry loading draft':'Retry saving draft'} onPress={retryComposerDraft}/></View>}{readOnly&&<Text testID="read-only-conversation" style={styles.caption}>{readOnlyMessage}</Text>}{showProfileError&&<Text style={styles.caption}>{conversationProfile.error}</Text>}</>}</View>
+                  {showWorkPill&&<TouchTarget testID="composer-work-pill" accessibilityRole="button" accessibilityLabel="Inspect active work and message queue" accessibilityValue={{text:workSnapshot.pillLabel}} onPress={()=>{Keyboard.dismiss();if(scope){setMessageSearchScope(undefined);setWorkQueueScope(scope);}}} style={{minHeight:48,minWidth:48,maxWidth:164,justifyContent:'center'}}><View pointerEvents="none" style={{minHeight:32,paddingHorizontal:10,paddingVertical:6,borderRadius:999,backgroundColor:chatPalette.floatingSurface,borderWidth:1,borderColor:workSnapshot.unconfirmedCount>0||workSnapshot.failedCount>0?chatPalette.sendBackground:chatPalette.floatingBorder,alignItems:'center',justifyContent:'center'}}><Text typography="ui" numberOfLines={1} style={{fontSize:12,lineHeight:16,color:chatPalette.ink,fontWeight:'500'}}>{workSnapshot.pillLabel}</Text></View></TouchTarget>}
+                </>}
+              </View>;
+            })()}
+            {ordinaryChat&&busy&&hasDraft&&composerReady&&!pending&&!voiceGeometry.constrained&&!voiceChat.state.open&&<View testID="composer-busy-actions" pointerEvents="box-none" style={{flexDirection:'row',flexWrap:'wrap',justifyContent:'flex-end',columnGap:8,rowGap:0,paddingHorizontal:4,paddingBottom:2}}>
+              <TouchTarget testID="composer-steer-pill" accessibilityRole="button" accessibilityLabel="Send now to steer Bob" accessibilityHint="Redirects Bob after the current step with your draft" disabled={!sendReady||!chat||!!pending} onPress={()=>run(()=>submit('steer'))} style={{minHeight:48,minWidth:48,justifyContent:'center',opacity:!sendReady||!chat||!!pending?0.4:1}}>
+                <View pointerEvents="none" style={{flexDirection:'row',alignItems:'center',gap:6,minHeight:34,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:chatPalette.chipSurface,borderWidth:1,borderColor:chatPalette.sendBackground,boxShadow:chatPalette.shadow}}>
+                  <Text typography="ui" style={{fontSize:12,lineHeight:16,fontWeight:'600',color:chatPalette.ink}}>Steer now</Text>
+                </View>
               </TouchTarget>
+              <TouchTarget testID="composer-followup-pill" accessibilityRole="button" accessibilityLabel="Queue message after reply" accessibilityHint="Sends your draft after Bob finishes this reply" disabled={!sendReady||!chat||!!pending} onPress={()=>run(()=>submit('followUp'))} style={{minHeight:48,minWidth:48,justifyContent:'center',opacity:!sendReady||!chat||!!pending?0.4:1}}>
+                <View pointerEvents="none" style={{flexDirection:'row',alignItems:'center',gap:6,minHeight:34,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:chatPalette.chipSurface,borderWidth:1,borderColor:chatPalette.floatingBorder,boxShadow:chatPalette.shadow}}>
+                  <Text typography="ui" style={{fontSize:12,lineHeight:16,fontWeight:'600',color:chatPalette.ink}}>Queue after reply</Text>
+                </View>
+              </TouchTarget>
+              {!!draft.trim()&&attachments.length===0&&<TouchTarget testID="composer-btw-pill" accessibilityRole="button" accessibilityLabel="Send as BTW side chat" onPress={()=>{const text=draft.trim();Keyboard.dismiss();setDraft('');setBtwIntent({scope,id:uuid(),text});setBtwOpen(true);}} style={{minHeight:48,minWidth:48,justifyContent:'center'}}>
+                <View pointerEvents="none" style={{flexDirection:'row',alignItems:'center',gap:6,minHeight:34,paddingHorizontal:12,paddingVertical:6,borderRadius:999,backgroundColor:chatPalette.chipSurface,borderWidth:1,borderColor:chatPalette.floatingBorder,boxShadow:chatPalette.shadow}}>
+                  <Text typography="ui" style={{fontSize:12,lineHeight:16,fontWeight:'600',color:chatPalette.ink}}>BTW</Text>
+                  <Text typography="ui" style={{fontSize:12,lineHeight:16,color:chatPalette.muted}}>Side chat</Text>
+                </View>
+              </TouchTarget>}
             </View>}
             <View ref={plusMenuAnchor} collapsable={false} testID="composer-row" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerRowHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={styles.composerRow}>
-            <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&styles.composerCapsuleCompact,showStop&&{borderColor:`${colors.accent}66`}]}>
+            <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&!hasDraft&&styles.composerCapsuleCompact,{backgroundColor:chatPalette.floatingSurface,borderColor:showStop?chatPalette.sendBackground:chatPalette.floatingBorder,boxShadow:chatPalette.shadow}]}>
               <KineticProgressBar testID="composer-working-bar" active={showStop} inset={22}/>
               {attachments.length>0&&<ScrollView testID="draft-attachment-previews" accessibilityElementsHidden={boundedComposer&&voiceGeometry.attachmentHeight===0} importantForAccessibility={boundedComposer&&voiceGeometry.attachmentHeight===0?'no-hide-descendants':'auto'} style={{maxHeight:boundedComposer?voiceGeometry.attachmentHeight:136,overflow:'hidden'}} keyboardShouldPersistTaps="handled"><ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:10,padding:12}} style={{maxHeight:136}}>
                 {attachments.map(file=><AttachmentThumbnail key={file.id} name={file.name} mime={file.mime} source={file.drawingData?{uri:file.drawingData}:{uri:file.uri}} onOpen={file.drawingData&&ordinaryChat?()=>{setDrawingEditor(true);}:undefined} disabled={!ordinaryChat||!!pending} onRemove={()=>{
@@ -1327,11 +1781,21 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               <VoiceChatPanel state={voiceChat.state} session={voiceChat.session} maxHeight={voiceGeometry.voiceMax} identity={view?.docs['bob.agent-identity']} scope={scope}/>
               <DictationLiveBar state={dictationState}/>
               <View pointerEvents={voiceChat.state.open?'none':'auto'} style={voiceChat.state.open?{height:0,overflow:'hidden',opacity:0}:undefined}>
-              <DraftInput key="draft-editor" scope={scope} active={active&&screen==='Chat'} animateLayout={!nativeKeyboardLayout} editable={active&&composerReady&&ordinaryChat} onExpandedChange={setDraftExpanded} onFocusChange={setDraftFocused} value={draft} onChangeText={setDraft} compact={keyboardInset<=0} trailingWidth={160}
-                maxHeight={boundedComposer?voiceGeometry.draftMax:Math.max(48,Math.min(156,windowSize.height-keyboardInset-insets.top-insets.bottom-48-48-40-(attachments.length?136:0)))}
-                leading={<IconButton icon={Plus} label="Chat actions" disabled={!composerReady||!ordinaryChat} onPress={()=>{if(!canWriteConversation())return;setActionsMore(false);setActions(true);}}/>}
-                trailing={<><VoiceInputButton disabled={!composerReady||!ordinaryChat||!!pending} active={voiceActive} scope={voiceScope} onTranscript={acceptTranscript} onBegin={()=>voiceChat.session.cancel(true)} onExternalChange={setDictationExternal} onStateChange={setDictationState}/><VoiceChatButton state={voiceChat.state} session={voiceChat.session} disabled={!voiceOwnerActive||!foreground||!sendReady||!!pending}/><IconButton icon={showStop?Square:ArrowUp} label={showStop?'Stop Bob':'Send message'} primary disabled={!composerReady||!ordinaryChat||(!showStop&&(!sendReady||!hasDraft||!!pending))} onPress={()=>run(()=>showStop?stop(false):submit('steer'))}/></>}
-              />
+              {(()=>{
+                const chatIdentity=view?.docs['bob.agent-identity'];
+                const chatAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
+                const activeSend=hasDraft&&sendReady&&ordinaryChat&&composerReady&&!pending;
+                const showPrimaryAction=showStop||hasDraft;
+                const compactComposer=keyboardInset<=0&&!hasDraft;
+                const showVoiceChat=voiceChat.state.open||!compactComposer||!showStop;
+                const showDictate=true;
+                const trailingCount=(showDictate?1:0)+(showVoiceChat?1:0)+(showPrimaryAction?1:0);
+                return <DraftInput key="draft-editor" scope={scope} placeholder={`Ask ${chatAgentName}`} active={active&&screen==='Chat'} animateLayout={!nativeKeyboardLayout} editable={active&&composerReady&&ordinaryChat} onExpandedChange={setDraftExpanded} onFocusChange={setDraftFocused} value={draft} onChangeText={setDraft} compact={compactComposer} keepExpanded={hasDraft} compactGap={0} trailingWidth={trailingCount*48}
+                  maxHeight={boundedComposer?voiceGeometry.draftMax:Math.max(48,Math.min(156,windowSize.height-keyboardInset-insets.top-insets.bottom-48-48-40-(attachments.length?136:0)))}
+                  leading={<TouchTarget testID="composer-plus-button" accessibilityRole="button" accessibilityLabel="Chat actions" accessibilityState={{disabled:!composerReady||!ordinaryChat}} disabled={!composerReady||!ordinaryChat} onPress={()=>{if(!canWriteConversation())return;setActions(true);}} style={[styles.composerPlus,{opacity:!composerReady||!ordinaryChat?0.4:1}]}><Plus size={22} color={chatPalette.ink}/></TouchTarget>}
+                  trailing={<>{showDictate&&<VoiceInputButton disabled={!composerReady||!ordinaryChat||!!pending} active={voiceActive} scope={voiceScope} onTranscript={acceptTranscript} onBegin={()=>voiceChat.session.cancel(true)} onExternalChange={setDictationExternal} onStateChange={setDictationState}/>}{showVoiceChat&&<VoiceChatButton state={voiceChat.state} session={voiceChat.session} disabled={!voiceOwnerActive||!foreground||!sendReady||!!pending}/>}{showPrimaryAction&&<IconButton icon={showStop?Square:ArrowUp} label={showStop?'Stop Bob':'Send message'} primary accentFill={showStop?chatPalette.chipSurface:activeSend?chatPalette.sendBackground:chatPalette.chipSurface} accentInk={showStop?chatPalette.ink:activeSend?chatPalette.sendInk:chatPalette.muted} disabled={!composerReady||!ordinaryChat||(!showStop&&(!sendReady||!hasDraft||!!pending))} onPress={()=>run(()=>showStop?stop(false):submit('steer'))}/>}</>}
+                />;
+              })()}
               </View>
             </KeyboardCapsule>
 
@@ -1348,7 +1812,10 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
         onDismiss={()=>setSlashDismissed(true)}
         onSelect={entry=>{setDraft(pickerRequest(entry));setSlashDismissed(true);}}
       />}
-      {<AgentsScreen updateIndicator={updateIndicator} scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} agy={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('agy-usage','GET',undefined,backend,signal)}:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} agentProfiles={backend?{scopeKey:backend.backendId+'\0'+backend.endpoint,request:(path,method,body)=>requestBackend(path,method,body,backend),onStart:(id,receipt)=>{shell.registerNewSession(backend,id,receipt);setChat(id);showChat();},onNewBob:()=>run(newChat)}:undefined} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} status={childStatus} loading={agentOverview.loading} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
+      {<AgentsScreen topInset={Platform.OS==='android'?insets.top:0} updateIndicator={updateIndicator} scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} agy={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('agy-usage','GET',undefined,backend,signal)}:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} messageSearch={backend?{backendId:backend.backendId,scope:backend.backendId+'\0'+backend.endpoint,requestHistory:(path,signal)=>requestBackend(path,'GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} agentProfiles={backend?{scopeKey:backend.backendId+'\0'+backend.endpoint+(backend.deviceId?'\0'+backend.deviceId:''),cacheScope:{backendId:backend.backendId,endpoint:backend.endpoint,pairedIdentity:backend.deviceId},request:(path,method,body)=>requestBackend(path,method,body,backend),onStart:(id,receipt)=>{shell.registerNewSession(backend,id,receipt);setChat(id);showChat();},onNewBob:()=>run(newChat)}:undefined} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} onOpenPalette={openPalette} status={childStatus} loading={agentOverview.loading} hydrating={agentOverview.hydrating} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
+      <CommandPalette open={active&&paletteOpen} initialQuery={paletteQuery} context={{hasBackend:!!backend,hasChat:!!chat,readOnly,ordinaryChat,terminalSupported,terminalDisabledReason,skillsAllowed,currentScreen:screen==='Tools'?(toolsPage==='connections'?'MCP':toolsPage==='skills'?'Skills':'Tools'):screen}} onClose={()=>setPaletteOpen(false)} onSelect={selectPaletteAction}/>
+      <MessageSearchSheet open={messageSearchOpen} scope={scope} conversationTitle={listedChat?.meta?.title} entries={parentDisplay.entries} hasOlder={!!parentHistory.page?.next} loadingOlder={parentHistory.loading} historyError={parentHistory.error} onLoadOlder={()=>run(parentHistory.load)} onJump={match=>{showChat();parentFollow.jumpTo(()=>resolveMessageSearchMatchIndex(parentDisplayEntriesRef.current,match));}} onClose={()=>setMessageSearchScope(undefined)}/>
+      <WorkQueueSheet open={workQueueOpen} workstation={backend?workstationLabel(backend,backends):undefined} conversationTitle={listedChat?.meta?.title} snapshot={workSnapshot} contextUsage={contextUsage} ordinaryChat={ordinaryChat} deliveryChecks={deliveryChecks} onCheckDelivery={item=>{void checkDeliveryFromQueue(item);}} onRetryOutgoing={retryOutgoingFromQueue} onStop={tree=>run(()=>stop(tree))} onInspectHelper={ordinaryChat?inspectHelperFromQueue:undefined} onClose={()=>setWorkQueueScope(undefined)}/>
       <TerminalScreen key={'terminal:'+scope} visible={active&&screen==='Terminal'} bottomInset={Math.max(0,keyboardInset-insets.bottom)} target={backend&&chat?{backendId:backend.backendId,conversationId:chat,title:listedChat?.meta?.title??'Current conversation'}:undefined} workstation={backend?workstationLabel(backend,backends):undefined} allowed={ordinaryChat&&!listedChat?.meta?.trashed&&!listedChat?.owner} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)}/>
       {composerRecoveryVisible&&<ComposerStatusRecovery notices={composerNotices} top={insets.top} bottom={Math.max(0,keyboardInset-insets.bottom)} onClose={()=>{if(composerRecoveryOwner.current===composerRecovery)closeComposerRecovery();}} retry={draftError?{label:draftError==='load'?'Retry loading draft':'Retry saving draft',onPress:()=>{
         if(!recoveryVisible.current||composerRecoveryOwner.current!==composerRecovery||composerRecovery?.visit!==draftVisit.current||!isVisible())return;
@@ -1364,14 +1831,6 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
 
           {sectionLoading&&screen!=='Tools'?<View testID="section-loading-overlay" style={{minHeight:160,alignItems:'center',justifyContent:'center',gap:12}}><ActivityIndicator color={menuColors.accent}/><Text typography="ui" style={menuStyles.caption}>Loading {screen.toLowerCase()}…</Text></View>:<>
           {!!sectionError&&screen!=='Tools'&&<View style={{gap:8}}><Text typography="ui" style={menuStyles.caption}>{sectionError}</Text><Button menu label="Retry loading" onPress={()=>run(()=>openSection(screen,false,true))}/></View>}
-          {screen === 'Todos' && <View>
-            {(view?.docs['bob.todos']?.items ?? []).map((item: any, index: number) => <View key={index}>
-              <Button menu label={`${item.done ? '✓' : '○'} ${item.text}`} onPress={() => run(async () => { const items = [...view!.docs['bob.todos'].items]; items[index] = { ...item, done: !item.done }; await request(`chats/${chat}/todos`, 'PUT', { items }); })} />
-              <Button menu label={`Remove task ${index + 1}`} onPress={() => run(async () => { const items = view!.docs['bob.todos'].items.filter((_: unknown, i: number) => i !== index); await request(`chats/${chat}/todos`, 'PUT', { items }); })} />
-            </View>)}
-            <TextInput typography="ui" accessibilityLabel="New todo" style={menuStyles.input} value={todoText} onChangeText={setTodoText} placeholder="Next task" placeholderTextColor={menuColors.muted} />
-            <Button menu label="Add todo" disabled={!chat || !todoText.trim()} onPress={() => run(async () => { await request(`chats/${chat}/todos`, 'PUT', { items: [...(view?.docs['bob.todos']?.items ?? []), { text: todoText, done: false }] }); setTodoText(''); })} />
-          </View>}
           {screen === 'Tools' && backend && <ToolsScreen
             page={toolsPage}
             onPageChange={page=>{Keyboard.dismiss();skillEditorEpoch.current++;setToolsPage(page);if(page!=='skills'){sectionRequest.current++;setSectionLoading(false);setSectionError('');}}}
@@ -1500,7 +1959,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               </SettingsGroup>}
           </>}
           {screen === 'Connection' && <>
-<KeepConnectedSettings state={keepConnected}/>
+<KeepConnectedSettings state={keepConnected} workstation={{name:backend?workstationLabel(backend,backends):undefined,health:workstationHealth({selected:!!backend,hasChat:!!chat,status:backend?status:'Not paired',outboxError,keepConnected,networkErrors:shell.runtime.networkErrors})}}/>
           </>}
           {screen === 'Storage & cache' && <CacheSettings active={active}/>}
           {screen === 'App & updates' && <>
@@ -1517,23 +1976,113 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
         </MotionSurface></MenuTheme>
       )}
       {!plusHosted&&plusOpen&&plusOverlay}
-      {!moreHosted&&<Modal visible={moreOpen} transparent animationType="none" onRequestClose={()=>setActions(false)}>{moreOverlay}</Modal>}
       {active&&attachmentPicker&&attachmentPicker.scope===scope&&<AttachmentPicker key={attachmentPicker.scope} scopeKey={attachmentPicker.scope} initialTab={attachmentPicker.tab} limit={attachmentPicker.limit} onClose={()=>setAttachmentPicker(undefined)} onAdd={files=>{
         const current=attachmentPicker.scope;
         setDraftAttachments(previous=>({...previous,[current]:[...(previous[current]??[]),...files]}));setAttachmentPicker(undefined);
       }}/>}
-            <ModelPicker loading={modelLoading} visible={active&&ordinaryChat&&!!modelPickerTarget} models={models} current={modelChoice} onClose={()=>{modelRequest.current++;setModelPickerTarget(undefined);}} onApply={applyModelChoice}/>
+            <ModelPicker
+              loading={modelLoading}
+              loadError={modelLoadError}
+              onRetry={()=>{void retryModelPickerLoad();}}
+              title={modelPickerTarget&&modelPickerTarget.runtime!=='pi'?`${compactRuntimeLabel(modelPickerTarget.runtime)} model`:'Model & thinking'}
+              showFavorites={!modelPickerTarget||modelPickerTarget.runtime==='pi'}
+              emptyMessage={modelPickerTarget&&modelPickerTarget.runtime!=='pi'?`No models reported by ${compactRuntimeLabel(modelPickerTarget.runtime)}.`:'Connect a provider in Settings to choose a model.'}
+              visible={active&&ordinaryChat&&!!modelPickerTarget}
+              models={models}
+              current={modelChoice}
+              onClose={()=>{
+                const shouldReturn=modelPickerTarget?.returnToOptions;
+                modelRequest.current++;
+                setModelPickerTarget(undefined);
+                setModelLoadError('');
+                if(shouldReturn&&backend&&chat&&scope){
+                  setRuntimePickerTarget({backend,chat,scope});
+                }
+              }}
+              onApply={applyModelChoice}
+            />
+            {(()=>{
+              const chatIdentity=view?.docs['bob.agent-identity'];
+              const optionsAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
+              const optionsSubtitle=[backend?workstationLabel(backend,backends):undefined,listedChat?.meta?.title?.trim()].filter(Boolean).join(' · ')||undefined;
+              const externalRuntime:ExternalRuntimeId|undefined=activeRuntime!=='pi'?activeRuntime:undefined;
+              const externalCatalog=externalRuntime&&backend?externalCatalogs[externalCatalogKey(backend,externalRuntime)]:undefined;
+              const externalChoice=externalRuntime?effectiveRuntimeModels[externalRuntime]:undefined;
+              const piModel=modelChoice.model??conversationProfile.model;
+              const piThinking=modelChoice.thinkingLevel??conversationProfile.thinkingLevel;
+              const piMatched=piModel?models.find(m=>m.provider===piModel.provider&&m.modelId===piModel.modelId):undefined;
+              const piThinkingLabels:Record<string,string>={off:'Off',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Extra high',max:'Maximum'};
+              let optionsModelLabel:string|undefined;
+              let optionsThinkingOptions:RuntimeThinkingOption[]|undefined;
+              let optionsThinkingValue:string|undefined;
+              let optionsThinkingLabel:string|undefined;
+              if(activeRuntime==='pi'){
+                optionsModelLabel=piMatched?.name??piModel?.modelId??'Not selected';
+                const piLevels:string[]=piMatched?.thinkingLevels??[];
+                if(piLevels.length){
+                  optionsThinkingOptions=piLevels.map((v:string)=>({value:v,label:piThinkingLabels[v]??v}));
+                  optionsThinkingValue=piThinking&&piLevels.includes(piThinking)?piThinking:piLevels[0];
+                  optionsThinkingLabel=(optionsThinkingValue?piThinkingLabels[optionsThinkingValue]:undefined)??optionsThinkingValue;
+                }
+              }else if(externalRuntime){
+                const resolvedModelId=externalChoice?.modelId??externalCatalog?.defaultModelId;
+                const matchedExternal=resolvedModelId?externalCatalog?.models.find(m=>m.id===resolvedModelId):undefined;
+                optionsModelLabel=externalChoice?.modelId
+                  ?(matchedExternal?.name??externalChoice.modelId)
+                  :(matchedExternal?`CLI default (${matchedExternal.name})`:'CLI default');
+                if(matchedExternal&&matchedExternal.thinkingLevels.length>0){
+                  optionsThinkingOptions=matchedExternal.thinkingLevels;
+                  optionsThinkingValue=externalChoice?.thinkingLevel??matchedExternal.defaultThinkingLevel;
+                  optionsThinkingLabel=matchedExternal.thinkingLevels.find(t=>t.value===optionsThinkingValue)?.label??optionsThinkingValue;
+                }
+              }
+              return <RuntimePicker
+                loading={runtimeLoading}
+                busy={busy}
+                readOnly={!ordinaryChat}
+                visible={active&&!!runtimePickerTarget}
+                runtimes={runtimeOptions}
+                current={activeRuntime}
+                agentName={optionsAgentName}
+                agentPhoto={chatIdentity?.photo}
+                agentBob={chatIdentity?chatIdentity.builtin===true:true}
+                subtitle={optionsSubtitle}
+                modelLabel={optionsModelLabel}
+                modelLoading={activeRuntime!=='pi'&&externalCatalogLoading}
+                modelError={activeRuntime!=='pi'?externalCatalogError:''}
+                onRetryModels={externalRuntime&&backend&&scope?()=>{void loadExternalCatalog(backend,externalRuntime,scope,true).catch(()=>{});}:undefined}
+                onOpenModelPicker={ordinaryChat?()=>{run(()=>openModelPicker(true));}:undefined}
+                thinkingLabel={optionsThinkingLabel}
+                thinkingValue={optionsThinkingValue}
+                thinkingOptions={optionsThinkingOptions}
+                onSelectThinking={ordinaryChat?applyInlineThinking:undefined}
+                workSummary={workSnapshot.pillLabel??workSnapshot.activityText}
+                contextSummary={contextUsage&&contextUsage.badge!=='Not recorded'?contextUsage.headline:undefined}
+                onOpenWorkQueue={scope?()=>{runtimeRequest.current++;setRuntimePickerTarget(undefined);setMessageSearchScope(undefined);setWorkQueueScope(scope);}:undefined}
+                onCompactContext={ordinaryChat&&backend&&chat?async()=>{await request(`chats/${chat}/compact`,'POST',{},backend);}:undefined}
+                onResetContext={ordinaryChat&&backend&&chat?async()=>{await request(`chats/${chat}/reset`,'POST',{},backend);}:undefined}
+                onClose={()=>{runtimeRequest.current++;setRuntimePickerTarget(undefined);}}
+                onApply={applyRuntimeChoice}
+              />;
+            })()}
       {active&&aliasTarget&&<WorkstationAliasEditor key={'alias:'+aliasTarget.backendId} workstation={aliasTarget} onClose={()=>setAliasTarget(undefined)} onSave={value=>saveWorkstationAlias(aliasTarget.backendId,value)}/>}
-      {screen==='Workstations'&&<SideDrawer onBack={backSection} key={screen+':'+(backend?.backendId??'')} embedded mode="workstations" workspaceLabel={backend?workstationLabel(backend,backends):undefined} visible onClose={()=>navigate('Agents')} disabled={!backend}
+      {screen==='Workstations'&&(()=>{
+        const activeHealth=backend?workstationHealth({selected:true,hasChat:!!chat,status,outboxError,keepConnected,networkErrors:shell.runtime.networkErrors}):undefined;
+        return <SideDrawer onBack={backSection} key={screen+':'+(backend?.backendId??'')} embedded mode="workstations" workspaceLabel={backend?workstationLabel(backend,backends):undefined} visible onClose={()=>navigate('Agents')} disabled={!backend}
+        workstationSummary={activeHealth&&activeHealth.tone==='warning'?<View testID="workstation-health-banner" style={{backgroundColor:menuColors.surface,borderRadius:12,borderWidth:StyleSheet.hairlineWidth,borderColor:menuColors.subtle,padding:12,gap:6,marginBottom:12}}><Text typography="ui" style={{fontSize:14,lineHeight:20,fontWeight:'600',color:menuColors.danger}}>{workstationLabel(backend!,backends)} · {activeHealth.badge}</Text><Text typography="ui" style={menuStyles.caption}>{activeHealth.summary}</Text>{!!activeHealth.nextStep&&<Text typography="ui" style={menuStyles.caption}>{activeHealth.nextStep}</Text>}</View>:undefined}
         onNew={()=>run(newChat)}
         onSettings={()=>run(()=>openSection('Settings'))}
         onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}}
         navigation={[]}
-        workspaces={backends.map(b=>({id:b.backendId,label:workstationLabel(b,backends),onAlias:()=>setAliasTarget(b),selected:b.backendId===backend?.backendId,onPress:()=>{
-          Keyboard.dismiss();
-          if(b.backendId!==backend?.backendId)shell.selectBackend(b);
-          else navigate('Agents');setDrawer(false);
-        }}))}
+        workspaces={backends.map(b=>{
+          const selected=b.backendId===backend?.backendId;
+          const health=workstationHealth({selected,hasChat:!!chat,status,outboxError,keepConnected,networkErrors:shell.runtime.networkErrors});
+          return {id:b.backendId,label:workstationLabel(b,backends),detail:health.rowDetail,onAlias:()=>setAliasTarget(b),selected,onPress:()=>{
+            Keyboard.dismiss();
+            if(b.backendId!==backend?.backendId)shell.selectBackend(b);
+            else navigate('Agents');setDrawer(false);
+          }};
+        })}
         onSessionAction={sessionAction}
         conversations={[]}
         pairing={<>
@@ -1543,7 +2092,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
           <TextInput typography="ui" style={[menuStyles.input,menuStyles.multilineInput]} multiline textAlignVertical="top" value={pairing} onChangeText={setPairing} accessibilityLabel="Pairing invitation" placeholder="Paste invitation" placeholderTextColor={menuColors.muted}/>
           <Button menu label="Pair this backend" onPress={()=>run(pair)}/>
         </>}
-      />}
+      />;
+      })()}
 
       </View>
     </SafeAreaView>
@@ -1553,14 +2103,15 @@ function BuildCardHost(props:Omit<React.ComponentProps<typeof BuildCard>,'keyboa
   const keyboardInset=useKeyboardInset();
   return <BuildCard {...props} keyboardInset={keyboardInset}/>;
 }
-const WorkstationNotes=React.memo(function WorkstationNotes({backend,shell,active}:{backend:Backend;shell:SessionShell;active:boolean}){
+const WorkstationNotes=React.memo(function WorkstationNotes({backend,shell,active,onInsertIntoChatDraft}:{backend:Backend;shell:SessionShell;active:boolean;onInsertIntoChatDraft?:(text:string)=>boolean}){
   const styles=useThemedValue(stylesTheme),menuTheme=useMenuTheme();
   const visible=useRef(active);visible.current=active;
   const target=shell.current;
   const back=()=>{if(visible.current&&target){Keyboard.dismiss();shell.selectSession(target,'Agents');}};
+  const insertIntoChat=onInsertIntoChatDraft?(text:string)=>(visible.current?onInsertIntoChatDraft(text):false):undefined;
   useBackNavigation(()=>{if(Keyboard.isVisible())return false;back();return true;},active);
   return <AppMotionProvider active={active}><SafeAreaView edges={Platform.OS==='android'?['left','right','bottom']:undefined} testID={`workspace-notes:${backend.backendId}`} pointerEvents={active?'auto':'none'} accessibilityElementsHidden={!active} importantForAccessibility={active?'auto':'no-hide-descendants'} style={[StyleSheet.absoluteFill,{opacity:active?1:0,zIndex:active?2:0}]}>
-    <MenuTheme><View style={[styles.content,{backgroundColor:menuTheme.colors.background}]}><NotesScreen backendId={backend.backendId} request={(path,method,body)=>requestBackend(path,method,body,backend)} visible={active} topInset={0} onBack={back}/></View></MenuTheme>
+    <MenuTheme><View style={[styles.content,{backgroundColor:menuTheme.colors.background}]}><NotesScreen backendId={backend.backendId} request={(path,method,body)=>requestBackend(path,method,body,backend)} visible={active} topInset={0} onBack={back} onInsertIntoChatDraft={insertIntoChat}/></View></MenuTheme>
   </SafeAreaView></AppMotionProvider>;
 },(a,b)=>!a.active&&!b.active&&a.backend===b.backend);
 function RetainedSessionApp({shell}:{shell:SessionShell}){
@@ -1569,6 +2120,8 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
   const [menuReads]=useState(()=>new MenuReadCache());
   const editorReported=useRef(false);
   const onEditorReady=useCallback(()=>{if(!editorReported.current){editorReported.current=true;recordAppEvent('startup.editor-ready');}},[]);
+  const [noteDraftHandler,setNoteDraftHandler]=useState<{scope:string;backendId:string;insert:(text:string)=>boolean}>();
+  const onNoteDraftReady=useCallback((handler?:{scope:string;backendId:string;insert:(text:string)=>boolean})=>setNoteDraftHandler(handler),[]);
   const backend=shell.backends.find(item=>item.backendId===shell.current?.backendId);
   const build=useBuildStatus(backend);
   const [updateSurface,setUpdateSurface]=useState<{scope:string;visible:boolean}>();
@@ -1599,9 +2152,14 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
     // Keep identical native viewport geometry while hidden. Visibility belongs
     // to a non-animated host, never to a native-driver opacity animation.
     return <View key={key} testID={`session-host:${key}`} collapsable={false} pointerEvents={active?'auto':'none'} accessibilityElementsHidden={!active} importantForAccessibility={active?'auto':'no-hide-descendants'} style={[StyleSheet.absoluteFill,{opacity:active?1:0,zIndex:active?1:0}]}>
-      <AppMotionProvider active={active}><SessionMain updateIndicator={active&&updateIndicator?.scope===updateScope?<BuildUpdateIndicator state={updateIndicator.state}/>:undefined} onEditorReady={onEditorReady} updatesOpen={updatesOpen} menuReads={menuReads} target={target} active={active} command={active?selection.revision:0} destination={selection.destination} shell={shell} onUpdates={active?openUpdates:undefined} onUpdatesVisible={setUpdateSurface}/></AppMotionProvider>
+      <AppMotionProvider active={active}><SessionMain updateIndicator={active&&updateIndicator?.scope===updateScope?<BuildUpdateIndicator state={updateIndicator.state}/>:undefined} onEditorReady={onEditorReady} onNoteDraftReady={active?onNoteDraftReady:undefined} updatesOpen={updatesOpen} menuReads={menuReads} target={target} active={active} command={active?selection.revision:0} destination={selection.destination} shell={shell} onUpdates={active?openUpdates:undefined} onUpdatesVisible={setUpdateSurface}/></AppMotionProvider>
     </View>;
-  })}{shell.backends.map(backend=><WorkstationNotes key={backend.backendId} backend={backend} shell={shell} active={shell.current?.backendId===backend.backendId&&shell.context?.screen==='Notes'}/>)}
+  })}{shell.backends.map(backend=>{
+    const notesActive=shell.current?.backendId===backend.backendId&&shell.context?.screen==='Notes';
+    const expectedScope=shell.current?.chat?`${shell.current.backendId}:${shell.current.chat}`:'';
+    const canInsertNote=notesActive&&!!expectedScope&&shell.context?.scope===selection.deck.active&&shell.context?.ordinaryChat===true&&!shell.context?.child&&noteDraftHandler?.backendId===backend.backendId&&noteDraftHandler.scope===expectedScope;
+    return <WorkstationNotes key={backend.backendId} backend={backend} shell={shell} active={notesActive} onInsertIntoChatDraft={canInsertNote?noteDraftHandler.insert:undefined}/>;
+  })}
     {backend&&<BuildCardHost onIndicatorChange={onUpdateIndicator} onVisibilityChange={onUpdateVisibility} backend={backend} state={build.state} error={build.error} focus={manage} active={!!chatUpdatesVisible||manage} onDismiss={()=>setManagement(undefined)} onRefresh={build.refresh}/>}
   </View>;
 }
@@ -1624,8 +2182,8 @@ const stylesTheme = themed(({colors,menuChrome,shadows})=>StyleSheet.create({
   welcomeCopy:{gap:12,paddingBottom:12},
   welcomeTitle:{color:colors.foreground,fontSize:37,lineHeight:44,fontWeight:'600',letterSpacing:-1},
   welcomeSubtitle:{color:colors.muted,fontSize:15,lineHeight:24},
-  welcomePrimary:{...menuButtonChrome({colors,shadows}).pill,minHeight:58,borderRadius:999,alignItems:'center',justifyContent:'center',marginTop:16},
-  welcomePrimaryText:{...menuButtonChrome({colors,shadows}).label,color:colors.foreground,fontSize:16,fontWeight:'600'},
+  welcomePrimary:{...menuButtonChrome({colors,shadows}).pill,...menuButtonChrome({colors,shadows}).primary,minHeight:54,alignItems:'center',justifyContent:'center',marginTop:16},
+  welcomePrimaryText:{...menuButtonChrome({colors,shadows}).label,...menuButtonChrome({colors,shadows}).primaryLabel,fontSize:16},
   root:{flex:1,backgroundColor:colors.background},
   content:{flex:1,width:'100%',maxWidth:760,alignSelf:'center'},
   readingColumn:{width:'100%',maxWidth:760,alignSelf:'center',gap:10},
@@ -1644,15 +2202,18 @@ const stylesTheme = themed(({colors,menuChrome,shadows})=>StyleSheet.create({
   menuButtonText:{...menuButtonChrome({colors,shadows}).label},
   menuButton:{...menuButtonChrome({colors,shadows}).pill},
   buttonText:{color:colors.foreground,fontSize:14,textAlign:'center',flexShrink:1},
-  messages:{paddingHorizontal:12,paddingTop:16,paddingBottom:80,gap:CHAT_CONTENT_GAP},
+  messages:{paddingHorizontal:15,paddingTop:16,paddingBottom:80,gap:CHAT_CONTENT_GAP},
   kind:{color:colors.muted,fontSize:11,marginBottom:8},
-  message:{color:colors.body,fontSize:15,lineHeight:25},
+  message:{color:colors.body,fontSize:16,lineHeight:22,letterSpacing:-0.2},
   empty:{padding:30,flex:1,justifyContent:'center',gap:20},
   hero:{fontSize:29,color:colors.foreground,fontWeight:'500'},
   composer:{paddingHorizontal:12,paddingTop:8,paddingBottom:12,backgroundColor:'transparent'},
   composerCompact:{paddingHorizontal:12,paddingBottom:12},
-  composerHeading:{minHeight:48,flexDirection:'row',alignItems:'center',gap:8,paddingRight:4},
+  composerHeading:{flexDirection:'row',alignItems:'center',gap:8,paddingRight:4},
+  composerHeadingActive:{paddingBottom:6},
+  composerHeadingEmpty:{height:0,minHeight:0,paddingBottom:0},
   composerRow:{flexDirection:'row',alignItems:'flex-end'},
+  composerPlus:{width:48,height:48,minWidth:48,minHeight:48,borderRadius:24,backgroundColor:'transparent',alignItems:'center',justifyContent:'center',flexShrink:0},
   composerCapsule:{...shadows.floating,position:'relative',flex:1,minWidth:0,padding:8,borderRadius:26,borderWidth:1,borderColor:colors.border,backgroundColor:colors.composer,gap:4},
   composerCapsuleCompact:{padding:0,gap:0},
   input:{...menuChrome.input,color:colors.foreground,fontSize:15,padding:14,minHeight:50,borderRadius:14,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface},

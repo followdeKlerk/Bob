@@ -10,11 +10,13 @@ import {menuThemes} from '../menu-theme';
 jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View,createAnimatedComponent:(component:any)=>component},LinearTransition:{duration:(duration:number)=>({reduceMotion:(reduceMotion:string)=>({duration,reduceMotion})})},ReduceMotion:{System:'system'},cancelAnimation:jest.fn(),useSharedValue:(value:any)=>require('react').useRef({value}).current,useDerivedValue:(fn:any)=>({get value(){return fn();}}),useFrameCallback:()=>require('react').useRef({setActive:jest.fn()}).current,useAnimatedProps:(fn:any)=>fn(),useAnimatedRef:()=>{const ref=require('react').useRef(null);return require('react').useMemo(()=>{const callback:any=(value:any)=>{ref.current=value;};Object.defineProperty(callback,'current',{get:()=>ref.current});return callback;},[]);},measure:(ref:any)=>{let result=null;ref.current?.measureInWindow?.((_x:any,pageY:any,_width:any,height:any)=>{result={pageY,height};});return result;},useAnimatedStyle:(read:any)=>new Proxy({},{get:(_target,key)=>read()[key],ownKeys:()=>Reflect.ownKeys(read()),getOwnPropertyDescriptor:()=>({enumerable:true,configurable:true})}),withSpring:(value:any)=>value,withTiming:(value:any)=>value,Easing:{out:(value:any)=>value,cubic:jest.fn()}}));
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {Alert,AppState,DeviceEventEmitter,NativeModules,Platform,StyleSheet,TextInput,Image,Text,Keyboard,Modal,Dimensions,ScrollView,View,BackHandler,Animated,AccessibilityInfo,PanResponder} from 'react-native';
+import {Alert,AppState,DeviceEventEmitter,NativeModules,Platform,StyleSheet,TextInput,Image,Text,Keyboard,Dimensions,ScrollView,View,BackHandler,Animated,AccessibilityInfo,PanResponder} from 'react-native';
+import {TurnActivitySheet} from '../components/turn-activity';
 import {TranscriptSeparator} from '../transcript-layout';
 import {CompactActivityRow} from '../components/compact-activity-row';
 import {ModelContent} from '../components/model-content';
 import {ChatBubble} from '../components/chat-bubble';
+import {chatPalettes} from '../chat-theme';
 import {CopyAction} from '../components/message-actions';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {readChatListCache,clearDownloadedCache,updateCachePreferences,DEFAULT_CACHE_PREFERENCES} from '../download-cache';
@@ -51,7 +53,7 @@ jest.mock('../components/ui/text',()=>({Text:require('react-native').Text,TextCl
 jest.mock('react-native-safe-area-context',()=>({SafeAreaProvider:require('react-native').View,SafeAreaView:require('react-native').View,useSafeAreaInsets:jest.fn(()=>({top:0,bottom:0,left:0,right:0}))}));
 jest.mock('react-native-keychain',()=>({getGenericPassword:jest.fn(async()=>false)}));
 jest.mock('@react-native-async-storage/async-storage',()=>{const values=new Map();return{getItem:jest.fn(async(key:string)=>values.get(key)??null),setItem:jest.fn(async(key:string,value:string)=>{values.set(key,value);}),removeItem:jest.fn(async(key:string)=>{values.delete(key);}),getMany:jest.fn(async(keys:string[])=>Object.fromEntries(keys.map(key=>[key,values.get(key)??null]))),setMany:jest.fn(async(items:Record<string,string>)=>{for(const [key,value] of Object.entries(items))values.set(key,value);}),removeMany:jest.fn(async(keys:string[])=>{for(const key of keys)values.delete(key);}),getAllKeys:jest.fn(async()=>Array.from(values.keys())),clear:jest.fn(async()=>values.clear())};});
-beforeEach(async()=>{await AsyncStorage.clear();jest.mocked(require('react-native-safe-area-context').useSafeAreaInsets).mockReturnValue({top:0,bottom:0,left:0,right:0});});
+beforeEach(async()=>{await clearDownloadedCache('chatLists');await AsyncStorage.clear();jest.mocked(require('react-native-safe-area-context').useSafeAreaInsets).mockReturnValue({top:0,bottom:0,left:0,right:0});});
 afterEach(()=>jest.restoreAllMocks());
 // Exercise the actual menu trigger/rows on Chat, and real tabs elsewhere.
 // Retained sessions intentionally contain duplicate controls. Existing single-view
@@ -126,15 +128,18 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);dismissKeyboard.mockClear();
  try{
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}),editor=activeRoot(tree).findByType(DraftInput);
-  const plus=activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}),send=activeRoot(tree).findByProps({accessibilityLabel:'Send message'});
+  const plus=activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'});
+  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Send message'})).toHaveLength(0);
   const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
   const scroll=jest.spyOn(list.instance,'scrollToOffset').mockImplementation(()=>{});
   act(()=>{draft.props.onFocus();draft.props.onChangeText('Keep my unsent draft');DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280});});
+  const send=activeRoot(tree).findByProps({accessibilityLabel:'Send message'});
   expect(editor.props.compact).toBe(false);expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);
   const check=()=>{
    expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Keep my unsent draft');
-   expect(StyleSheet.flatten(plus.props.style)).toMatchObject({width:48,height:48,borderRadius:24,backgroundColor:'transparent'});
-   expect(StyleSheet.flatten(plus.props.style).borderWidth??0).toBe(0);
+   const plusStyle=StyleSheet.flatten(plus.props.style);
+   expect(plusStyle).toMatchObject({width:48,height:48,borderRadius:24,backgroundColor:'transparent'});
+   expect(plusStyle.borderWidth).toBeUndefined();
    expect(activeRoot(tree).findByType(DraftInput)).toBe(editor);expect(activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'})).toBe(plus);expect(activeRoot(tree).findByProps({accessibilityLabel:'Send message'})).toBe(send);
    expect(activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0]).toBe(list);
   };
@@ -223,7 +228,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
    const modeColors=mode==='Dark'?colors:mode==='Light'?lightColors:rootBackground===colors.background?colors:lightColors;
    expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'section-overlay'}).props.style).backgroundColor).toBe(modeColors.background);
    const selected=activeRoot(tree).findAll(node=>node.props.accessibilityLabel===`${mode} theme`&&typeof node.props.onPress==='function')[0];
-   expect(StyleSheet.flatten(selected.props.style)).toMatchObject({borderWidth:1,borderColor:modeColors.selectedBorder});
+   expect(StyleSheet.flatten(selected.props.style)).toMatchObject({borderWidth:StyleSheet.hairlineWidth,borderColor:modeColors.selectedBorder});
    expect(activeRoot(tree).findAll(node=>node.props.accessibilityLabel===`${mode} theme`&&node.props.accessibilityRole==='radio')[0].props.accessibilityState.checked).toBe(true);
   }
 
@@ -276,20 +281,13 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
   jest.mocked(require('react-native-safe-area-context').useSafeAreaInsets).mockReturnValue({top:0,bottom:0,left:0,right:0});
   await navigateTo(tree,'Chat');check();
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}).props.onPress());
-  await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'More'}).props.onPress());
-  const moreHeading=tree.root.findByProps({testID:'overlay-active'}).findAllByType(SectionHeading).find(node=>node.props.title==='More actions')!;
-  expect(moreHeading.props.title).toBe('More actions');
-  const more=tree.root.findByProps({testID:'overlay-active'}).findAllByType(SectionBody).find(host=>host.findAllByProps({accessibilityLabel:'Close actions'}).length>0)!,moreScroll=more.findByType(ScrollView);
-  act(()=>more.findByProps({testID:'section-footer-overlay'}).props.onLayout({nativeEvent:{layout:{height:168}}}));
-  expect(StyleSheet.flatten(moreScroll.props.contentContainerStyle).paddingBottom).toBe(204);
-  expect(more.findAllByType(EdgeFade).find(node=>node.props.edge==='bottom')!.props.color).toBeUndefined(); // action sheet uses the default background token
-  expect(StyleSheet.flatten(more.findByProps({testID:'section-footer'}).props.style)).toMatchObject({backgroundColor:'transparent',borderTopWidth:0});
-  check();
-  await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findAll(node=>node.props.accessibilityLabel==='Close actions'&&typeof node.props.onPress==='function')[0].props.onPress());check();
+  const actionPopup=tree.root.findByProps({testID:'overlay-active'});
+  expect(actionPopup.findAllByProps({accessibilityLabel:'More'})).toHaveLength(0);
+  await act(async()=>actionPopup.findByProps({accessibilityLabel:'Dismiss chat actions'}).props.onPress());check();
   expect(scroll).not.toHaveBeenCalled();
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'chat-composer'}).props.style)).toMatchObject({paddingHorizontal:12,paddingBottom:12});
   const row=activeRoot(tree).findByProps({testID:'composer-row'});expect(StyleSheet.flatten(row.props.style)).toMatchObject({flexDirection:'row'});
-  expect(row.findByType(DraftInput)).toBe(editor);expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findAllByType(ChatNavigation)).toHaveLength(0);
+  expect(row.findByType(DraftInput)).toBe(editor);expect(activeRoot(tree).findByProps({testID:'chat-header'}).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findAllByProps({accessibilityLabel:'Back to Sessions'})).toHaveLength(0);expect(activeRoot(tree).findByProps({testID:'composer-heading'}).findAllByType(ChatNavigation)).toHaveLength(0);
   // Tools loads its groups independently without obscuring navigation.
   const fetchMock=globalThis.fetch as jest.Mock,normalFetch=fetchMock.getMockImplementation()!;
   let releaseModules!:(response:any)=>void;
@@ -316,7 +314,7 @@ test.each([['light',false,0],['dark',false,64],['dark',true,64]] as const)('menu
  }finally{await act(async()=>tree.unmount());}
  // This is a full multi-route interaction sweep, not a frame-time benchmark.
  // Allow headroom while the Android VM/native build share the test machine.
-},20000);
+},45000);
 
 test('actual App Tools reopen keeps catalog visible while revalidation is held and preserves draft',async()=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
@@ -391,7 +389,7 @@ test.each([true,false])('menus and background/foreground preserve the native lis
  const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(true);expect(StyleSheet.flatten(draft.props.style).height).toBe(48);
  act(()=>{draft.props.onChangeText('A retained draft while toggling the keyboard.');for(const callback of ime)callback({imeBottom:280});});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(false);expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);
  act(()=>draft.props.onContentSizeChange({nativeEvent:{contentSize:{height:126}}}));expect(StyleSheet.flatten(draft.props.style).height).toBe(126);
- act(()=>{for(const callback of ime)callback({imeBottom:0});});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(true);expect(StyleSheet.flatten(draft.props.style).height).toBe(48);expect(draft.props.value).toContain('retained draft');expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();
+ act(()=>{for(const callback of ime)callback({imeBottom:0});});expect(activeRoot(tree).findByType(DraftInput).props.compact).toBe(false);expect(StyleSheet.flatten(draft.props.style).height).toBe(126);expect(draft.props.value).toContain('retained draft');expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();
  // Slash suggestions are fetched through the active backend; selection only edits the draft.
  await act(async()=>{draft.props.onFocus();draft.props.onChangeText('/mini');});
  expect(activeRoot(tree).findByProps({testID:'skill-picker'})).toBeDefined();
@@ -408,10 +406,10 @@ test.each([true,false])('menus and background/foreground preserve the native lis
  expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);
  expect((globalThis.fetch as jest.Mock).mock.calls.some(([url])=>String(url).endsWith('/messages'))).toBe(false);
  const composer=activeRoot(tree).findByProps({testID:'chat-composer'});expect(StyleSheet.flatten(composer.props.style).backgroundColor).toBe('transparent');expect(composer.findAllByType(EdgeFade)).toHaveLength(0);
- const controls=composer.findByProps({testID:'composer-controls'});expect(controls.findAllByType(TextInput)).toHaveLength(0);expect(controls.findByProps({accessibilityLabel:'Chat actions'})).toBeDefined();expect(controls.findByProps({accessibilityLabel:'Send message'})).toBeDefined();
+ const controls=composer.findByProps({testID:'composer-controls'});expect(controls.findAllByType(TextInput)).toHaveLength(0);expect(composer.findByProps({testID:'composer-row'}).findByProps({accessibilityLabel:'Chat actions'})).toBeDefined();expect(controls.findByProps({accessibilityLabel:'Send message'})).toBeDefined();
  expect(StyleSheet.flatten(controls.findByProps({accessibilityLabel:'Send message'}).props.style).backgroundColor).toBe('transparent');
  expect(controls.findByProps({accessibilityLabel:'Send message'}).props.variant).toBe('ghost');
- expect(activeRoot(tree).findAllByProps({testID:'chat-header'})).toHaveLength(0);
+ expect(activeRoot(tree).findByProps({testID:'chat-header'})).toBeDefined();
  expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Select workstation'})).toHaveLength(0);
  expect(activeRoot(tree).findAllByType(BottomTabs)).toHaveLength(0);expect(activeRoot(tree).findByProps({accessibilityLabel:'Back to Sessions'})).toBeDefined();
  const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];expect(list).toBeDefined();
@@ -531,8 +529,8 @@ test('cold launch, session switches, and reopening from cache start with the new
  const findList=()=>activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
  const check=(id:number)=>{const list=findList();expect(list.props.inverted).toBe(true);expect(list.props.initialScrollIndex).toBe(0);expect(list.props.data[0].id).toBe(id*1000+150);expect(list.props.data.at(-1).id).toBe(id*1000+1);return list;};
  const first=check(7);expect(activeRoot(tree).findAllByProps({testID:'history-entry-7150'}).length).toBeGreaterThan(0);
- const userBubble=activeRoot(tree).findByProps({testID:'history-entry-7150'}).findAll(node=>{const style=StyleSheet.flatten(node.props.style);return [colors.ownerBubble,lightColors.ownerBubble].includes(style?.backgroundColor)&&style?.borderRadius===20;})[0];const padding=StyleSheet.flatten(userBubble.props.style);expect(padding.paddingVertical).toBe(12);expect(padding.paddingHorizontal).toBe(16);
- const sent=activeRoot(tree).findByProps({testID:'history-entry-7150'}).find(node=>node.props.selectable===true&&typeof node.props.children==='string');expect(StyleSheet.flatten(sent.props.style)).toMatchObject({fontSize:15,lineHeight:25});
+ const userBubble=activeRoot(tree).findByProps({testID:'history-entry-7150'}).findAll(node=>{const style=StyleSheet.flatten(node.props.style);return [chatPalettes.dark.ownerBubble,chatPalettes.light.ownerBubble].includes(style?.backgroundColor)&&style?.borderRadius===22;})[0];const padding=StyleSheet.flatten(userBubble.props.style);expect(padding.paddingVertical).toBe(12);expect(padding.paddingHorizontal).toBe(16);
+ const sent=activeRoot(tree).findByProps({testID:'history-entry-7150'}).find(node=>node.props.selectable===true&&typeof node.props.children==='string');expect(StyleSheet.flatten(sent.props.style)).toMatchObject({fontSize:16,lineHeight:22});
 expect(activeRoot(tree).findAllByProps({testID:'history-entry-7001'})).toHaveLength(0);
  await navigateTo(tree,'Sessions');await act(async()=>activeRoot(tree).findByType(AgentsScreen).props.onOpenSession(8));
  const waiting=findList();expect(waiting).not.toBe(first);expect(waiting.props.inverted).toBe(true);expect(waiting.props.data).toHaveLength(0);expect(finishSecond).toBeDefined();
@@ -663,16 +661,19 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  try{
  const publish=async(status:string)=>act(async()=>{snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'bob.helper-portraits':['working','stopping'].includes(status)?[{name:'Audit helper',conversationId:8,status}]:[],'app.subagents':{agents:{'Audit helper':{conversationId:8,status},'Second helper':{conversationId:9,status:'idle'}}}},work:[]}})});});
  await publish('working');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Toggle subagents, 1 active agents'})).toHaveLength(0);
- const portrait=activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')[0];
- expect(activeRoot(tree).findByProps({testID:'helper-satellites'}).props.accessibilityLabel).toBe('Active helpers: Audit helper, helper, working');
- // Parent idle is not a reason to hide an independently working helper.
+ // Ordinary chat keeps only the header portrait; no duplicate bottom PebblePresence or satellite fan.
+ expect(activeRoot(tree).findAllByProps({testID:'pebble-presence'})).toHaveLength(0);
+ expect(activeRoot(tree).findByProps({testID:'chat-composer'}).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')).toHaveLength(0);
+ expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
  expect(activeRoot(tree).findAllByProps({testID:'pebble-status-text'})).toHaveLength(0);
+ expect(activeRoot(tree).findByProps({testID:'composer-work-pill'})).toBeDefined();
  for(const lifecycle of ['stopping','idle','finished','stopped']){
   await publish(lifecycle);
-  expect(activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-satellites')).toHaveLength(lifecycle==='stopping'?1:0);
+  expect(activeRoot(tree).findAllByProps({testID:'pebble-presence'})).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
  }
  await publish('working');
- expect(activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')[0]).toBe(portrait);
+ expect(activeRoot(tree).findByProps({testID:'composer-work-pill'})).toBeDefined();
  await navigateTo(tree,'Agents');
  expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
  expect(activeRoot(tree).findByProps({testID:'chat-menu-agent-badge'})).toBeDefined();
@@ -760,9 +761,9 @@ test('agent reports are collapsible non-owner rows; active indicator clears on i
  await navigateTo(tree,'Chat');
  expect(fetch).not.toHaveBeenCalledWith(expect.anything(),expect.objectContaining({method:'POST'}));
  await publish('working');
- expect(activeRoot(tree).findByProps({testID:'helper-satellites'})).toBeDefined();
+ expect(activeRoot(tree).findByProps({testID:'composer-work-pill'})).toBeDefined();
  await act(async()=>errors.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({xhrStatus:401}));
- expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0); // stale registry must not imply live work
+ expect(activeRoot(tree).findAllByProps({testID:'composer-work-pill'})).toHaveLength(0); // stale registry must not imply live work
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -784,7 +785,7 @@ test('flat Sessions hides duplicate-name helpers while retained transcript hando
   act(()=>draft.props.onChangeText('Unsent message in main session'));
   await act(async()=>snapshots.get(`${backend.endpoint}/v1/chats/7/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs:{'app.subagents':{agents:{'Unverified helper':{conversationId:99,status:'working'}}}},work:[]}})}));
   expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0); // unsupported backend: never fabricate letter portraits
-  await navigateTo(tree,'Agents');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Other session'})).toBeDefined();
+  await navigateTo(tree,'Agents');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open chat with Bob'})).toBeDefined();
   expect(activeRoot(tree).findAllByProps({accessibilityLabel:'View agent Unverified helper'})).toHaveLength(0);
   act(()=>DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280}));
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'agents-screen'}).props.style).bottom).toBe(280);
@@ -803,14 +804,16 @@ test('flat Sessions hides duplicate-name helpers while retained transcript hando
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Unsent message in main session');expect(activeRoot(tree).findByProps({testID:'chat-history-list'})).toBe(list);
   await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Back to agent list'}).props.onPress());expect(closes.get(`${backend.endpoint}/v1/chats/21/events?heartbeats=1&patches=1`)).toHaveBeenCalled();
   await act(async()=>callback({data:JSON.stringify({backendId:backend.backendId,conversationId:21,view:{entries:[],docs:{},work:[]}})}));expect(activeRoot(tree).findAllByProps({testID:'child-history-list'})).toHaveLength(0);
-  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Other session'}).props.onPress());
+  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Open chat with Bob'}).props.onPress());
   expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(false);
   expect(activeRoot(tree).findAllByProps({testID:'agents-screen'})).toHaveLength(0); // unopened list in the new retained session
   expect(snapshots.has(`${backend.endpoint}/v1/chats/20/events?heartbeats=1&patches=1`)).toBe(true);
   expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
   expect(tree.root.findAllByProps({testID:'helper-satellites'})).toHaveLength(0); // retained old session stays silent
   await act(async()=>snapshots.get(`${backend.endpoint}/v1/chats/20/events?heartbeats=1&patches=1`)!({data:JSON.stringify({backendId:backend.backendId,conversationId:20,view:{entries:[],docs:{'bob.helper-portraits':[{name:'Saved helper',conversationId:21,status:'working'}],'bob.saved-agents':[{name:'Saved helper',conversationId:21,status:'working'}]},work:[]}})}));
-  expect(activeRoot(tree).findByProps({testID:'helper-satellites'}).props.accessibilityLabel).toBe('Active helpers: Saved helper, helper, working');
+  expect(activeRoot(tree).findAllByProps({testID:'pebble-presence'})).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({testID:'helper-satellites'})).toHaveLength(0);
+  expect(activeRoot(tree).findByProps({testID:'composer-work-pill'})).toBeDefined();
   expect(fetch.mock.calls.some(([,options])=>options&&['POST','PUT','DELETE'].includes(options.method??''))).toBe(false);
  }finally{await act(async()=>tree.unmount());}
 });
@@ -890,7 +893,7 @@ test('workstation agent overview remains reachable before a conversation is sele
  try{
   await navigateTo(tree,'Agents');
   expect(activeRoot(tree).findByProps({testID:'agents-screen'}).props.pointerEvents).toBe('auto');
-  expect(activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Another session'})).toBeDefined();
+  expect(activeRoot(tree).findByProps({accessibilityLabel:'Open chat with Bob'})).toBeDefined();
   expect(activeRoot(tree).findAllByType(ChatNavigation).filter(node=>node.props.showTrigger!==false)).toHaveLength(1);
   await navigateTo(tree,'Chat');expect(activeRoot(tree).findByProps({testID:'agents-screen'}).props.pointerEvents).toBe('none');
  }finally{await act(async()=>tree.unmount());}
@@ -1039,7 +1042,6 @@ test.each(['parent','receipt-only','unlinked'])('nested surfaces retain a safe r
    const list=activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0];
    act(()=>activeRoot(tree).findByProps({accessibilityLabel:'Message draft'}).props.onChangeText('Keep my draft'));
    await act(async()=>press('Chat actions'));
-   await act(async()=>press('More'));
    expect(list.findAllByProps({accessibilityLabel:'Other interactive surfaces'})).toHaveLength(0);
    expect(activeRoot(tree).findAll(node=>node.props.testID==='chat-history-list'&&typeof node.instance?.scrollToEnd==='function')[0]).toBe(list);
    await act(async()=>press('Other interactive surfaces'));
@@ -1173,7 +1175,7 @@ test('original per-entry tool layout stays separate and preserves the chat list 
  const toolOnly=activeRoot(tree).findByProps({testID:'history-entry-4'});
  expect(toolOnly.findAllByType(ChatBubble).map(b=>b.props.variant??'assistant')).toEqual(['activity']);
  for(const bubble of mixed.findAllByType(ChatBubble).filter(b=>b.props.variant!=='activity'))expect(bubble.findAllByType(require('../components/tool-content').ToolContent)).toHaveLength(0);
- expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingHorizontal).toBe(12);
+ expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingHorizontal).toBe(15);
  expect(activeRoot(tree).findByType(DraftInput).props.maxHeight).toBeLessThanOrEqual(156);
 
  await act(async()=>activeRoot(tree).findAllByProps({accessibilityLabel:'Tool details: read'})[0].props.onPress());
@@ -1210,7 +1212,7 @@ test('recorded codemode audit branches expand independently while the script sta
   expect(list.props.data.map((entry:any)=>entry.id)).toEqual([5,3,1]);
   expect(StyleSheet.flatten(list.props.contentContainerStyle).gap).toBe(0);
   const separatorHeight=(id:number)=>StyleSheet.flatten(activeRoot(tree).findAllByType(TranscriptSeparator).find(node=>node.props.leadingItem.id===id)!.findByType(View).props.style).height;
-  expect(separatorHeight(3)).toBe(0);expect(separatorHeight(5)).toBe(16);
+  expect(separatorHeight(3)).toBe(0);expect(separatorHeight(5)).toBe(10);
   const row=activeRoot(tree).findByProps({testID:'history-entry-1'});
   const header=(label:string)=>row.findAll(node=>node.props.accessibilityLabel===label&&node.props.accessibilityRole==='button'&&!!node.props.style)[0];
   expect(header('Tool details: codemode').props.accessibilityState.expanded).toBe(false);
@@ -1277,7 +1279,7 @@ test('chat omits composer status and opening spinner across response phases whil
  const entries=[{id:1,kind:'bob.user',data:{text:'Keep actual tool activity in chat'}},{id:2,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'toolCall',id:'read-1',name:'read',arguments:{path:'example.txt'}}]}]}];
  const publish=async(live:any,docs:any={},work:any[]=[])=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':live,...docs},work}})}));
  const native={taskId:99,first:1};
- const quiet=()=>{expect(activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')).toHaveLength(1);expect(activeRoot(tree).findAllByProps({testID:'connection-status'})).toHaveLength(0);expect(activeRoot(tree).findAllByProps({testID:'chat-opening'})).toHaveLength(0);};
+ const quiet=()=>{expect(activeRoot(tree).findAllByProps({testID:'pebble-presence'})).toHaveLength(0);expect(activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')).toHaveLength(0);expect(activeRoot(tree).findAllByProps({testID:'connection-status'})).toHaveLength(0);expect(activeRoot(tree).findAllByProps({testID:'chat-opening'})).toHaveLength(0);};
  const displayed=()=>activeRoot(tree).findAll(node=>typeof node.props.children==='string').map(node=>node.props.children).join('\n');
  try{
   await publish({run:native,generation:{}});quiet();
@@ -1289,10 +1291,26 @@ test('chat omits composer status and opening spinner across response phases whil
    {message:{content:[{type:'text',text:'A public response'}]}},
    {retry:{at:7,error:'private provider failure'}},
    {deferred:{pollAt:7}},
-  ] as const){await publish({run:native,generation});quiet();expect(activeRoot(tree).findAllByProps({testID:'native-run-status'})).toHaveLength(0);stable();}
-  expect(displayed()).not.toMatch(/private provider failure|Retrying the response|Waiting for the model provider/);
+   ] as const){
+   await publish({run:native,generation});quiet();
+   expect(activeRoot(tree).findAllByProps({testID:'native-run-status'})).toHaveLength(0);
+   expect(activeRoot(tree).findAllByProps({testID:'composer-activity-status'})).toHaveLength(0);
+   expect(displayed()).not.toContain('private provider failure');
+   for(const node of activeRoot(tree).findAll(n=>typeof n.props.children==='string'&&/Retrying the response|Waiting for the model provider/.test(n.props.children))){
+    let ancestor=node.parent;
+    while(ancestor&&ancestor.props.testID!=='turn-activity-row')ancestor=ancestor.parent;
+    expect(ancestor).not.toBeNull();
+   }
+   stable();
+  }
+  // The timeline owns public progress. Never duplicate it in the composer or show private errors anywhere.
+  expect(displayed()).not.toContain('private provider failure');
+  expect(activeRoot(tree).findAllByProps({testID:'composer-activity-status'})).toHaveLength(0);
+  const waitingRows=activeRoot(tree).findAll(node=>node.props.testID==='turn-activity-row'&&String(node.props.accessibilityLabel).includes('Waiting for the model provider'));
+  expect(waitingRows.length).toBeGreaterThan(0);
+
   await publish({run:native,generation:{message:{content:[{type:'text',text:'Older commentary'}]}},tools:[{callId:'read-1',taskId:100,name:'read',status:'running',output:'Readable progress'}]});
-  quiet();expect(activeRoot(tree).findAllByType(CompactActivityRow).some(row=>row.props.accessibilityLabel==='Tool details: read'&&row.props.title==='Read example.txt')).toBe(true);stable();
+  quiet();expect(activeRoot(tree).findAll(node=>node.props.testID==='turn-activity-row'&&typeof node.props.onPress==='function'&&String(node.props.accessibilityLabel).includes('Read example.txt'))).toHaveLength(1);stable();
   await publish({run:native,compactions:[{taskId:101}]});quiet();expect(activeRoot(tree).findAllByProps({testID:'native-run-status'})).toHaveLength(0);stable();
   await publish({}, {'bob.questions':{pending:{id:'question-1',text:'Which option?',options:['One','Two']}}});quiet();quiet();expect(activeRoot(tree).findAllByProps({testID:'question-card'}).length).toBeGreaterThan(0);stable();
   await publish({run:native}, {}, [{id:99,kind:'pi.run',background:false,abortRequested:true,state:'running'}]);quiet();stable();
@@ -1395,6 +1413,78 @@ test.each([false,true])('update notification respects workstation-scoped convers
  }finally{if(tree)await act(async()=>tree.unmount());delete NativeModules.BobConnection;}
 });
 
+test('turn timeline follows its live task into the recorded answer without losing the draft',async()=>{
+ const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
+ await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
+ (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'test-device',password:'test-token'});
+ NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
+ let snapshot:((event:any)=>void)|undefined;
+ require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
+ jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{const url=String(input),data=url.includes('/history')?{backendId:backend.backendId,conversationId:7,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:7,meta:{title:'Test'}}]}:url.endsWith('/updates')?{enabled:false}:url.includes('/agent-overview')?{backendId:backend.backendId,sessions:[{conversationId:7,status:'idle',agents:[],title:'Test'}]}:[];return{ok:true,status:200,json:async()=>data} as Response;});
+ let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
+ const publish=async(entries:any[],live:any)=>act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries,docs:{'pi.live':live}}})}));
+ const user={id:1,kind:'bob.user',data:{text:'Check the file'}};
+ const call={id:2,kind:'pi.assistant',byTaskId:99,model:[{role:'assistant',content:[{type:'thinking',thinking:'PRIVATE_THOUGHT'},{type:'toolCall',id:'read-1',name:'read',arguments:{path:'report.txt',secret:'PRIVATE_ARG'}}]}]};
+ const result={id:3,kind:'pi.tool-result',byTaskId:99,model:[{role:'toolResult',toolCallId:'read-1',toolName:'read',content:'PRIVATE_RESULT'}]};
+ const answer={id:4,kind:'pi.assistant',byTaskId:99,mobileReply:{version:1,first:1,answer:4},model:[{role:'assistant',content:[{type:'text',text:'Checked the file.'}]}]};
+ const rows=(root:Renderer.ReactTestInstance=activeRoot(tree))=>root.findAll(node=>node.props.testID==='turn-activity-row'&&node.props.accessibilityRole==='button'&&typeof node.props.onPress==='function');
+ const sheet=()=>activeRoot(tree).findByType(TurnActivitySheet);
+ const activeOverlay=()=>tree.root.findAllByProps({testID:'overlay-active'})[0];
+ const textOf=(node:Renderer.ReactTestInstance)=>node.findAllByType(Text).map(n=>React.Children.toArray(n.props.children).filter(v=>typeof v==='string'||typeof v==='number').join('')).join(' ');
+ try{
+  await publish([user],{run:{taskId:99,first:1},generation:{deferred:true}});
+  expect(rows()).toHaveLength(1);
+  expect(activeRoot(tree).findAllByProps({testID:'composer-work-pill'})).toHaveLength(0);
+  expect(activeRoot(tree).findAllByProps({testID:'composer-activity-status'})).toHaveLength(0);
+  expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'composer-heading'}).props.style).height).toBe(0);
+  await publish([user],{run:{taskId:99,first:1},generation:{retry:true}});
+  expect(activeRoot(tree).findByProps({testID:'composer-work-pill'}).props.accessibilityValue.text).toBe('Retrying response…');
+  await publish([user,call],{run:{taskId:99,first:1},tools:[{callId:'read-1',name:'read',status:'running',output:'PRIVATE_STREAM'}]});
+  const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
+  const list=activeRoot(tree).findByProps({testID:'chat-history-list'});
+  act(()=>draft.props.onChangeText('Keep this draft'));
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].props.accessibilityLabel).toContain('Read report.txt · 1 step');
+  await act(async()=>rows()[0].props.onPress());
+  const id=sheet().props.activity.id;
+  expect(activeOverlay().findByProps({testID:'turn-activity-sheet'})).toBeDefined();
+  expect(activeOverlay().findAll(node=>node.type===View&&node.props.testID==='turn-activity-live')).toHaveLength(1);
+  expect(textOf(activeOverlay().findByProps({testID:'turn-activity-meta'}))).toContain('In progress · 1 step');
+  expect(textOf(activeOverlay().findByProps({testID:'turn-step-tool:read-1'}))).toContain('Read report.txt');
+  expect(textOf(activeOverlay())).not.toContain('PRIVATE_ARG');
+  // Streamed answer/thinking tokens do not leak or disturb the open sheet.
+  await publish([user,call],{run:{taskId:99,first:1},generation:{message:{role:'assistant',content:[{type:'thinking',thinking:'PRIVATE_STREAM_THOUGHT'},{type:'text',text:'Checked the'}]}},tools:[{callId:'read-1',name:'read',status:'running'}]});
+  expect(sheet().props.activity).toMatchObject({id,running:true});
+  expect(textOf(activeOverlay())).not.toContain('PRIVATE_STREAM_THOUGHT');
+  // Completion keeps the same open sheet and moves the single trigger onto the recorded answer.
+  await publish([user,call,result,answer],{});
+  expect(sheet().props.activity).toMatchObject({id,running:false});
+  expect(activeOverlay().findAll(node=>node.type===View&&node.props.testID==='turn-activity-live')).toHaveLength(0);
+  expect(textOf(activeOverlay().findByProps({testID:'turn-activity-meta'}))).toContain('Finished · 1 step');
+  expect(rows()).toHaveLength(1);
+  const answerRows=rows(activeRoot(tree).findByProps({testID:'history-entry-4'}));
+  expect(answerRows).toHaveLength(1);
+  expect(answerRows[0].props.accessibilityLabel).toContain('Activity · 1 step');
+  // Close via the real overlay Close button.
+  const closeButton=activeOverlay().findAll(node=>node.props.accessibilityLabel==='Close activity'&&typeof node.props.onPress==='function')[0];
+  await act(async()=>closeButton.props.onPress());
+  expect(sheet().props.activity).toBeUndefined();
+  expect(activeOverlay()).toBeUndefined();
+  // Reopen from the completed answer row, then leave Chat: visibility guard closes the sheet.
+  await act(async()=>answerRows[0].props.onPress());
+  expect(sheet().props.activity).toMatchObject({id,running:false});
+  expect(activeOverlay().findByProps({testID:'turn-activity-sheet'})).toBeDefined();
+  await navigateTo(tree,'Agents');
+  expect(sheet().props.activity).toBeUndefined();
+  expect(activeOverlay()).toBeUndefined();
+  await openSavedChat(tree);
+  expect(sheet().props.activity).toBeUndefined();
+  expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);
+  expect(draft.props.value).toBe('Keep this draft');
+  expect(activeRoot(tree).findByProps({testID:'chat-history-list'})).toBe(list);
+ }finally{await act(async()=>tree.unmount());jest.mocked(globalThis.fetch).mockRestore();}
+});
+
 test('live reply keeps its native row through completion; generated files move beneath only that proven answer',async()=>{
  const backend={backendId:'11111111-1111-4111-8111-111111111111',endpoint:'https://test.ts.net',name:'Test machine'};
  await AsyncStorage.setItem('backends',JSON.stringify([backend]));await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:7}));
@@ -1449,14 +1539,13 @@ test('inline tree controls complete the session lifecycle without a management s
  try{
   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Keep this draft'));const list=activeRoot(tree).findByProps({testID:'chat-history-list'});
   await navigateTo(tree,'Agents');expect(activeRoot(tree).findAllByType(SideDrawer)).toHaveLength(0);expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Manage sessions'})).toHaveLength(0);
-  await press('Session controls for Manage me');expect(activeRoot(tree).findByProps({testID:'agent-screen-content'}).props.importantForAccessibility).toBe('no-hide-descendants');await press('Rename');act(()=>tree.root.findByProps({testID:'overlay-active'}).findByProps({accessibilityLabel:'Conversation name'}).props.onChangeText('Renamed'));
-  await press('Save conversation name');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Renamed'})).toBeDefined();
-  await press('Session controls for Renamed');await press('Pin to top');expect(meta.pinned).toBe(true);
-  await press('Session controls for Renamed');await press('Archive');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Open Bob session Renamed'})).toHaveLength(0);
-  await filter('archived');await press('Session controls for Renamed');await press('Unarchive');expect(meta.archived).toBe(false);
-  await filter('all');await press('Session controls for Renamed');await press('Delete');expect(alert).toHaveBeenCalled();await act(async()=>alert.mock.calls.at(-1)![2]!.find(item=>item.text==='Move to Trash')!.onPress?.());
-  expect(meta.trashed).toBe(true);await filter('trash');await press('Session controls for Renamed');await press('Restore conversation');expect(meta.trashed).toBe(false);
-  await filter('all');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open Bob session Renamed'})).toBeDefined();expect(mutations).toEqual(['PUT','PUT','PUT','PUT','DELETE','PUT']);
+  await press('Agent controls for Bob');expect(activeRoot(tree).findByProps({testID:'agent-screen-content'}).props.importantForAccessibility).toBe('no-hide-descendants');
+  await press('Pin to top');expect(meta.pinned).toBe(true);
+  await press('Agent controls for Bob');await press('Archive chat');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Open chat with Bob'})).toHaveLength(0);
+  await filter('archived');await press('Session controls for Manage me');await press('Unarchive');expect(meta.archived).toBe(false);
+  await filter('all');await press('Agent controls for Bob');await press('Delete chat');expect(alert).toHaveBeenCalled();await act(async()=>alert.mock.calls.at(-1)![2]!.find(item=>item.text==='Move to Trash')!.onPress?.());
+  expect(meta.trashed).toBe(true);await filter('trash');await press('Session controls for Manage me');await press('Restore conversation');expect(meta.trashed).toBe(false);
+  await filter('all');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open chat with Bob'})).toBeDefined();expect(mutations).toEqual(['PUT','PUT','PUT','DELETE','PUT']);
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Keep this draft');expect(activeRoot(tree).findByProps({testID:'chat-history-list'})).toBe(list);
  }finally{if(tree)await act(async()=>tree.unmount());}
 });
@@ -1473,7 +1562,7 @@ test.each(['create','refresh'])('carousel Bob prevents duplicate creation and st
  });
  let tree!:Renderer.ReactTestRenderer;
  try{
-  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Agents');expect(activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='New session'&&typeof node.props.onPress==='function')).toHaveLength(0);const onPress=activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Start new session with Bob'&&typeof node.props.onPress==='function')[0].props.onPress;
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Agents');expect(activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='New session'&&typeof node.props.onPress==='function')).toHaveLength(0);const onPress=activeRoot(tree).findAll(node=>node.props.accessibilityLabel==='Start chat with Bob'&&typeof node.props.onPress==='function')[0].props.onPress;
   await act(async()=>{onPress();onPress();});expect(posts).toBe(1);expect(finish).toBeDefined();
   await navigateTo(tree,'Workstations');await act(async()=>activeRoot(tree).findByType(SideDrawer).props.workspaces.find((row:any)=>row.id===b.backendId).onPress());expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);
   await act(async()=>finish(response(stage==='create'?{id:10}:{items:[]})));expect(activeRoot(tree).findByType(AgentsScreen).props.visible).toBe(true);expect(activeRoot(tree).findByType(AgentsScreen).props.workstation).toBe('B');expect(posts).toBe(1);
@@ -1580,7 +1669,7 @@ describe('optional chat-list cache and child stream regressions',()=>{
   });
   return{sources,latest:(id:number)=>sources.filter(source=>source.url===`${backend.endpoint}/v1/chats/${id}/events?heartbeats=1&patches=1`).slice(-1)[0]};
  }
- test('helper portraits require fresh scoped projection, never cached/legacy work, and settle across reconnects',async()=>{
+ test('ordinary chat never renders duplicate bottom PebblePresence or helper satellites across cached/live snapshots and reconnects',async()=>{
   jest.useFakeTimers();await paired();
   const photo='data:image/png;base64,iVBORw0KGgo=';
   const portrait={name:'Uploaded helper',conversationId:8,status:'working',photo};
@@ -1588,24 +1677,21 @@ describe('optional chat-list cache and child stream regressions',()=>{
   jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>String(input).endsWith('/chats')?response({items:rows}):fallback(String(input)));
   const source=streams();let tree!:Renderer.ReactTestRenderer;
   const fan=()=>activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-satellites');
+  const bottomPresence=()=>activeRoot(tree).findAllByProps({testID:'pebble-presence'});
   const frame=(docs:any)=>JSON.stringify({backendId:backend.backendId,conversationId:7,view:{entries:[],docs,work:[]}});
   const publish=async(raw:string)=>act(async()=>source.latest(7).listeners.get('snapshot')!({data:raw}));
   try{
    await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
-   expect(fan()).toHaveLength(0); // cached projection is not current work
+   expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
+   expect(activeRoot(tree).findByProps({testID:'chat-header-identity'})).toBeDefined();
    const legacy={'app.subagents':{agents:{'Legacy letter':{conversationId:9,status:'working'}}},'bob.saved-agents':[{name:'Saved legacy',conversationId:10,status:'working'}]};
-   await publish(frame(legacy));expect(fan()).toHaveLength(0); // unsupported backend
+   await publish(frame(legacy));expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
    const raw=frame({...legacy,'bob.helper-portraits':[portrait]});
-   await publish(raw);expect(fan()).toHaveLength(1);
-   expect(fan()[0].props.accessibilityLabel).toBe('Active helpers: Uploaded helper, helper, working');
-   const mini=activeRoot(tree).findAll(node=>typeof node.type==='string'&&node.props.testID==='helper-mini-avatar')[0];
-   expect(mini.findByProps({testID:'agent-picture'}).props.source).toEqual({uri:photo});
-   await act(async()=>source.latest(7).listeners.get('error')!({xhrStatus:0}));expect(fan()).toHaveLength(0);
-   await act(async()=>{await jest.advanceTimersByTimeAsync(4000);});expect(fan()).toHaveLength(0);
-   await publish(raw);expect(fan()).toHaveLength(1); // identical fresh snapshot can re-establish authority
-   await publish(frame({...legacy,'bob.helper-portraits':[]}));expect(fan()).toHaveLength(0);
-   await publish(raw);expect(fan()).toHaveLength(1);
-   await publish(frame(legacy));expect(fan()).toHaveLength(0); // document removed, no stale item
+   await publish(raw);expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
+   await act(async()=>source.latest(7).listeners.get('error')!({xhrStatus:0}));expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
+   await act(async()=>{await jest.advanceTimersByTimeAsync(4000);});expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
+   await publish(raw);expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
+   await publish(frame({...legacy,'bob.helper-portraits':[]}));expect(fan()).toHaveLength(0);expect(bottomPresence()).toHaveLength(0);
   }finally{if(tree)await act(async()=>tree.unmount());jest.useRealTimers();}
  });
  test.each([
@@ -2175,9 +2261,10 @@ test('Android Back dispatch gives the actual active overlay priority over retain
   expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'chat-navigation-sheet'}).length).toBeGreaterThan(0);
   act(()=>expect(dispatch()).toBe(true));expect(tree.root.findAllByProps({testID:'overlay-active'})).toHaveLength(0);
   await navigateTo(tree,'Chat');
-  await act(async()=>activeRoot(tree).findByProps({accessibilityLabel:'Chat actions'}).props.onPress());
-  await act(async()=>press('Model & thinking'));
+  await act(async()=>activeRoot(tree).findByProps({testID:'chat-header-identity'}).props.onPress());
+  await act(async()=>press('Model'));
   expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({accessibilityLabel:'Search models'}).length).toBeGreaterThan(0);
+  act(()=>expect(dispatch()).toBe(true));expect(tree.root.findByProps({testID:'overlay-active'}).findAllByProps({testID:'agent-options-header'}).length).toBeGreaterThan(0);
   act(()=>expect(dispatch()).toBe(true));expect(tree.root.findAllByProps({testID:'overlay-active'})).toHaveLength(0);
   expect(draft.props.value).toBe('Retain me');
  }finally{await act(async()=>tree.unmount());}
@@ -2204,11 +2291,11 @@ test.each(['normal','restricted','unknown','child'] as const)('restoring a trash
  const filter=async(label:string)=>{await act(async()=>activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0].props.onPress());await press(label);};
  try{
   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Retained disposable draft'));
-  await navigateTo(tree,'Agents');await press('Session controls for Disposable');await press('Delete');
+  await navigateTo(tree,'Agents');await press('Agent controls for Bob');await press('Delete chat');
   await act(async()=>alert.mock.calls.at(-1)![2]!.find(item=>item.text==='Move to Trash')!.onPress?.());expect(meta.trashed).toBe(true);
   const retained=tree.root.findByProps({testID:`session-host:${backend.backendId}:8`});expect(retained.findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(false);
   await navigateTo(tree,'Agents');await filter('Trash');await press('Session controls for Disposable');await press('Restore conversation');expect(meta.trashed).toBe(false);
-  await filter('Active');await press('Open Bob session Disposable');
+  await filter('Active');await press('Open chat with Bob');
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Retained disposable draft');
   await navigateTo(tree,'Terminal');
   expect(activeRoot(tree).findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(kind==='normal');
@@ -2413,5 +2500,116 @@ test('real App mounts external AGY approval only from its conversation snapshot 
   expect(activeRoot(tree).findAllByType(ManagedAgyControls)).toHaveLength(0);
   expect(activeRoot(tree).findAllByProps({testID:'managed-agy-controls'})).toHaveLength(0);
   expect(list().props.data.map((entry:{id:number})=>entry.id)).toEqual([22]);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test.each([331,337,361])('actual App full-width composer integrates plus, removes bottom portrait, collapses empty heading, and keeps >=145dp compact typing space at %sdp',async width=>{
+ jest.replaceProperty(Platform,'OS','android');
+ const backend={backendId:'22222222-2222-4222-8222-222222222222',endpoint:'https://composer-width.test.ts.net',name:'Width workstation'};
+ await AsyncStorage.setItem('backends',JSON.stringify([backend]));
+ await AsyncStorage.setItem('selection',JSON.stringify({backendId:backend.backendId,chat:9}));
+ (Keychain.getGenericPassword as jest.Mock).mockResolvedValue({username:'width-phone',password:'paired-width-token'});
+ NativeModules.BobPlatform={takeNotificationTarget:jest.fn(async()=>null),addListener:jest.fn(),removeListeners:jest.fn()};
+ NativeModules.BobNotifications={};NativeModules.BobFiles={};delete NativeModules.BobOutbox;
+ jest.spyOn(require('react-native'),'useWindowDimensions').mockReturnValue({width,height:754,scale:1,fontScale:1});
+ let snapshot:((event:any)=>void)|undefined;
+ require('react-native-sse').mockImplementation(()=>({addEventListener:jest.fn((event,callback)=>{if(event==='snapshot')snapshot=callback;}),close:jest.fn(),open:jest.fn()}));
+ jest.spyOn(globalThis,'fetch').mockImplementation(async(input:any)=>{
+  const url=String(input);
+  const data=url.includes('/history')?{backendId:backend.backendId,conversationId:9,coverage:'stored-entries',items:[]}:url.endsWith('/chats')?{items:[{id:9,meta:{title:'Compact layout'}}]}:url.endsWith('/updates')?{enabled:false}:[];
+  return {ok:true,status:200,json:async()=>data} as Response;
+ });
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);
+  const root=activeRoot(tree);
+  const composer=root.findByProps({testID:'chat-composer'});
+  const composerStyle=StyleSheet.flatten(composer.props.style);
+  const heading=root.findByProps({testID:'composer-heading'});
+  const headingStyle=StyleSheet.flatten(heading.props.style);
+  const row=root.findByProps({testID:'composer-row'});
+  const rowStyle=StyleSheet.flatten(row.props.style);
+  const capsule=root.findByType(keyboardLayout.KeyboardCapsule);
+  const capsuleStyle=StyleSheet.flatten(capsule.props.style);
+  const draftEditor=root.findByType(DraftInput);
+  const controls=root.findByProps({testID:'composer-controls'});
+  const controlsStyle=StyleSheet.flatten(controls.props.style);
+  const input=root.findByProps({accessibilityLabel:'Message draft'});
+  const inputStyle=StyleSheet.flatten(input.props.style);
+
+  // Header portrait only; no duplicate bottom PebblePresence and empty heading collapses to 0.
+  expect(root.findByProps({testID:'chat-header-identity'})).toBeDefined();
+  expect(root.findAllByProps({testID:'pebble-presence'})).toHaveLength(0);
+  expect(root.findAll(node=>typeof node.type==='string'&&node.props.testID==='pebble-bob')).toHaveLength(0);
+  expect(headingStyle).toMatchObject({height:0,minHeight:0});
+
+  // Plus is integrated inside DraftInput leading; no external plus button or row gap.
+  expect(draftEditor.props.leading).toBeDefined();
+  expect(draftEditor.props.compactGap).toBe(0);
+  expect(draftEditor.props.trailingWidth).toBe(96);
+  expect(rowStyle.gap).toBeUndefined();
+  expect(row.findAll(node=>typeof node.type==='string'&&node.props.testID==='composer-plus-button')).toHaveLength(1);
+  const plusInControls=controls.findByProps({testID:'composer-plus-button'});
+  const plusStyle=StyleSheet.flatten(plusInControls.props.style);
+  expect(plusStyle).toMatchObject({width:48,height:48,backgroundColor:'transparent'});
+  expect(plusStyle.borderWidth).toBeUndefined();
+
+  // Idle empty hides disabled Send; Dictate + Voice Chat occupy 96dp.
+  expect(controls.findAllByProps({accessibilityLabel:'Send message'})).toHaveLength(0);
+  const dictateStyle=StyleSheet.flatten(controls.findByProps({accessibilityLabel:'Dictate message'}).props.style);
+  const voiceChatStyle=StyleSheet.flatten(controls.findByProps({accessibilityLabel:'Start Voice Chat'}).props.style);
+  for(const s of [dictateStyle,voiceChatStyle])expect(s).toMatchObject({width:48,height:48});
+
+  // Compute actual rendered widths from real App styles.
+  const composerPadH=(composerStyle.paddingLeft??composerStyle.paddingHorizontal??0)+(composerStyle.paddingRight??composerStyle.paddingHorizontal??0);
+  const capsuleBorderH=2*(capsuleStyle.borderWidth??0);
+  const capsulePadH=2*(capsuleStyle.padding??capsuleStyle.paddingHorizontal??0);
+  const capsuleInner=width-composerPadH-capsuleBorderH-capsulePadH;
+  const controlsGap=controlsStyle.gap??0;
+  const trailingTotal=dictateStyle.width+voiceChatStyle.width+controlsGap;
+  expect(controlsStyle.position).toBe('absolute');
+  expect(controlsGap).toBe(0);
+  expect(trailingTotal).toBe(96);
+  expect(inputStyle.marginLeft).toBe(48);
+  expect(inputStyle.marginRight).toBe(96);
+  expect(inputStyle.marginRight).toBeGreaterThanOrEqual(trailingTotal);
+
+  const inputPadH=(inputStyle.paddingLeft??inputStyle.paddingHorizontal??0)+(inputStyle.paddingRight??inputStyle.paddingHorizontal??0);
+  const inputBoxWidth=capsuleInner-inputStyle.marginLeft-inputStyle.marginRight;
+  const usableTypingWidth=inputBoxWidth-inputPadH;
+  expect(usableTypingWidth).toBeGreaterThanOrEqual(145);
+
+  // Busy state with empty draft still has no bottom portrait and exposes Stop Bob in the 48dp slot; typing reveals Send and preserves node/draft.
+  await act(async()=>snapshot!({data:JSON.stringify({backendId:backend.backendId,conversationId:9,view:{entries:[],docs:{'pi.live':{run:{taskId:99,inputs:[]}}}}})}));
+  expect(root.findAllByProps({testID:'pebble-presence'})).toHaveLength(0);
+  const stopStyle=StyleSheet.flatten(controls.findByProps({accessibilityLabel:'Stop Bob'}).props.style);
+  expect(stopStyle).toMatchObject({width:48,height:48});
+  expect(draftEditor.props.trailingWidth).toBe(96);
+  act(()=>input.props.onChangeText('Keep this draft'));
+  expect(StyleSheet.flatten(controls.findByProps({accessibilityLabel:'Send message'}).props.style)).toMatchObject({width:48,height:48});
+  expect(controls.findByProps({accessibilityLabel:'Dictate message'})).toBeDefined();
+  expect(controls.findByProps({accessibilityLabel:'Start Voice Chat'})).toBeDefined();
+  expect(draftEditor.props.compact).toBe(false);
+  expect(draftEditor.props.keepExpanded).toBe(true);
+  expect(StyleSheet.flatten(input.props.style).marginLeft).toBeUndefined();
+  expect(StyleSheet.flatten(input.props.style).marginRight).toBeUndefined();
+  expect(root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);
+  expect(input.props.value).toBe('Keep this draft');
+
+  // Opening the keyboard preserves node and draft, drops compact margins, exposes full-width typing and all controls.
+  await act(async()=>{DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:280});});
+  expect(root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);
+  expect(input.props.value).toBe('Keep this draft');
+  expect(StyleSheet.flatten(input.props.style).marginLeft).toBeUndefined();
+  expect(StyleSheet.flatten(input.props.style).marginRight).toBeUndefined();
+  expect(StyleSheet.flatten(controls.props.style).position).toBeUndefined();
+  expect(StyleSheet.flatten(controls.props.style).gap).toBe(8);
+  expect(controls.findByProps({accessibilityLabel:'Dictate message'})).toBeDefined();
+  expect(controls.findByProps({accessibilityLabel:'Start Voice Chat'})).toBeDefined();
+  expect(controls.findByProps({accessibilityLabel:'Send message'})).toBeDefined();
+  const expandedCapsuleStyle=StyleSheet.flatten(root.findByType(keyboardLayout.KeyboardCapsule).props.style);
+  const expandedUsableWidth=width-composerPadH-capsuleBorderH-2*(expandedCapsuleStyle.padding??0)-inputPadH;
+  expect(expandedUsableWidth).toBeGreaterThanOrEqual(275);
+  await act(async()=>{DeviceEventEmitter.emit('BobKeyboardInset',{imeBottom:0});});
  }finally{await act(async()=>tree.unmount());}
 });

@@ -18,13 +18,13 @@ export function savedBackends(raw:string|null,loopbackTesting=false):Backend[]{
  if(!Array.isArray(value))throw Error('Invalid saved workstations');
  const ids=new Set<string>();
  return value.map(item=>{
-  if(!record(item)||typeof item.backendId!=='string'||!sessionKey({backendId:item.backendId})||ids.has(item.backendId)||typeof item.endpoint!=='string'||typeof item.name!=='string'||!item.name.trim()||(item.alias!==undefined&&typeof item.alias!=='string'))throw Error('Invalid saved workstation');
+  if(!record(item)||typeof item.backendId!=='string'||!sessionKey({backendId:item.backendId})||ids.has(item.backendId)||typeof item.endpoint!=='string'||typeof item.name!=='string'||!item.name.trim()||(item.alias!==undefined&&typeof item.alias!=='string')||(item.deviceId!==undefined&&(typeof item.deviceId!=='string'||!item.deviceId.trim())))throw Error('Invalid saved workstation');
   const url=new URL(item.endpoint);
   // Preserve saved HTTPS profiles; never reinterpret a corrupt record as
   // a new invitation, send credentials elsewhere, or silently drop one profile.
   if(url.username||url.password||url.search||url.hash||url.pathname!=='/'||!(url.protocol==='https:'&&!!url.hostname||loopbackTesting&&url.protocol==='http:'&&url.hostname==='127.0.0.1'&&Number(url.port)>0))throw Error('Invalid saved workstation endpoint');
   ids.add(item.backendId);
-  return {backendId:item.backendId,endpoint:item.endpoint,name:item.name,...(item.alias!==undefined?{alias:item.alias}:{})} as Backend;
+  return {backendId:item.backendId,endpoint:item.endpoint,name:item.name,...(item.alias!==undefined?{alias:item.alias}:{}),...(item.deviceId!==undefined?{deviceId:item.deviceId}:{})} as Backend;
  });
 }
 export function savedSelection(raw:string|null):{backendId:string;chat?:number}|undefined{

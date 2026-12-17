@@ -18,7 +18,7 @@ import {syncConnectedNetwork} from './connected-network';
 import {responseData} from './network-policy';
 import {useUpdateNotifications} from './use-update-notifications';
 import {AttachmentTransferLimits} from '../../src/contracts';
-export type Backend={backendId:string;endpoint:string;name:string;alias?:string};
+export type Backend={backendId:string;endpoint:string;name:string;alias?:string;deviceId?:string};
 export async function requestBackend(
     path: string,
     method = 'GET',
@@ -40,8 +40,8 @@ export async function requestBackend(
     const deadline=signal?undefined:new AbortController();
     const timeout=deadline?setTimeout(()=>deadline.abort(),20000):undefined;
     const httpTiming=phases?diagnostic?.begin(phases[1]):undefined;
-    try {
-    const r = await fetch(b.endpoint + '/v1/' + path, {
+    const isTransientGetError=(error:unknown)=>method==='GET'&&!signal?.aborted&&!deadline?.signal.aborted&&(error instanceof TypeError||(error instanceof Error&&/network request failed/i.test(error.message)))&&(error as {name?:string}).name!=='AbortError';
+    const send=()=>fetch(b.endpoint + '/v1/' + path, {
       method,
       headers: {
         Authorization: 'Bearer ' + credential.password,
@@ -51,6 +51,9 @@ export async function requestBackend(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal:signal??deadline?.signal,
     });
+    try {
+    let r:Response;
+    try{r=await send();}catch(error){if(!isTransientGetError(error))throw error;r=await send();}
     if((r.status===401||r.status===403)&&startup?.matches(b))startup.invalidate();
     const result=await responseData(r);httpTiming?.();return result;
     }catch(error){httpTiming?.('error');throw error;}finally{if(timeout)clearTimeout(timeout);}

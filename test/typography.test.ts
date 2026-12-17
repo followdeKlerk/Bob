@@ -54,7 +54,7 @@ test('compact utility type scale is one point smaller without shrinking line hei
  const previous={xs:[12,16],sm:[14,20],base:[16,24],lg:[18,28],xl:[20,28],'2xl':[24,32],'3xl':[30,36],'4xl':[36,40]};
  for(const [name,[size,lineHeight]] of Object.entries(previous))assert.deepEqual(sizes[name],[`${size-1}px`,{lineHeight:`${lineHeight}px`}]);
  const markdown=readFileSync(join(mobile,'components/chat-markdown.tsx'),'utf8');
- assert.match(markdown,/body:\{fontFamily:APP_FONT_FAMILY,color:colors.body,fontSize:15,lineHeight:25/);
+ assert.match(markdown,/body:\{fontFamily:APP_FONT_FAMILY,color:colors.body,fontSize:16,lineHeight:22/);
  assert.match(markdown,/codeText:\{fontFamily:APP_MONO_FONT_FAMILY,fontSize:13,lineHeight:22/);
  assert.match(markdown,/heading1:\{[^}]*fontSize:24,lineHeight:33/);
  const composer=readFileSync(join(mobile,'components/draft-input.tsx'),'utf8');

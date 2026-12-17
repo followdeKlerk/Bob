@@ -2,9 +2,8 @@ import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {StyleSheet,View} from 'react-native';
 import {useTranscriptLayout,TranscriptGaps,TranscriptSeparator} from '../transcript-layout';
-import {withLiveResponse,type ReplyEntry} from '../chat-replies';
+import {type ReplyEntry} from '../chat-replies';
 import {CHAT_CONTENT_GAP} from '../tool-presentation';
-jest.mock('../chat-replies',()=>({...jest.requireActual('../chat-replies'),withLiveResponse:jest.fn(jest.requireActual('../chat-replies').withLiveResponse)}));
 const user:ReplyEntry={id:1,kind:'bob.user',data:{text:'Hello'}};
 const memory:ReplyEntry={id:2,kind:'bob.memory-status',data:{phase:'save-queued'}};
 const tool:ReplyEntry={id:3,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'toolCall',id:'read',name:'read',arguments:{path:'file'}}]}]};
@@ -21,7 +20,7 @@ test('composer-only renders retain display data, gaps and native separators with
  const initial=result!,separators=tree.root.findAllByType(View).filter(node=>node.props.testID==='chat-entry-separator');
  expect(initial.entries.map(row=>row.id)).toEqual([3,2,1]);expect(initial.gaps.get(3)).toBe(0);expect(initial.gaps.get(2)).toBe(CHAT_CONTENT_GAP);
  for(let tick=1;tick<=4;tick++)await act(async()=>tree.update(<Harness output={output} raw={raw} tick={tick}/>));
- expect(result!).toBe(initial);expect(withLiveResponse).toHaveBeenCalledTimes(1);
+ expect(result!).toBe(initial);
  const current=tree.root.findAllByType(View).filter(node=>node.props.testID==='chat-entry-separator');
  current.forEach((node,i)=>expect(node).toBe(separators[i]));expect(output.map(row=>row.id)).toEqual([3,2,1]);
  await act(async()=>tree.unmount());
@@ -51,11 +50,29 @@ test('spacing updates in place when adjacent activities change or a surface is i
  expect(StyleSheet.flatten(separator.props.style).height).toBe(CHAT_CONTENT_GAP);
  expect(result!.gaps.get(8)).toBe(CHAT_CONTENT_GAP);await act(async()=>tree.unmount());
 });
-test('legacy live slots and independent child histories retain their original behavior',async()=>{
+ test('legacy live slots and independent child histories retain their original behavior',async()=>{
  const raw=[user];let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<Harness output={raw} raw={raw} live={{run:{},generation:{message:{content:'Legacy'}}}}/>);});
  expect(result!.legacyLive).toBe(true);expect(result!.entries).toHaveLength(1);
  const old=result!;const child=[memory];await act(async()=>tree.update(<Harness output={child} raw={child}/>));
  expect(result!).not.toBe(old);expect(result!.entries.map(row=>row.id)).toEqual([2]);expect(result!.legacyLive).toBe(false);
+ await act(async()=>tree.unmount());
+});
+test('streaming token updates keep dates and gaps Map references stable so FlatList renderItem and separators do not churn',async()=>{
+ const now=Date.now();
+ const datedUser={id:1,kind:'bob.user',createdAt:now-60_000,data:{text:'Hello'},model:[{role:'user',content:'Hello'}]} as ReplyEntry;
+ const output=[datedUser],raw=[datedUser];
+ let tree!:Renderer.ReactTestRenderer;
+ const generation=(text:string)=>({run:{taskId:42},generation:{message:{content:[{type:'text',text}]}}});
+ await act(async()=>{tree=Renderer.create(<Harness output={output} raw={raw} live={generation('Token 1')}/>);});
+ const first=result!;
+ await act(async()=>tree.update(<Harness output={output} raw={raw} live={generation('Token 1 Token 2')}/>));
+ const second=result!;
+ expect(second.entries[0].model![0].content).toEqual([{type:'text',text:'Token 1 Token 2'}]);
+ expect(second.dates).toBe(first.dates);
+ expect(second.gaps).toBe(first.gaps);
+ await act(async()=>tree.update(<Harness output={output} raw={raw} live={generation('Token 1 Token 2 Token 3')}/>));
+ expect(result!.dates).toBe(first.dates);
+ expect(result!.gaps).toBe(first.gaps);
  await act(async()=>tree.unmount());
 });

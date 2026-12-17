@@ -1,11 +1,9 @@
 import {Attachment} from '../../src/contracts';
-import {isRecordedToolGeneration,hasVisibleChatContent} from './chat-presentation';
 import {replyText} from './reply-text';
-import type {ToolEntry,ToolMessage} from './tool-results';
+import type {ToolEntry} from './tool-results';
 
 export type ReplyEntry=ToolEntry&{byTaskId?:number;mobileReply?:unknown;displayKey?:string;liveResponse?:boolean;inlineSurfaceId?:string;inlineSurfaceSource?:number};
 type Reply={version:1;first:number;answer:number};
-const keyedRows=new WeakMap<ReplyEntry,ReplyEntry>();
 const positive=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
 export function replyAssociation(entry:ReplyEntry):Reply|undefined{
  const value=entry.mobileReply as Partial<Reply>|undefined;
@@ -40,25 +38,6 @@ export function replyOutputPlacement<T extends ReplyEntry>(entries:readonly T[],
  const surfaces=new Map<string,number>();
  for(const [id,source] of anchors)surfaces.set(id,target(byId.get(source))??source);
  return {files,hiddenFiles,surfaces};
-}
-/** A generation's native task ID survives the live->recorded handoff. Keep that
- * identity in the same list cell, rather than moving prose out of its header.
- * Aborted/error partials use ordinary entry keys, so retry attempts cannot collide. */
-export function withLiveResponse<T extends ReplyEntry>(entries:readonly T[],raw:readonly ReplyEntry[],live:any):{entries:(T|ReplyEntry)[];legacyLive:boolean}{
- const valid=(entry:ReplyEntry)=>entry.kind==='pi.assistant'&&positive(entry.byTaskId)&&entry.model?.some(message=>message.role==='assistant'&&!['aborted','error'].includes((message as ToolMessage&{stopReason?:string}).stopReason??''));
- const newest=new Map<number,number>();for(const entry of entries)if(valid(entry))newest.set(entry.byTaskId!,entry.id);
- const result:ReplyEntry[]=entries.map(entry=>{
-  if(!valid(entry)||newest.get(entry.byTaskId!)!==entry.id)return entry;
-  const cached=keyedRows.get(entry);if(cached)return cached;
-  const value={...entry,displayKey:`generation:${entry.byTaskId}`};keyedRows.set(entry,value);return value;
- });
- const message=live?.generation?.message,task=live?.run?.taskId;
- if(!message||!live?.run||isRecordedToolGeneration(raw as ToolEntry[],message.content))return {entries:result,legacyLive:false};
- if(!positive(task))return {entries:result,legacyLive:true};
- if(newest.has(task))return {entries:result,legacyLive:false};
- const entry:ReplyEntry={id:-task,byTaskId:task,kind:'bob.live-response',model:[{...message,role:'assistant'}],displayKey:`generation:${task}`,liveResponse:true};
- if(hasVisibleChatContent(entry))result.push(entry);
- return {entries:result,legacyLive:false};
 }
 
 /** Rich outputs keep their own FlatList keys when their display position changes.

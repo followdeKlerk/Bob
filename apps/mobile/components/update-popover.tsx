@@ -143,7 +143,7 @@ export function UpdatePopover({visible,status,mode,children,onClose,keyboardInse
 const styles=themed(({colors,shadows})=>StyleSheet.create({
  overlay:{flex:1,justifyContent:'flex-end',alignItems:'center'},
  scrim:{backgroundColor:'rgba(0,0,0,0.18)'},
- bubble:{...shadows.popup,position:'relative',flexShrink:1,width:304,borderRadius:20,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,overflow:'hidden'},
+ bubble:{...shadows.popup,position:'relative',flexShrink:1,width:304,borderRadius:16,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface,overflow:'hidden'},
  sheen:{position:'absolute',top:-24,bottom:-24,width:44,opacity:0.06},
  progressTrack:{position:'absolute',left:14,right:14,top:0,height:2.5,overflow:'hidden',borderRadius:2},
  progressBar:{width:76,height:2.5,borderRadius:2,opacity:0.9},

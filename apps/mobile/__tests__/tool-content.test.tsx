@@ -13,7 +13,10 @@ test('compact shell rows show an inline command but keep output and full argumen
  expect(flatten(tree.toJSON())).toContain('Run tests');expect(flatten(tree.toJSON())).toContain('npm test -- --runInBand');
  expect(flatten(tree.toJSON())).not.toContain('Tests passed');expect(flatten(tree.toJSON())).not.toContain('Full result marker');expect(flatten(tree.toJSON())).not.toContain('"timeout"');
  await act(async()=>tree.root.findAllByProps({accessibilityLabel:'Tool details: bash'})[0].props.onPress());
- expect(flatten(tree.toJSON())).toContain('"timeout": 120');expect(flatten(tree.toJSON())).not.toContain('Full result marker');
+ expect(flatten(tree.toJSON())).toContain('Timeout');expect(flatten(tree.toJSON())).toContain('120');
+ expect(flatten(tree.toJSON())).not.toContain('"timeout": 120');expect(flatten(tree.toJSON())).not.toContain('Full result marker');
+ await act(async()=>tree.root.findAllByProps({accessibilityLabel:'Tool arguments: bash'})[0].props.onPress());
+ expect(flatten(tree.toJSON())).toContain('"timeout": 120');
  await act(async()=>tree.root.findAllByProps({accessibilityLabel:'Tool result: bash'})[0].props.onPress());
  expect(flatten(tree.toJSON())).toContain('Full result marker');
  await act(async()=>tree.root.findAllByProps({accessibilityLabel:'Tool details: bash'})[0].props.onPress());
@@ -78,5 +81,41 @@ test('unmatched historical results keep their tool identity and accessible hints
  await act(async()=>header().props.onPress());
  expect(header().props.accessibilityHint).toContain('Collapse');
  expect(flatten(tree.toJSON())).toContain('RECORDED_RESULT');
+ await act(async()=>tree.unmount());
+});
+
+test('expanded tool summaries avoid raw JSON by default, redact sensitive args, and preserve diffs and expandable details',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ const content=JSON.stringify({
+  path:'/repo/src/auth.ts',
+  apiKey:'sk-live-secret-999',
+  url:'https://api.example.com/v1?token=secret-query-123',
+  oldText:'const a = 1;',
+  newText:'const a = 2;',
+ });
+ await act(async()=>{
+  tree=Renderer.create(
+   <ToolContent
+    name="edit"
+    content={content}
+    result={{status:'done',content:'Updated 1 line'}}
+   />,
+  );
+ });
+ await act(async()=>tree.root.findAllByProps({accessibilityLabel:'Tool details: edit'})[0].props.onPress());
+ const expanded=flatten(tree.toJSON());
+ expect(tree.root.findAllByProps({testID:'tool-diff-view'}).length).toBeGreaterThan(0);
+ expect(tree.root.findAllByProps({testID:'tool-arg-summary'}).length).toBeGreaterThan(0);
+ expect(expanded).toContain('Path');
+ expect(expanded).toContain('/repo/src/auth.ts');
+ expect(expanded).toContain('[Redacted]');
+ expect(expanded).not.toContain('sk-live-secret-999');
+ expect(expanded).not.toContain('secret-query-123');
+ expect(expanded).not.toContain('"apiKey"');
+ const {StyleSheet}=require('react-native');
+ const rawToggle=tree.root.findAllByProps({accessibilityLabel:'Tool arguments: edit'})[0];
+ expect(StyleSheet.flatten(rawToggle.props.style)).toMatchObject({minHeight:48});
+ await act(async()=>rawToggle.props.onPress());
+ expect(flatten(tree.toJSON())).toContain('"path": "/repo/src/auth.ts"');
  await act(async()=>tree.unmount());
 });

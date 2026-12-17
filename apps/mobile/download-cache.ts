@@ -330,3 +330,15 @@ export function readChatListCache(key:string):Promise<string|undefined> {
 export function writeChatListCache(key:string,value:string,generation=epoch):Promise<void> {
  return address(key)?.category==='chatLists'?writeManagedCache(key,value,generation):Promise.resolve();
 }
+export function removeChatListCachePrefix(prefix:string):Promise<void> {
+ if(!prefix.startsWith('chats:')||/\s/.test(prefix))return Promise.resolve();
+ epoch++;clears++;
+ return serial(async()=>{
+  const names=(await AsyncStorage.getAllKeys()).filter(key=>{
+   const row=address(key);
+   return row?.category==='chatLists'&&row.base.startsWith(prefix);
+  });
+  if(names.length)await removeRows(names);
+  inventory=undefined;notify();
+ }).catch(()=>{inventory=undefined;}).finally(()=>{clears--;});
+}

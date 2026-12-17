@@ -386,18 +386,18 @@ test.each(['light','dark'] as const)('%s integration lists use one rounded group
  const {props,request}=setup({modules:[moduleItem('custom',{name:longTitle,selected:true}),moduleItem('missing',{installed:false,registered:false,available:false})],connections:[connection({id:longId,endpoint,enabled:true}),connection({id:'second'})]});
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens[scheme]}><ToolsScreen {...props}/></ThemeContext.Provider>);});trees.push(tree);
  const list=tree.root.findByProps({testID:'tools-module-list'});
- expect(StyleSheet.flatten(list.props.style)).toMatchObject({backgroundColor:tokens[scheme].colors.panel,borderRadius:24});
- expect(StyleSheet.flatten(list.props.style).borderWidth).toBeUndefined();
+ expect(StyleSheet.flatten(list.props.style)).toMatchObject({backgroundColor:tokens[scheme].colors.panel,borderRadius:16});
+ expect(StyleSheet.flatten(list.props.style).borderWidth).toBe(StyleSheet.hairlineWidth);
  const row=button(tree,`Details for ${longTitle}`);
- expect(StyleSheet.flatten(row.props.style)).toMatchObject({minWidth:48,minHeight:80});
+ expect(StyleSheet.flatten(row.props.style)).toMatchObject({minWidth:48,minHeight:56});
  expect(StyleSheet.flatten(row.parent!.props.style).borderWidth).toBeUndefined();
  const title=row.findAllByType(NativeText).find(node=>node.props.children===longTitle)!;
  expect(title.props.numberOfLines).toBeUndefined();expect(title.props.allowFontScaling).not.toBe(false);
- expect(text(tree)).toContain('2 · 1 on');expect(text(tree)).toContain('Not installed · Not registered · Unavailable');
+ expect(text(tree)).toContain('1 of 2 on');expect(text(tree)).toContain('Not installed · Not registered · Unavailable');
  const separators=list.findAll(node=>node.props.testID==='tools-row-separator'&&typeof node.type==='string');expect(separators).toHaveLength(1);
- expect(StyleSheet.flatten(separators[0].props.style)).toMatchObject({marginHorizontal:16,height:StyleSheet.hairlineWidth});
+ expect(StyleSheet.flatten(separators[0].props.style)).toMatchObject({marginHorizontal:14,height:StyleSheet.hairlineWidth});
  await selectPage(tree,'connections');
- expect(text(tree)).toContain('availability is not tested here');expect(text(tree)).toContain('2 · 1 enabled');expect(text(tree)).toContain('HTTPS');
+ expect(text(tree)).toContain('availability is not tested here');expect(text(tree)).toContain('2 · 1 enabled');
  const server=button(tree,`Details for MCP server ${longId}`);
  expect(server.findAllByType(NativeText).find(node=>node.props.children===longId)!.props.numberOfLines).toBeUndefined();
  const summary=server.findAllByType(NativeText).find(node=>node.props.children==='docs.example/a/long/service/path/that/is/fully/available/in/details')!;
@@ -575,4 +575,21 @@ test('passive refresh pauses MCP polling while editing an existing server and pa
  const totalBeforeConfirm=request.mock.calls.length;
  await act(async()=>{jest.advanceTimersByTime(TOOLS_REFRESH_MS);});
  expect(request.mock.calls.length).toBe(totalBeforeConfirm);
+});
+
+test('capability readiness distinguishes registered/allowed configuration from unverified reachability without invented probes',async()=>{
+ const {props,request}=setup({
+  modules:[moduleItem('coding',{selected:true,installed:true,registered:true,available:true})],
+  connections:[connection({id:'docs',enabled:true}),connection({id:'draft-mcp',enabled:false,allowedTools:['ping']})],
+ });
+ const tree=await render(props);
+ expect(text(tree)).toContain('On in this chat');
+ await press(tree,'Details for Coding');
+ expect(text(tree)).toContain('Readiness: Registered on workstation · Live reachability not checked');
+ await press(tree,'MCP');
+ expect(text(tree)).toContain('Enabled · 2 allowed tools · Reachability not checked');
+ expect(text(tree)).toContain('Disabled · 1 allowed tool');
+ await press(tree,'Details for MCP server docs');
+ expect(text(tree)).toContain('Readiness: Allowed in workstation config · Reachability and credentials not checked');
+ expect(request.mock.calls.every(call=>call[1]==='GET')).toBe(true);
 });

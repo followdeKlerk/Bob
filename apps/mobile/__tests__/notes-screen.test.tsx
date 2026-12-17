@@ -5,7 +5,7 @@ import Renderer,{act} from 'react-test-renderer';
 import {Alert,Modal,Platform,FlatList,ScrollView,Text,View,StyleSheet,useWindowDimensions} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useKeyboardInset} from '../keyboard-inset';
-import {NotesScreen} from '../components/notes-screen';
+import {NotesScreen,MAX_NOTE_DRAFT_INSERT_CHARS} from '../components/notes-screen';
 import {SectionHeading,SectionActions,RoundAction} from '../components/section-ui';
 import {menuThemes} from '../menu-theme';
 const menuTheme=menuThemes.dark;
@@ -178,10 +178,10 @@ test('Notes keeps swipeable filters by content and Trash, Tags, Sync, Create in 
   act(()=>press(tree,'Categories'));act(()=>input(tree,'Category name','Style check'));
   await act(async()=>press(tree,'Create category'));act(()=>press(tree,'Close categories'));
   const all=tree.root.findByProps({accessibilityLabel:'All categories'});
-  expect(StyleSheet.flatten(all.props.style)).toMatchObject({borderRadius:999,minHeight:48,backgroundColor:colors.selectedSurface});
+  expect(StyleSheet.flatten(all.props.style)).toMatchObject({borderRadius:12,minHeight:48,backgroundColor:colors.selectedSurface});
   const strip=tree.root.findAllByType(ScrollView).find(node=>node.props.testID==='notes-category-strip')!;
   expect(strip.props).toMatchObject({horizontal:true,showsHorizontalScrollIndicator:false,keyboardShouldPersistTaps:'handled'});
-  expect(StyleSheet.flatten(strip.props.contentContainerStyle)).toMatchObject({flexDirection:'row',flexWrap:'nowrap',paddingVertical:6});
+  expect(StyleSheet.flatten(strip.props.contentContainerStyle)).toMatchObject({flexDirection:'row',flexWrap:'nowrap',paddingVertical:4});
   expect(StyleSheet.flatten(all.props.style)).toMatchObject({flexShrink:0});
   expect(StyleSheet.flatten(all.props.style).maxWidth).toBeUndefined();
   expect(StyleSheet.flatten(all.findByType(Text).props.style)).toMatchObject({textAlign:'center',textAlignVertical:'center',includeFontPadding:false});
@@ -193,7 +193,7 @@ test('Notes keeps swipeable filters by content and Trash, Tags, Sync, Create in 
   expect(editorFooter.findByProps({testID:'section-footer-leading'}).findAll(node=>node.props.accessibilityLabel==='Save note and go back').length).toBeGreaterThan(0);
   expect(editorFooter.findByProps({testID:'section-footer-actions'}).findAll(node=>node.props.accessibilityLabel==='Save note').length).toBeGreaterThan(0);
   const save=tree.root.findAll(node=>node.props.accessibilityLabel==='Save note'&&typeof node.props.onPress==='function')[0];
-  expect(save.findAllByType(View).some(node=>{const style=StyleSheet.flatten(node.props.style);return style?.backgroundColor===colors.surface&&style?.borderRadius===999&&style?.borderColor===colors.foreground;})).toBe(true);
+  expect(save.findAllByType(View).some(node=>{const style=StyleSheet.flatten(node.props.style);return style?.backgroundColor===colors.accent&&style?.borderRadius===12&&style?.borderColor===colors.accent;})).toBe(true);
   const shade=tree.root.findByProps({accessibilityLabel:'Note shade: Standard gray'});
   expect(StyleSheet.flatten(shade.props.style)).toMatchObject({borderRadius:24,borderWidth:1,borderColor:colors.accent,backgroundColor:colors.surface});
   act(()=>input(tree,'Note title','Outlined card'));await act(async()=>press(tree,'Save note'));
@@ -719,5 +719,53 @@ test('unreadable recovery never blocks reading a saved note or overwrites recove
   expect(alert).not.toHaveBeenCalled();expect(await AsyncStorage.getItem(recoveryKey)).toBe('unreadable original');
   act(()=>press(tree,'Back to notes'));
   expect(tree.root.findAllByProps({accessibilityLabel:'Discard unreadable draft'}).length).toBeGreaterThan(0);
+ }finally{await act(async()=>tree.unmount());alert.mockRestore();}
+});
+
+test('Add to chat draft is explicit in note reader, enforces oversize/empty/availability guards, and handles rejection safely',async()=>{
+ const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});
+ const oversized='x'.repeat(MAX_NOTE_DRAFT_INSERT_CHARS+5);
+ const online=async()=>({
+  backendId:backend,
+  version:1,
+  categories:[],
+  notes:[
+   {id:'22222222-2222-4222-8222-222222222221',title:'Release plan',body:'Check smoke tests first',categoryIds:[],pinned:false,trashed:false,color:'neutral',revision:1,updatedAt:300,changeSeq:3},
+   {id:'22222222-2222-4222-8222-222222222222',title:'',body:'   ',categoryIds:[],pinned:false,trashed:false,color:'neutral',revision:1,updatedAt:200,changeSeq:2},
+   {id:'22222222-2222-4222-8222-222222222223',title:'Huge log',body:oversized,categoryIds:[],pinned:false,trashed:false,color:'neutral',revision:1,updatedAt:100,changeSeq:1},
+  ],
+ });
+ const insert=jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  // Unavailable when no writable chat callback is supplied.
+  await act(async()=>{tree=Renderer.create(<NotesScreen backendId={backend} request={online} visible topInset={0}/>);});
+  act(()=>press(tree,'Open note Release plan'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Add to chat draft'})).toHaveLength(0);
+  act(()=>press(tree,'Back to notes'));
+
+  // Available for normal note when callback is supplied; rejected insert alerts and keeps reader open.
+  await act(async()=>{tree.update(<NotesScreen backendId={backend} request={online} visible topInset={0} onInsertIntoChatDraft={insert}/>);});
+  act(()=>press(tree,'Open note Release plan'));
+  expect(tree.root.findAll(n=>n.props.accessibilityLabel==='Add to chat draft'&&typeof n.props.onPress==='function')).toHaveLength(1);
+  act(()=>press(tree,'Add to chat draft'));
+  expect(insert).toHaveBeenCalledWith('Release plan\n\nCheck smoke tests first');
+  expect(alert).toHaveBeenCalledWith('Could not add to chat draft',expect.stringContaining('draft limit'));
+  expect(tree.root.findAllByProps({testID:'note-reader'}).length).toBeGreaterThan(0);
+
+  // Accepted insert closes reader.
+  act(()=>press(tree,'Add to chat draft'));
+  expect(insert).toHaveBeenCalledTimes(2);
+  expect(tree.root.findAllByProps({testID:'note-reader'})).toHaveLength(0);
+
+  // Empty note hides action.
+  act(()=>press(tree,'Open note Untitled'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Add to chat draft'})).toHaveLength(0);
+  act(()=>press(tree,'Back to notes'));
+
+  // Oversize note hides action and explains limit.
+  act(()=>press(tree,'Open note Huge log'));
+  expect(tree.root.findAllByProps({accessibilityLabel:'Add to chat draft'})).toHaveLength(0);
+  expect(tree.root.findByProps({testID:'note-draft-insert-limit'})).toBeTruthy();
  }finally{await act(async()=>tree.unmount());alert.mockRestore();}
 });

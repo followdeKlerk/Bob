@@ -167,7 +167,7 @@ export const ChatMarkdown=memo(function ChatMarkdown({text,linkPreviews=false}:{
   {linkPreviews&&<LinkPreviewFooter links={links}/>}
  </View>;
 });
-const layoutTheme=themed(({colors,menuChrome})=>StyleSheet.create({
+const layoutTheme=themed(({colors})=>StyleSheet.create({
  root:{width:'100%',minWidth:0,alignSelf:'stretch'},
  textGroup:{flexShrink:1},
  horizontal:{width:'100%',flexGrow:0},
@@ -191,8 +191,8 @@ const layoutTheme=themed(({colors,menuChrome})=>StyleSheet.create({
  codeText:{fontFamily:APP_MONO_FONT_FAMILY,fontSize:13,lineHeight:22,color:colors.foreground,flexShrink:0},
  codeTextWrapped:{flexShrink:1},
 }));
-const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
- body:{fontFamily:APP_FONT_FAMILY,color:colors.body,fontSize:15,lineHeight:25,minWidth:0,width:'100%'},
+const stylesTheme=themed(({colors})=>StyleSheet.create({
+ body:{fontFamily:APP_FONT_FAMILY,color:colors.body,fontSize:16,lineHeight:22,minWidth:0,width:'100%'},
  text:{color:colors.body},textgroup:{flexShrink:1},
  paragraph:{marginTop:0,marginBottom:10,flexShrink:1},
  heading1:{flexDirection:'column',color:colors.foreground,fontSize:24,lineHeight:33,fontWeight:'700',marginTop:14,marginBottom:10},

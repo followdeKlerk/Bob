@@ -6,7 +6,7 @@ import React,{memo,useEffect,useState} from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {NativeModules,ScrollView,StyleSheet,View} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {ChatTheme,MenuTheme,menuThemes,menuVariables} from '../menu-theme';
+import {ChatTheme,MenuTheme,menuThemes} from '../menu-theme';
 import {PreferenceContext,ThemeContext,tokens} from '../theme-context';
 import {useTheme} from '../theme';
 import {Text,TextInput} from '../components/app-text';
@@ -79,7 +79,7 @@ test.each(['dark','light'] as const)('nested UI controls and fades use local men
 test.each(['dark','light'] as const)('app-owned popups use the resolved %s palette with readable ink and matching chat trigger',async scheme=>{
  const noop=()=>{},menuTheme=menuThemes[scheme];let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens[scheme]}>
-  <PlusMenu bottom={20} maxHeight={300} disabled={false} onCamera={noop} onGallery={noop} onFiles={noop} onDrawing={noop} onModel={noop} onMore={noop}/>
+  <PlusMenu bottom={20} maxHeight={300} disabled={false} onCamera={noop} onGallery={noop} onFiles={noop} onDrawing={noop}/>
   <AttachmentDetails artifact={{name:'Synthetic.pdf',mime:'application/pdf',size:2048}} onClose={noop}/>
   <ChatNavigation open onOpen={noop} onClose={noop} onSelect={noop}/>
   <SessionActions session={{conversationId:7,title:'Synthetic session',status:'idle',agents:[]}} onClose={noop} onAction={async()=>{}}/>

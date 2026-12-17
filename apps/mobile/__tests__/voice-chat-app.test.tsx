@@ -262,7 +262,7 @@ test.each(['cancel','manual-send','navigation','background','scope'])('actual Ap
 
 test('uncertain outbox delivery is recovered by the canonical same request; Voice never submits a second request',async()=>{
  await mount();const normal=(globalThis.fetch as jest.Mock).getMockImplementation()!;let lost=true;
- (globalThis.fetch as jest.Mock).mockImplementation(async(url:any,options:any)=>{if(String(url).endsWith('/messages')&&lost){const result=await normal(url,options);lost=false;throw Error('response lost');}return normal(url,options);});
+ (globalThis.fetch as jest.Mock).mockImplementation(async(url:any,options:any)=>{if(String(url).endsWith('/messages')&&lost){await normal(url,options);lost=false;throw Error('response lost');}return normal(url,options);});
  await tap('Start Voice Chat');await event('final','Only this request');expect(posts).toHaveLength(1);const request=posts[0].requestId;
  await tick(5000);expect(posts).toHaveLength(1);expect(((await readOutbox()) as any[])[0].id).toBe(request);
  await complete(0,105,'Recovered completed reply');expect(posts).toHaveLength(1);expect(NativeModules.BobSpeech.speak).toHaveBeenCalledTimes(1);
@@ -286,7 +286,7 @@ test.each(['light','dark'] as const)('actual App constrained 640px %s composer h
   expect(root(mounted).findByType(VoiceChatPanel).props.state.phase).toBe(phase);
   expect(StyleSheet.flatten(heading().props.style).height).toBe(48);
   expect(heading().findAllByType(NativeText)).toHaveLength(0);
-  expect(heading().findAllByProps({accessibilityLabel:'Back to Sessions'}).length).toBeGreaterThan(0);expect(heading().findAllByType(ChatNavigation)).toHaveLength(0);
+  expect(root(mounted).findByProps({testID:'chat-header'}).findAllByProps({accessibilityLabel:'Back to Sessions'}).length).toBeGreaterThan(0);expect(heading().findAllByProps({accessibilityLabel:'Back to Sessions'})).toHaveLength(0);expect(heading().findAllByType(ChatNavigation)).toHaveLength(0);
   expect(root(mounted).findByProps({testID:'voice-chat-panel'}).findAllByType(NativeText).length).toBeGreaterThan(0);
  };
  normal('preparing');await event('listening');normal('listening');await event('finishing');normal('finishing');
@@ -318,7 +318,7 @@ test.each([337,361].flatMap(width=>['light','dark'].map(scheme=>({width,scheme})
   const panel=root(tree!).findByType(VoiceChatPanel);expect(panel.props.maxHeight).toBeLessThanOrEqual(280);
   const phase=root(tree!).findByProps({testID:'voice-chat-phase'});expect(phase.parent?.props.testID).not.toBe('voice-chat-details');
   expect(root(tree!).findAllByProps({accessibilityLabel:'Allow provider voice once'})).toHaveLength(0);
-  expect(draft(tree!)).toBe(input);expect(list(tree!)).toBe(history);expect(root(tree!).findByType(DraftInput).props.trailingWidth).toBe(160);
+  expect(draft(tree!)).toBe(input);expect(list(tree!)).toBe(history);expect(root(tree!).findByType(DraftInput).props.trailingWidth).toBe(144);
  }
 });
 
@@ -561,7 +561,7 @@ test.each([false,true])('capability checking is silent while admission stays dis
   expect(root(tree!).findAllByType(NativeText).some(node=>React.Children.toArray(node.props.children).some(child=>typeof child==='string'&&child.includes('Checking conversation capabilities')))).toBe(false);
   expect(root(tree!).findAllByProps({accessibilityLabel:'Checking chat. Open composer recovery'})).toHaveLength(0);
  };
- silent();expect(button(tree!,'Send message').props.disabled).toBe(true);expect(input.props.editable).toBe(false);
+ silent();expect(button(tree!,'Send message')).toBeUndefined();expect(input.props.editable).toBe(false);
  await tap('Back to Sessions');await act(async()=>{root(tree!).findByType(ChatNavigation).props.onSelect('Settings');await flush();});await act(async()=>{root(tree!).findByType(SettingsHome).props.onOpen('Voice');await flush();});silent();
  await returnToChat();await act(async()=>{resolve({});await flush();});
  expect(draft(tree!)).toBe(input);expect(list(tree!)).toBe(history);expect(input.props.editable).toBe(true);
@@ -603,4 +603,16 @@ test('actual App rechecks direct pairing after opted-in voice option lookup and 
  await mount();await tap('Start Voice Chat');await event('final','Original device turn');await complete(0,151,'Do not speak after pairing changed');
  expect(NativeModules.BobSpeech.speakVoiceReply).not.toHaveBeenCalled();expect(NativeModules.BobSpeech.speak).not.toHaveBeenCalled();
  expect(root(tree!).findByProps({testID:'voice-chat-phase'}).props.accessibilityLabel).toContain('Pairing changed');
+});
+
+test('VoiceChatPanel shows clear phase next-step hints in both stage and compact modes without new polling',async()=>{
+ const session={press:jest.fn(async()=>{}),stop:jest.fn(async()=>{}),cancel:jest.fn(),capture:{options:[],selected:undefined,open:false,close:jest.fn(),choose:jest.fn(async()=>{})}} as any;
+ const render=(phase:any,maxHeight:number)=>Renderer.create(<VoiceChatPanel state={{open:true,phase,partial:'',provider:'On-device',external:false}} session={session} maxHeight={maxHeight}/>);
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=render('idle',260);});
+  expect(tree.root.findAllByType(NativeText).map(n=>String(n.props.children)).join(' ')).toContain('Sends speech automatically');
+  await act(async()=>{tree.update(<VoiceChatPanel state={{open:true,phase:'waiting',partial:'',provider:'On-device',external:false}} session={session} maxHeight={120}/>);});
+  expect(tree.root.findAllByType(NativeText).map(n=>String(n.props.children)).join(' ')).toContain('Waiting for reply');
+ }finally{if(tree)await act(async()=>tree.unmount());}
 });

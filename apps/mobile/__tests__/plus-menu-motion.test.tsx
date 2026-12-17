@@ -7,7 +7,7 @@ import {useAppMotion} from '../app-motion';
 jest.mock('../app-motion',()=>({...jest.requireActual('../app-motion'),useAppMotion:jest.fn(()=>true)}));
 import {APP_UI_FONT_FAMILY} from '../typography';
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
-const props={bottom:68,maxHeight:400,disabled:false,onCamera:jest.fn(),onGallery:jest.fn(),onFiles:jest.fn(),onDrawing:jest.fn(),onModel:jest.fn(),onMore:jest.fn()};
+const props={bottom:68,maxHeight:400,disabled:false,onCamera:jest.fn(),onGallery:jest.fn(),onFiles:jest.fn(),onDrawing:jest.fn()};
 beforeEach(()=>jest.mocked(useAppMotion).mockReturnValue(true));
 afterEach(()=>jest.restoreAllMocks());
 const popup=(tree:Renderer.ReactTestRenderer)=>tree.root.findAll(node=>node.type!==MotionSurface&&node.props.testID==='plus-menu-popup')[0];
@@ -50,7 +50,7 @@ test('background or accessibility motion gate stops an in-flight entrance immedi
 test('the plus submenu uses compact scalable UI labels and full-size plain icon rows',async()=>{
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<PlusMenu {...props}/>);});
  try{
-  const labels=tree.root.findAllByType(NativeText);expect(labels.map(node=>node.props.children)).toEqual(['Camera','Gallery','Files','Drawing','Model & thinking','More']);
+  const labels=tree.root.findAllByType(NativeText);expect(labels.map(node=>node.props.children)).toEqual(['Camera','Gallery','Files','Drawing']);
   for(const label of labels){expect(StyleSheet.flatten(label.props.style).fontFamily).toBe(APP_UI_FONT_FAMILY);expect(label.props.numberOfLines).toBeUndefined();expect(label.props.allowFontScaling).not.toBe(false);}
   const rows=tree.root.findAll(node=>node.props.accessibilityRole==='button'&&typeof node.props.onPress==='function');
   for(const row of rows)expect(StyleSheet.flatten(row.props.style).minHeight).toBeGreaterThanOrEqual(48);

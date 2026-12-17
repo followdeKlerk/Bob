@@ -48,7 +48,7 @@ test('focus remount uses independent scoped last-known cache then refreshes stal
  }finally{await act(async()=>tree.unmount());jest.useRealTimers();}
 });
 test('hung mobile fetch times out, aborts and ignores late quota',async()=>{
- jest.useFakeTimers();let tree!:Renderer.ReactTestRenderer,resolve!:(value:unknown)=>void;const request=jest.fn((signal:AbortSignal)=>new Promise(r=>{resolve=r;}));
+ jest.useFakeTimers();let tree!:Renderer.ReactTestRenderer,resolve!:(value:unknown)=>void;const request=jest.fn<Promise<unknown>,[AbortSignal]>(()=>new Promise(r=>{resolve=r;}));
  try{
  await act(async()=>{tree=Renderer.create(<AgyUsageButton scope="timeout" request={request}/>);});
  await act(async()=>jest.advanceTimersByTime(15000));expect(request.mock.calls[0][0].aborted).toBe(true);
@@ -112,4 +112,55 @@ test('AGY does not aggregate or arbitrarily select multiple buckets sharing a wi
   expect(StyleSheet.flatten(tree.root.findByProps({testID:'agy-bar-fill-0-1'}).props.style).width).toBe('70%');
   expect(StyleSheet.flatten(tree.root.findByProps({testID:'agy-bar-fill-0-2'}).props.style).width).toBe('90%');
  }finally{await act(async()=>tree.unmount());}
+});
+
+test('AGY view accepts untouched 100% buckets without resetsAt and omits reset caption',async()=>{
+ const untouched={status:'ok',groups:[{name:'Untouched Group',buckets:[{id:'uw',name:'Weekly Pool',window:'weekly',remaining:100},{id:'u5',name:'Fast',window:'5h',remaining:100}]}]};
+ expect(readAgyView(untouched)).toEqual(untouched.groups);
+ expect(readAgyView({status:'ok',groups:[{name:'Partial',buckets:[{id:'p',name:'Fast',window:'5h',remaining:99}]}]})).toBeUndefined();
+ expect(readAgyView({status:'ok',groups:[{name:'Bad',buckets:[{id:'b',name:'Fast',window:'5h',remaining:100,resetsAt:'invalid'}]}]})).toBeUndefined();
+ const request=jest.fn(async()=>untouched);let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgyUsageButton scope="untouched-reset" request={request}/>);});
+ try{
+  expect(tree.root.findAll(n=>n.type===Circle&&n.props.testID==='agy-ring-weekly')).toHaveLength(1);
+  expect(tree.root.findAll(n=>n.type===Circle&&n.props.testID==='agy-ring-5h')).toHaveLength(1);
+  await act(async()=>button(tree,'AGY usage limits').props.onPress());
+  const content=text(tree);
+  expect(content).toContain('Untouched Group');
+  expect(content).toContain('100% left');
+  expect(content).not.toContain('Resets');
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('AGY distinguishes subscription quota from context, preserves same-workstation stale reading on transient failure without sign-out assumptions, and isolates workstation switches',async()=>{
+ let failMode:'ok'|'unavailable'|'busy'='ok';
+ const request=jest.fn(async()=>failMode==='ok'?quota('Work Pool',66):{status:failMode});
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<AgyUsageButton scope="stale-ws-a" workstation="Alpha" request={request}/>);});
+ try{
+  await act(async()=>button(tree,'AGY usage limits').props.onPress());
+  const fresh=text(tree);
+  expect(fresh).toContain('Subscription quota remaining — separate from conversation context window.');
+  expect(fresh).toContain('This session');
+  expect(StyleSheet.flatten(button(tree,'Refresh AGY limits').props.style).minHeight).toBe(48);
+  expect(StyleSheet.flatten(button(tree,'Close AGY limits').props.style).minHeight).toBe(48);
+  jest.useFakeTimers();
+  jest.advanceTimersByTime(4500);
+  failMode='unavailable';
+  await act(async()=>button(tree,'Refresh AGY limits').props.onPress());
+  const stale=text(tree);
+  expect(stale).toContain('Stale reading · Showing last successful refresh for this workstation');
+  expect(stale).toContain('66% left');
+  expect(stale).toContain('Could not read AGY limits from this workstation.');
+  expect(stale).toContain('Check the workstation connection or AGY CLI output, then tap Refresh.');
+  expect(stale.toLowerCase()).not.toContain('signed out');
+  expect(button(tree,'AGY usage limits').props.accessibilityValue.text).toContain('Stale reading.');
+  // Switching workstation must not leak Alpha's stale reading to Beta.
+  const betaRequest=jest.fn(async()=>({status:'unavailable'}));
+  await act(async()=>{tree.update(<AgyUsageButton scope="stale-ws-b" workstation="Beta" request={betaRequest}/>);});
+  expect(button(tree,'AGY usage limits').props.accessibilityValue.text).toBe('No quota reading');
+  await act(async()=>button(tree,'AGY usage limits').props.onPress());
+  expect(text(tree)).not.toContain('66% left');
+  expect(text(tree)).not.toContain('Stale reading');
+ }finally{jest.useRealTimers();await act(async()=>tree.unmount());}
 });

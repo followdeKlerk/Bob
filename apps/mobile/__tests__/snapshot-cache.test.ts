@@ -1,6 +1,6 @@
 jest.mock('../history-cache',()=>({readHistoryCache:jest.fn(),writeHistoryCache:jest.fn()}));
 jest.mock('../download-cache',()=>({cacheGeneration:()=>0}));
-import {reuseSnapshotEntries} from '../snapshot-cache';
+import {reuseSnapshotEntries,sameSnapshotValue} from '../snapshot-cache';
 test('immutable stored entries retain object identity while new live documents and entries advance',()=>{
  const original={id:1,data:{text:'Original preserved reply'}},previous={entries:[original],docs:{live:'before'}};
  const next={entries:[{id:1,data:{text:'Original preserved reply'}},{id:2,data:{text:'New reply'}}],docs:{live:'after'}};
@@ -79,4 +79,18 @@ test('text tokens retain unchanged tool subtrees but changed, cleared and remove
  const cleared={entries:[{id:1}],docs:{'pi.live':{tools:[],nestedTools:[]}}};expect(reuseSnapshotEntries(result,cleared).docs['pi.live']).toEqual(cleared.docs['pi.live']);
  const removed={entries:[{id:1}],docs:{'pi.live':{}}};expect(reuseSnapshotEntries(result,removed).docs['pi.live']).toEqual({});
  expect(previous.docs['pi.live'].generation.message.content[0].text).toBe('A');
+});
+
+test('structural snapshot equality handles nested objects, arrays, key-count mismatches and shifted entry indices',()=>{
+ expect(sameSnapshotValue({a:1,b:[2,{c:'x'}]},{a:1,b:[2,{c:'x'}]})).toBe(true);
+ expect(sameSnapshotValue({a:1,b:[2,{c:'x'}]},{a:1,b:[2,{c:'y'}]})).toBe(false);
+ expect(sameSnapshotValue({a:1},{a:1,b:undefined})).toBe(false);
+ expect(sameSnapshotValue([1,2],{0:1,1:2})).toBe(false);
+ const a={id:10,data:{text:'ten'}},b={id:20,data:{text:'twenty'}};
+ const prev={entries:[a,b],docs:{}};
+ const prepended={entries:[{id:5,data:{text:'five'}},{id:10,data:{text:'ten'}},{id:20,data:{text:'twenty'}}],docs:{}};
+ const result=reuseSnapshotEntries(prev,prepended);
+ expect(result.entries[0]).toBe(prepended.entries[0]);
+ expect(result.entries[1]).toBe(a);
+ expect(result.entries[2]).toBe(b);
 });

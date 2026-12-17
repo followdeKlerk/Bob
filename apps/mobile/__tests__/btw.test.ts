@@ -7,7 +7,7 @@ test('only standalone leading /btw commands become side questions',()=>{
 });
 test('unknown paid admission is never automatically retried; GET reconciles the same receipt',async()=>{
  const view=thread();let admitted=false;
- const request=jest.fn(async(path:string,method?:string,body?:any)=>{
+ const request=jest.fn(async(path:string,method?:string)=>{
   if(method==='POST'&&path.endsWith('/messages')){admitted=true;throw Error('network lost');}
   if(method==='POST')return view;
   return admitted?thread({revision:1,messages:[{requestId:op,question:'Why?',status:'running'}]}):view;
@@ -54,7 +54,7 @@ test('dispose blocks delayed results from a previous mounted conversation',async
  expect(session.state.thread).toBeUndefined();
 });
 test('explicit device cleanup frees inaccessible temporary threads and starts a fresh unbilled workspace',async()=>{
- const request=jest.fn(async(path:string,method?:string)=>path.endsWith('/discard')?{discarded:4}:thread());
+ const request=jest.fn(async(path:string)=>path.endsWith('/discard')?{discarded:4}:thread());
  const session=new BtwSession('chats/7/btw',request,()=>op);await session.open();await session.discardAll();
  expect(request.mock.calls.map(([path])=>path)).toEqual(['chats/7/btw','chats/7/btw/discard','chats/7/btw']);
  expect(request.mock.calls.some(([path])=>path.endsWith('/messages'))).toBe(false);

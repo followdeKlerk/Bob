@@ -4,7 +4,7 @@ import {menuButtonChrome} from '../menu-button-style';
 import {Text} from './app-text';
 import React,{useEffect,useRef,useState} from 'react';
 import {Pressable,ScrollView,StyleSheet,View} from 'react-native';
-import {themed,useTheme,useThemedValue} from '../theme';
+import {menuRadii,themed,useTheme,useThemedValue} from '../theme';
 import {X} from 'lucide-react-native';
 import {filterSkills,pickerEntries,type PickerEntry} from '../skill-picker';
 
@@ -35,16 +35,16 @@ function SkillPickerContent({scope,query,loadLibrary,bottom,maxHeight,onSelect,o
  </MotionSurface>;
 }
 const sTheme=themed(({colors,shadows})=>StyleSheet.create({
- popup:{...shadows.popup,backgroundColor:colors.background,borderRadius:24,position:'absolute',left:12,right:12,zIndex:24,overflow:'hidden'},
+ popup:{...shadows.popup,backgroundColor:colors.background,borderRadius:menuRadii.card,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.subtle,position:'absolute',left:12,right:12,zIndex:24,overflow:'hidden'},
  scroll:{flexGrow:0,flexShrink:1,minHeight:0},content:{paddingHorizontal:8,paddingBottom:4},
- heading:{flexDirection:'row',alignItems:'center',paddingLeft:20,paddingRight:4},title:{fontSize:17,lineHeight:25,fontWeight:'600',color:colors.foreground,flex:1,paddingVertical:4},
+ heading:{flexDirection:'row',alignItems:'center',paddingLeft:16,paddingRight:4},title:{fontSize:15,lineHeight:22,fontWeight:'600',color:colors.foreground,flex:1,paddingVertical:4},
  close:{width:48,minHeight:48,alignItems:'center',justifyContent:'center'},
  dismiss:{...menuButtonChrome({colors,shadows}).pill,alignSelf:'flex-start',minWidth:48,minHeight:48,paddingHorizontal:12,justifyContent:'center'},
  dismissText:{...menuButtonChrome({colors,shadows}).label,fontSize:15,color:colors.foreground,flexShrink:1},
- message:{padding:12,fontSize:15,lineHeight:23,color:colors.muted},
+ message:{padding:12,fontSize:14,lineHeight:21,color:colors.muted},
  row:{minHeight:48,minWidth:48,paddingHorizontal:12,paddingVertical:6,justifyContent:'center'},
- separator:{height:StyleSheet.hairlineWidth,marginHorizontal:12,backgroundColor:colors.border},
- name:{fontSize:16,lineHeight:24,color:colors.foreground,fontWeight:'500',flexShrink:1},
+ separator:{height:StyleSheet.hairlineWidth,marginHorizontal:12,backgroundColor:colors.subtle},
+ name:{fontSize:15,lineHeight:22,color:colors.foreground,fontWeight:'500',flexShrink:1},
  disabled:{opacity:0.55},
 }));
 

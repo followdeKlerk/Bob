@@ -45,8 +45,8 @@ class MainApplication : Application(), ReactApplication {
     // Pairing, authenticated fetch and SSE must never forward credentials through a redirect or replay a mutation.
     OkHttpClientProvider.setOkHttpClientFactory {
       OkHttpClientProvider.createClientBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        // Keep a small, short-lived pool so bursts of GETs reuse TLS sessions without retaining stale sockets for long.
-        .connectionPool(okhttp3.ConnectionPool(5, 15, java.util.concurrent.TimeUnit.SECONDS))
+        // Evict idle sockets before Node's 5s default keepAliveTimeout so retryOnConnectionFailure(false) never hits a half-closed socket.
+        .connectionPool(okhttp3.ConnectionPool(5, 4, java.util.concurrent.TimeUnit.SECONDS))
         .eventListener(object : okhttp3.EventListener() {
           override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) {
             if (BuildConfig.DEBUG) android.util.Log.w("BobNetwork", "${ioe.javaClass.simpleName}: ${ioe.message?.take(200)}")

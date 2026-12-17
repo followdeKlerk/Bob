@@ -51,7 +51,7 @@ function ToolGroupAccordion({blocks,quietTools,results}:{blocks:{block:any;key:n
  </View>;
 }
 
-function Content({value,results,showTools=true,quietTools=false,speakable=true,bubbleText=false,streaming=false}:{value:unknown;results?:Map<string,LinkedResult>;showTools?:boolean;quietTools?:boolean;speakable?:boolean;bubbleText?:boolean;streaming?:boolean}){
+function Content({value,results,showTools=true,showReasoning=true,quietTools=false,speakable=true,bubbleText=false,streaming=false}:{value:unknown;results?:Map<string,LinkedResult>;showTools?:boolean;showReasoning?:boolean;quietTools?:boolean;speakable?:boolean;bubbleText?:boolean;streaming?:boolean}){
  const rawGroups:({kind:'text';text:string;key:number}|{kind:'block';block:any;key:number})[]=[];
  const thinkingParts:string[]=[];
  const blocks=Array.isArray(value)?value:[{type:'text',text:replyText(value)}];
@@ -89,7 +89,7 @@ function Content({value,results,showTools=true,quietTools=false,speakable=true,b
  }
  const thinkingText=thinkingParts.join('\n\n');
  return <View>
-  {!!thinkingText&&<ReasoningAccordion text={thinkingText}/>}
+  {showReasoning&&!!thinkingText&&<ReasoningAccordion text={thinkingText}/>}
   {groups.map((group,index)=>{
    const previous=groups[index-1];
    const tool=(item:Group|undefined)=>item?.kind==='toolGroup'||(item?.kind==='block'&&item.block?.type==='toolCall');
@@ -119,7 +119,7 @@ const stylesTheme=themed(({colors})=>StyleSheet.create({
 
 export const ModelContent=React.memo(Content,(before,after)=>{
  if(before.speakable!==after.speakable||before.bubbleText!==after.bubbleText||before.streaming!==after.streaming)return false;
- if(before.value!==after.value||before.showTools!==after.showTools||before.quietTools!==after.quietTools)return false;
+ if(before.value!==after.value||before.showTools!==after.showTools||before.showReasoning!==after.showReasoning||before.quietTools!==after.quietTools)return false;
  if(after.showTools===false)return true;
  if(before.results===after.results)return true;
  if(!Array.isArray(before.value))return true;

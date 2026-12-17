@@ -2,7 +2,7 @@ import React from 'react';
 jest.mock('react-native-reanimated',()=>({__esModule:true,default:{View:require('react-native').View}}));
 import Renderer,{act} from 'react-test-renderer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {FlatList,ScrollView,Modal,StyleSheet,View,Platform,KeyboardAvoidingView} from 'react-native';
+import {FlatList,Modal,StyleSheet,Platform,KeyboardAvoidingView} from 'react-native';
 import {SectionHeading,SectionActions,RoundAction,SectionAction} from '../components/section-ui';
 import {menuThemes} from '../menu-theme';
 const menuTheme=menuThemes.dark;
@@ -11,15 +11,17 @@ import {ModelPicker,type ModelOption} from '../components/model-picker';
 jest.mock('../components/ui/button',()=>({Button:require('react-native').Pressable}));
 jest.mock('@react-native-async-storage/async-storage',()=>{const values=new Map();return{getItem:jest.fn(async(key:string)=>values.get(key)??null),setItem:jest.fn(async(key:string,value:string)=>{values.set(key,value);}),clear:jest.fn(async()=>values.clear())};});
 jest.mock('react-native-safe-area-context',()=>({SafeAreaView:require('react-native').View}));
-jest.mock('lucide-react-native',()=>({Check:()=>null,Search:()=>null,Star:()=>null,X:()=>null}));
+jest.mock('lucide-react-native',()=>({Check:()=>null,ChevronDown:()=>null,ChevronUp:()=>null,Search:()=>null,Star:()=>null,X:()=>null}));
 const models:ModelOption[]=[{provider:'openai',modelId:'alpha',name:'Alpha',thinkingLevels:['off','medium']},{provider:'other',modelId:'soul',name:'Soul',thinkingLevels:['medium','high']}];
 const current={model:{provider:'openai',modelId:'alpha'},thinkingLevel:'medium'};
 const find=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(n=>n.props.accessibilityLabel===label&&typeof n.props.onPress==='function')[0];
 const radios=(tree:Renderer.ReactTestRenderer)=>tree.root.findAll(n=>n.props.accessibilityRole==='radio'&&n.props.accessibilityLabel?.startsWith('Select ')&&typeof n.props.onPress==='function');
+const openProviders=async(tree:Renderer.ReactTestRenderer)=>{await act(async()=>find(tree,'Filter by provider').props.onPress());};
+const openEffort=async(tree:Renderer.ReactTestRenderer)=>{await act(async()=>find(tree,'Thinking effort').props.onPress());};
 beforeEach(async()=>{await AsyncStorage.clear();});
 test('current model is highlighted in its row without duplicate summaries and all providers are visible initially',async()=>{
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={jest.fn()}/>);});
- expect(tree.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ')).not.toContain('Current model');expect(StyleSheet.flatten(find(tree,'Select Alpha (openai)').parent!.props.style).borderLeftColor).toBe(colors.accent);expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Alpha (openai)','Select Soul (other)']);
+ expect(tree.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ')).not.toContain('Current model');expect(StyleSheet.flatten(tree.root.findByProps({testID:'model-row-openai-alpha'}).props.style).backgroundColor).toBe(colors.selectedSurface);expect(find(tree,'Select Alpha (openai)').props.accessibilityState.checked).toBe(true);expect(find(tree,'Select Alpha (openai)').props.accessibilityHint).toBe('Currently applied model');expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Alpha (openai)','Select Soul (other)']);
  await act(async()=>tree.unmount());
 });
 test('favourite is saved, pinned before alphabetical models, and restored after remount',async()=>{
@@ -37,7 +39,7 @@ test('favourite is saved, pinned before alphabetical models, and restored after 
 test('selection preserves supported thinking and applies exact model identity',async()=>{
  const apply=jest.fn(async()=>{});let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={apply}/>);});
- await act(async()=>find(tree,'Select Soul (other)').props.onPress());await act(async()=>find(tree,'High thinking').props.onPress());await act(async()=>find(tree,'Apply model selection').props.onPress());
+ await act(async()=>find(tree,'Select Soul (other)').props.onPress());await openEffort(tree);await act(async()=>find(tree,'High thinking').props.onPress());await act(async()=>find(tree,'Apply model selection').props.onPress());
  expect(apply).toHaveBeenCalledWith({model:{provider:'other',modelId:'soul'},thinkingLevel:'high'});await act(async()=>tree.unmount());
 });
 test('failed favourite save is reported without pinning an unsaved choice',async()=>{
@@ -46,26 +48,36 @@ test('failed favourite save is reported without pinning an unsaved choice',async
  const fail=(AsyncStorage.setItem as jest.Mock).mockRejectedValueOnce(Error('Disk full'));
  await act(async()=>find(tree,'Favourite Soul (other)').props.onPress());expect(radios(tree)[0].props.accessibilityLabel).toBe('Select Alpha (openai)');expect(tree.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ')).toContain('Could not save favourites');fail.mockImplementation(original);await act(async()=>tree.unmount());
 });
-test('favourites obey search and provider filters without losing their saved identity',async()=>{
+test('favourites obey provider filter and global search across providers without losing saved identity',async()=>{
  await AsyncStorage.setItem('model-favorites:v1',JSON.stringify([JSON.stringify(['other','soul'])]));
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={jest.fn()}/>);});
+ await openProviders(tree);
  await act(async()=>find(tree,'openai').props.onPress());expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Alpha (openai)']);
- await act(async()=>find(tree,'All providers').props.onPress());
+ // Search spans all providers even while a provider filter is active.
  await act(async()=>tree.root.findAll(n=>n.props.accessibilityLabel==='Search models'&&typeof n.props.onChangeText==='function')[0].props.onChangeText('soul'));
- expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Soul (other)']);expect(await AsyncStorage.getItem('model-favorites:v1')).toContain('soul');await act(async()=>tree.unmount());
+ expect(tree.root.findByProps({testID:'global-search-hint'})).toBeDefined();
+ expect(find(tree,'Filter by provider')).toBeUndefined();
+ expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Soul (other)']);
+ await act(async()=>tree.root.findAll(n=>n.props.accessibilityLabel==='Search models'&&typeof n.props.onChangeText==='function')[0].props.onChangeText(''));
+ expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Alpha (openai)']);
+ await openProviders(tree);
+ await act(async()=>find(tree,'All providers').props.onPress());
+ expect(radios(tree).map(n=>n.props.accessibilityLabel)).toEqual(['Select Soul (other)','Select Alpha (openai)']);
+ expect(await AsyncStorage.getItem('model-favorites:v1')).toContain('soul');await act(async()=>tree.unmount());
 });
 
 // Read text once from the native leaves, including mixed provider/status captions.
 const textContent=(node:Renderer.ReactTestInstance):string=>node.children.map(child=>typeof child==='string'?child:textContent(child)).join(' ');
 
-test('thinking choices scroll sideways in a compact panel while Apply stays in a persistent bottom footer, never in the catalog footer',async()=>{
- const catalog=[...models,...Array.from({length:80},(_,i)=>({provider:'other',modelId:`extra-${i}`,name:`Extra ${i}`,thinkingLevels:['medium']}))];
+test('thinking effort and provider selectors stay compact and bounded while Apply stays in a persistent bottom footer, never in the catalog footer',async()=>{
+ const catalog=[...models,...Array.from({length:80},(_,i)=>({provider:`provider-${i%12}`,modelId:`extra-${i}`,name:`Extra ${i}`,thinkingLevels:['medium']}))];
  let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={catalog} current={current} onClose={()=>{}} onApply={jest.fn()}/>);});
  const list=tree.root.findByType(FlatList);
  const panel=tree.root.findByProps({testID:'selected-model-panel'});
  const controls=tree.root.findByProps({testID:'selected-model-controls'});
- const strip=tree.root.findByProps({testID:'thinking-level-strip'});expect(strip.props.horizontal).toBe(true);expect(StyleSheet.flatten(strip.props.contentContainerStyle).flexWrap).toBeUndefined();
+ const effortTrigger=tree.root.findByProps({testID:'thinking-effort-trigger'});
+ expect(effortTrigger.props.accessibilityValue).toEqual({text:'Medium'});
  expect(list.props.data).toHaveLength(catalog.length);
  expect(StyleSheet.flatten(list.props.style)).toMatchObject({flex:1,minHeight:0});
  expect(tree.root.findByType(SectionHeading).props.children).toBeUndefined();
@@ -92,12 +104,20 @@ test('thinking choices scroll sideways in a compact panel while Apply stays in a
  expect(textContent(controls)).not.toContain('Alpha');
  expect(StyleSheet.flatten(tree.root.findByProps({testID:'section-footer'}).props.style)).toMatchObject({backgroundColor:'transparent',borderTopWidth:0});
 
- for(const label of ['All providers','openai','Off thinking','Medium thinking']){
-  const chip=StyleSheet.flatten(find(tree,label).props.style);
-  expect(chip.minHeight).toBeGreaterThanOrEqual(48);
-  expect(chip.minWidth).toBeGreaterThanOrEqual(48);
-  expect(chip.height).toBe('auto');
- }
+ // Expanded provider list is bounded in height and scrollable so many providers never displace catalog/footer.
+ await openProviders(tree);
+ const providerList=tree.root.findByProps({testID:'provider-selector-list'});
+ const providerListStyle=StyleSheet.flatten(providerList.props.style);
+ expect(typeof providerListStyle.maxHeight).toBe('number');
+ expect(providerListStyle.maxHeight).toBeGreaterThanOrEqual(120);
+ expect(providerListStyle.maxHeight).toBeLessThanOrEqual(240);
+ expect(tree.root.findByProps({testID:'provider-selector-scroll'}).props.keyboardShouldPersistTaps).toBe('handled');
+ expect(StyleSheet.flatten(find(tree,'All providers').props.style).minHeight).toBeGreaterThanOrEqual(48);
+ expect(StyleSheet.flatten(find(tree,'openai').props.style).minHeight).toBeGreaterThanOrEqual(48);
+ await openEffort(tree);
+ expect(tree.root.findAllByProps({testID:'provider-selector-list'})).toHaveLength(0);
+ expect(StyleSheet.flatten(find(tree,'Off thinking').props.style).minHeight).toBeGreaterThanOrEqual(48);
+ expect(StyleSheet.flatten(find(tree,'Medium thinking').props.style).minHeight).toBeGreaterThanOrEqual(48);
  expect(StyleSheet.flatten(find(tree,'Apply model selection').props.style)).toMatchObject({height:'auto',minHeight:48});
  await act(async()=>tree.unmount());
 });
@@ -106,18 +126,19 @@ test('staged model and effort stay reachable through an empty search without cha
  const apply=jest.fn(async()=>{});let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={apply}/>);});
  await act(async()=>find(tree,'Select Soul (other)').props.onPress());
+ await openEffort(tree);
  await act(async()=>find(tree,'High thinking').props.onPress());
  expect(find(tree,'Select Alpha (openai)').props.accessibilityState.checked).toBe(false);
  expect(find(tree,'Select Soul (other)').props.accessibilityState.checked).toBe(true);
- expect(find(tree,'High thinking').props.accessibilityState.checked).toBe(true);
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'High'});
  expect(tree.root.findByType(ModelPicker).props.current).toEqual(current);
  expect(find(tree,'Select Alpha (openai)').props.accessibilityHint).toBe('Currently applied model');
  const controls=tree.root.findByProps({testID:'selected-model-controls'});
- expect(find(tree,'High thinking').props.accessibilityState.checked).toBe(true);
  expect(textContent(controls)).not.toContain('Changes not applied');
  await act(async()=>tree.root.findAll(n=>n.props.accessibilityLabel==='Search models'&&typeof n.props.onChangeText==='function')[0].props.onChangeText('no matching model'));
  expect(radios(tree)).toHaveLength(0);
- expect(find(tree,'High thinking').props.accessibilityState.checked).toBe(true);
+ expect(textContent(tree.root.findByProps({testID:'filtered-model-selection'}))).toContain('Soul');
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'High'});
  expect(find(tree,'Apply model selection').props.disabled).toBe(false);
  expect(apply).not.toHaveBeenCalled();
  await act(async()=>find(tree,'Apply model selection').props.onPress());
@@ -136,6 +157,7 @@ test('closing without Apply discards staged changes on reopen',async()=>{
  const props={models,current,onClose:close,onApply:apply};
  await act(async()=>{tree=Renderer.create(<ModelPicker visible {...props}/>);});
  await act(async()=>find(tree,'Select Soul (other)').props.onPress());
+ await openEffort(tree);
  await act(async()=>find(tree,'High thinking').props.onPress());
  await act(async()=>tree.root.findByType(Modal).props.onRequestClose());
  expect(close).toHaveBeenCalledTimes(1);
@@ -143,33 +165,37 @@ test('closing without Apply discards staged changes on reopen',async()=>{
  await act(async()=>tree.update(<ModelPicker visible={false} {...props}/>));
  await act(async()=>tree.update(<ModelPicker visible {...props}/>));
  expect(find(tree,'Select Alpha (openai)').props.accessibilityState.checked).toBe(true);
- expect(find(tree,'Medium thinking').props.accessibilityState.checked).toBe(true);
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Medium'});
  expect(tree.root.findAllByProps({testID:'current-model-summary'})).toHaveLength(0);
  await act(async()=>tree.unmount());
 });
 
-test('effort-only edits are marked pending and unsupported effort resets when choosing another model',async()=>{
+test('effort-only edits are staged and unsupported effort resets when choosing another model',async()=>{
  let tree!:Renderer.ReactTestRenderer;const apply=jest.fn(async()=>{});
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={apply}/>);});
+ await openEffort(tree);
  await act(async()=>find(tree,'Off thinking').props.onPress());
- expect(find(tree,'Off thinking').props.accessibilityState.checked).toBe(true);
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Off'});
  await act(async()=>find(tree,'Select Soul (other)').props.onPress());
- expect(find(tree,'Medium thinking').props.accessibilityState.checked).toBe(true);
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Medium'});
+ await openEffort(tree);
  expect(tree.root.findAll(n=>n.props.accessibilityLabel==='Off thinking')).toHaveLength(0);
+ expect(find(tree,'Medium thinking').props.accessibilityState.checked).toBe(true);
  expect(apply).not.toHaveBeenCalled();
  await act(async()=>tree.unmount());
 });
 
-test('failed Apply retains the staged choice and exposes a retry beside the effort controls',async()=>{
+test('failed Apply retains the staged choice and allows retrying from Apply',async()=>{
  const apply=jest.fn().mockRejectedValueOnce(Error('Server rejected selection')).mockResolvedValueOnce(undefined);
  let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={apply}/>);});
  await act(async()=>find(tree,'Select Soul (other)').props.onPress());
+ await openEffort(tree);
  await act(async()=>find(tree,'High thinking').props.onPress());
  await act(async()=>find(tree,'Apply model selection').props.onPress());
  expect(textContent(tree.root.findByProps({testID:'selected-model-controls'}))).toContain('Server rejected selection');
  expect(tree.root.findByType(ModelPicker).props.current).toEqual(current);
- expect(find(tree,'High thinking').props.accessibilityState.checked).toBe(true);
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'High'});
  expect(find(tree,'Apply model selection').props.disabled).toBe(false);
  await act(async()=>find(tree,'Apply model selection').props.onPress());
  expect(apply).toHaveBeenCalledTimes(2);
@@ -182,7 +208,7 @@ test('Apply locks editing and dismissal while the authoritative callback is pend
  let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={close} onApply={apply}/>);});
  await act(async()=>find(tree,'Apply model selection').props.onPress());
- for(const label of ['Apply model selection','Medium thinking','Select Soul (other)','openai'])expect(find(tree,label).props.disabled).toBe(true);
+ for(const label of ['Apply model selection','Thinking effort','Select Soul (other)','Filter by provider'])expect(find(tree,label).props.disabled).toBe(true);
  await act(async()=>tree.root.findByType(Modal).props.onRequestClose());
  expect(close).not.toHaveBeenCalled();
  await act(async()=>finish());
@@ -191,7 +217,7 @@ test('Apply locks editing and dismissal while the authoritative callback is pend
 });
 
 
-test('model modal keeps Cancel left and Apply right with a persistent search and unboxed summaries and rows',async()=>{
+test('model modal keeps Cancel left and Apply right with a persistent search, compact selectors and flat rows',async()=>{
  const close=jest.fn();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={close} onApply={jest.fn()}/>);});
  try{
@@ -208,12 +234,11 @@ test('model modal keeps Cancel left and Apply right with a persistent search and
   expect(tree.root.findByType(FlatList).findAllByProps({testID:'model-search-header'})).toHaveLength(0);
   expect(searchHeader.findAllByProps({testID:'current-model-summary'})).toHaveLength(0);
   expect(tree.root.findAllByProps({testID:'current-model-summary'})).toHaveLength(0);
-  expect(StyleSheet.flatten(find(tree,'Select Alpha (openai)').parent!.props.style).borderLeftColor).toBe(colors.accent);
-  expect(StyleSheet.flatten(find(tree,'openai').props.style)).toMatchObject({borderRadius:999,minHeight:48});
-  expect(StyleSheet.flatten(find(tree,'openai').props.style).borderWidth).toBe(1);
-  for(const label of ['All providers','Medium thinking'])expect(StyleSheet.flatten(find(tree,label).props.style)).toMatchObject({borderRadius:999,backgroundColor:colors.selectedSurface});
-  expect(StyleSheet.flatten(find(tree,'Apply model selection').props.style)).toMatchObject({borderRadius:999,borderWidth:1,borderColor:colors.foreground,backgroundColor:colors.surface});
-  const plainRow=find(tree,'Select Soul (other)').parent!;
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'model-row-openai-alpha'}).props.style).backgroundColor).toBe(colors.selectedSurface);
+  expect(StyleSheet.flatten(find(tree,'Filter by provider').props.style)).toMatchObject({borderRadius:12,minHeight:48});
+  expect(StyleSheet.flatten(find(tree,'Thinking effort').props.style)).toMatchObject({borderRadius:12,minHeight:48});
+  expect(StyleSheet.flatten(find(tree,'Apply model selection').props.style)).toMatchObject({borderRadius:12,borderColor:colors.accent,backgroundColor:colors.accent});
+  const plainRow=tree.root.findByProps({testID:'model-row-other-soul'});
   expect(StyleSheet.flatten(plainRow.props.style).borderWidth).toBeUndefined();
   await act(async()=>find(tree,'Close model selection').props.onPress());expect(close).toHaveBeenCalledTimes(1);
  }finally{await act(async()=>tree.unmount());}
@@ -249,24 +274,28 @@ test('model search stays next to its heading and does not remount or lose a draf
  expect(header.findByType(AppTextInput)).toBe(input);
  expect(input.props.value).toBe('nothing matches');expect(input.props.typography).toBe('ui');
  expect(radios(tree)).toHaveLength(0);
- expect(find(tree,'Medium thinking').props.accessibilityState.checked).toBe(true);
+ expect(textContent(tree.root.findByProps({testID:'filtered-model-selection'}))).toContain('Soul');
+ expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Medium'});
  expect(tree.root.findAllByType(AppText).every(node=>node.props.typography==='ui')).toBe(true);
  expect(apply).not.toHaveBeenCalled();
  await act(async()=>tree.unmount());
 });
 
-test('the applied model stays marked while a different model is staged, and the effort strip keeps the chosen level visible',async()=>{
+test('the applied model stays marked while a different model is staged, and effort selector shows the chosen level',async()=>{
  let tree!:Renderer.ReactTestRenderer;const apply=jest.fn();
  await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={apply}/>);});
  try{
-  const list=tree.root.findByType(FlatList),strip=tree.root.findByProps({testID:'thinking-level-strip'}),scroll=jest.spyOn(strip.instance,'scrollTo').mockImplementation(()=>{});
-  act(()=>find(tree,'Medium thinking').props.onLayout({nativeEvent:{layout:{x:240}}}));expect(scroll).toHaveBeenLastCalledWith({x:232,animated:false});scroll.mockClear();
-  act(()=>find(tree,'Off thinking').props.onLayout({nativeEvent:{layout:{x:0}}}));expect(scroll).not.toHaveBeenCalled();
-  act(()=>find(tree,'Select Soul (other)').props.onPress());
-  expect(StyleSheet.flatten(find(tree,'Select Alpha (openai)').parent!.props.style).borderLeftColor).toBe(colors.accent);
+  const list=tree.root.findByType(FlatList);
+  expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Medium'});
+  await openEffort(tree);
+  await act(async()=>find(tree,'Off thinking').props.onPress());
+  expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Off'});
+  await act(async()=>find(tree,'Select Soul (other)').props.onPress());
+  expect(tree.root.findByProps({testID:'model-applied-openai-alpha'})).toBeDefined();
   expect(find(tree,'Select Alpha (openai)').props.accessibilityState.checked).toBe(false);expect(find(tree,'Select Soul (other)').props.accessibilityState.checked).toBe(true);
   expect(find(tree,'Select Alpha (openai)').props.accessibilityHint).toBe('Currently applied model');
-  expect(tree.root.findByType(FlatList)===list).toBe(true);expect(tree.root.findByProps({testID:'thinking-level-strip'})===strip).toBe(true);expect(apply).not.toHaveBeenCalled();
+  expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Medium'});
+  expect(tree.root.findByType(FlatList)===list).toBe(true);expect(apply).not.toHaveBeenCalled();
  }finally{await act(async()=>tree.unmount());}
 });
 
@@ -280,23 +309,121 @@ test.each(['light','dark'] as const)('%s catalog groups keep inset dividers, ind
  await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens[scheme]}><ModelPicker visible models={catalog} current={current} onClose={()=>{}} onApply={apply}/></ThemeContext.Provider>);});
  try{
   const row=(id:string)=>StyleSheet.flatten(tree.root.findByProps({testID:`model-row-${id}`}).props.style);
-  expect(row('other-soul')).toMatchObject({backgroundColor:menuTheme.colors.panel,borderTopLeftRadius:24,borderBottomLeftRadius:24});
-  expect(row('openai-alpha').borderTopLeftRadius).toBe(24);expect(row('openai-alpha').borderBottomLeftRadius).toBeUndefined();
-  expect(row('openai-zeta').borderBottomLeftRadius).toBe(24);expect(row('openai-zeta').borderTopLeftRadius).toBeUndefined();
+  expect(row('other-soul')).toMatchObject({backgroundColor:menuTheme.colors.panel,borderTopLeftRadius:16,borderBottomLeftRadius:16});
+  expect(row('openai-alpha').borderTopLeftRadius).toBe(16);expect(row('openai-alpha').borderBottomLeftRadius).toBeUndefined();
+  expect(row('openai-zeta').borderBottomLeftRadius).toBe(16);expect(row('openai-zeta').borderTopLeftRadius).toBeUndefined();
   const dividers=tree.root.findAll(node=>node.props.testID==='model-row-separator'&&typeof node.type==='string');expect(dividers).toHaveLength(1);
-  expect(StyleSheet.flatten(dividers[0].props.style)).toMatchObject({left:16,right:16,height:StyleSheet.hairlineWidth});
+  expect(StyleSheet.flatten(dividers[0].props.style)).toMatchObject({left:14,right:14,height:StyleSheet.hairlineWidth});
   expect(find(tree,'Select Unavailable provider model (hidden)')).toBeUndefined();
   expect(StyleSheet.flatten(find(tree,'Unfavourite Soul (other)').props.style)).toMatchObject({minWidth:48,minHeight:48});
   expect(StyleSheet.flatten(find(tree,'Unfavourite Soul (other)').props.style).borderWidth).toBeUndefined();
   await act(async()=>find(tree,`Select ${longName} (openai)`).props.onPress());
   expect(find(tree,`Select ${longName} (openai)`).props.accessibilityState.checked).toBe(true);
   expect(row('openai-zeta').backgroundColor).toBe(menuTheme.colors.selectedSurface);
-  expect(row('openai-alpha').borderLeftColor).toBe(menuTheme.colors.accent);
+  expect(tree.root.findByProps({testID:'model-applied-openai-alpha'})).toBeDefined();
   expect(find(tree,'Select Alpha (openai)').props.accessibilityHint).toBe('Currently applied model');
   expect(find(tree,'Unfavourite Soul (other)').props.accessibilityState.selected).toBe(true);
   const title=tree.root.findAllByType(AppText).find(node=>node.props.children===longName)!;
   expect(title.props.numberOfLines).toBeUndefined();expect(title.props.allowFontScaling).not.toBe(false);
-  expect(StyleSheet.flatten(title.props.style)).toMatchObject({fontSize:16,lineHeight:24,flexShrink:1});
+  expect(StyleSheet.flatten(title.props.style)).toMatchObject({fontSize:15,lineHeight:22,flexShrink:1});
   expect(apply).not.toHaveBeenCalled();
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('model picker shows provider counts, search result count, and one-tap Clear search recovery',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<ModelPicker visible models={models} current={current} onClose={()=>{}} onApply={jest.fn()}/>);});
+ try{
+  await openProviders(tree);
+  expect(textContent(tree.root.findByProps({testID:'provider-selector-list'}))).toContain('All providers 2');
+  expect(textContent(tree.root.findByProps({testID:'provider-selector-list'}))).toContain('openai 1');
+  await openProviders(tree);
+
+  const search=tree.root.findAll(n=>n.props.accessibilityLabel==='Search models'&&typeof n.props.onChangeText==='function')[0];
+  await act(async()=>search.props.onChangeText('soul'));
+  expect(textContent(tree.root.findByProps({testID:'model-search-count'}))).toBe('1 model');
+
+  await act(async()=>search.props.onChangeText('no-such-model'));
+  expect(radios(tree)).toHaveLength(0);
+  const clearBtn=find(tree,'Clear model search');
+  expect(clearBtn).toBeDefined();
+  expect(StyleSheet.flatten(clearBtn.props.style).minHeight).toBeGreaterThanOrEqual(48);
+  await act(async()=>clearBtn.props.onPress());
+  expect(radios(tree)).toHaveLength(2);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('external runtime model picker supports opaque IDs, custom thinking labels, zero-effort models, CLI default, and error retry',async()=>{
+ const externalModels=[
+  {provider:'agy',modelId:'__default__',name:'CLI default',available:true,thinkingLevels:[],isDefaultOption:true},
+  {provider:'agy',modelId:'gemini-4-neon',name:'Gemini 4 Neon',available:true,thinkingLevels:['low','medium','high','xhigh'],thinkingLabels:{low:'Low',medium:'Medium',high:'High',xhigh:'Extra'},defaultThinkingLevel:'high'},
+  {provider:'agy',modelId:'gemini-pro-orchestrator-neon',name:'Orchestrator (Neon)',available:true,thinkingLevels:[]},
+ ];
+ const apply=jest.fn(async()=>{});
+ const close=jest.fn();
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{
+  tree=Renderer.create(
+   <ModelPicker
+    visible
+    title="AGY model"
+    showFavorites={false}
+    models={externalModels}
+    current={{model:{provider:'agy',modelId:'__default__'}}}
+    onClose={close}
+    onApply={apply}
+   />,
+  );
+ });
+ try{
+  // Selecting Gemini 4 Neon picks its model-specific default (high) and exposes AGY's Extra label
+  await act(async()=>find(tree,'Select Gemini 4 Neon (agy)').props.onPress());
+  expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'High'});
+  await openEffort(tree);
+  await act(async()=>find(tree,'Extra thinking').props.onPress());
+  expect(find(tree,'Thinking effort').props.accessibilityValue).toEqual({text:'Extra'});
+  await act(async()=>find(tree,'Apply model selection').props.onPress());
+  expect(apply).toHaveBeenCalledWith({model:{provider:'agy',modelId:'gemini-4-neon'},thinkingLevel:'xhigh'});
+
+  // Selecting Orchestrator (no thinking levels) hides thinking selector and keeps Apply enabled
+  apply.mockClear();
+  await act(async()=>find(tree,'Select Orchestrator (Neon) (agy)').props.onPress());
+  expect(find(tree,'Thinking effort')).toBeUndefined();
+  expect(find(tree,'Apply model selection').props.disabled).toBe(false);
+  await act(async()=>find(tree,'Apply model selection').props.onPress());
+  expect(apply).toHaveBeenCalledWith({model:{provider:'agy',modelId:'gemini-pro-orchestrator-neon'}});
+
+  // Selecting CLI default resets model/thinking to undefined
+  apply.mockClear();
+  await act(async()=>find(tree,'Select CLI default').props.onPress());
+  await act(async()=>find(tree,'Apply model selection').props.onPress());
+  expect(apply).toHaveBeenCalledWith({model:undefined,thinkingLevel:undefined});
+
+  // Cancel leaves selection intact and calls onClose
+  apply.mockClear();
+  await act(async()=>find(tree,'Close model selection').props.onPress());
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(apply).not.toHaveBeenCalled();
+
+  // Error + Retry state when external catalog fails to load
+  const retry=jest.fn();
+  await act(async()=>{
+   tree.update(
+    <ModelPicker
+     visible
+     title="AGY model"
+     showFavorites={false}
+     models={[]}
+     loadError="Could not read AGY models"
+     onRetry={retry}
+     current={{}}
+     onClose={close}
+     onApply={apply}
+    />,
+   );
+  });
+  expect(textContent(tree.root)).toContain('Could not read AGY models');
+  await act(async()=>find(tree,'Retry loading models').props.onPress());
+  expect(retry).toHaveBeenCalledTimes(1);
  }finally{await act(async()=>tree.unmount());}
 });

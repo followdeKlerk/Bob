@@ -17,7 +17,7 @@ jest.mock('react-native-reanimated',()=>({
  useAnimatedStyle:(read:any)=>new Proxy({},{get:(_target,key)=>read()[key],ownKeys:()=>Reflect.ownKeys(read()),getOwnPropertyDescriptor:()=>({enumerable:true,configurable:true})}),
 }));
 import {useFrameCallback} from 'react-native-reanimated';
-const actions={onCamera:jest.fn(),onGallery:jest.fn(),onFiles:jest.fn(),onDrawing:jest.fn(),onModel:jest.fn(),onMore:jest.fn()};
+const actions={onCamera:jest.fn(),onGallery:jest.fn(),onFiles:jest.fn(),onDrawing:jest.fn(),onNavigate:jest.fn()};
 afterEach(()=>jest.restoreAllMocks());
 
 test.each([
@@ -44,20 +44,20 @@ test.each([true,false])('native placement follows composer on UI frames without 
  const render=(revision:number)=><PlusMenuPlacement anchor={anchor} revision={revision}><Rows/></PlusMenuPlacement>;
  let tree!:Renderer.ReactTestRenderer;await act(async()=>{tree=Renderer.create(render(280));});
  const placement=()=>tree.root.findAllByProps({testID:'plus-menu-placement'}).at(-1)!;
- const row=tree.root.findAll(node=>node.props.accessibilityLabel==='More'&&typeof node.props.onPress==='function')[0];
+ const row=tree.root.findAll(node=>node.props.accessibilityLabel==='Notes'&&typeof node.props.onPress==='function')[0];
  expect(enabled).toBe(true);expect(timing).toHaveBeenCalledTimes(motion?1:0);
  expect(StyleSheet.flatten(placement().props.style)).toMatchObject({maxHeight:0,opacity:0});
  const count=renders;
  for(const nextY of [224,200,180,192,224]){
   anchorY=nextY;act(()=>tick());
   expect(StyleSheet.flatten(placement().props.style)).toMatchObject(plusMenuPlacement(24,hostHeight,nextY)!);
-  expect(renders).toBe(count);expect(tree.root.findAll(node=>node.props.accessibilityLabel==='More'&&typeof node.props.onPress==='function')[0]).toBe(row);
+  expect(renders).toBe(count);expect(tree.root.findAll(node=>node.props.accessibilityLabel==='Notes'&&typeof node.props.onPress==='function')[0]).toBe(row);
  }
  // Large-text rows are not truncated or pinned outside the measured viewport:
- // the bounded scroll container retains the final, always-enabled More action.
+ // the bounded scroll container retains the final, always-enabled Notes shortcut.
  const scroll=tree.root.findByType(ScrollView);
  expect(scroll.props).toMatchObject({keyboardShouldPersistTaps:'always',keyboardDismissMode:'none',showsVerticalScrollIndicator:true});
- act(()=>row.props.onPress());expect(actions.onMore).toHaveBeenCalled();
+ act(()=>row.props.onPress());expect(actions.onNavigate).toHaveBeenCalledWith('Notes');
  expect(StyleSheet.flatten(placement().props.style).maxHeight).toBe(186);
  hostHeight=220;act(()=>tick());expect(StyleSheet.flatten(placement().props.style)).toMatchObject({bottom:26,maxHeight:186});
  await act(async()=>tree.update(render(0))); // settled JS keyboard event, no actual movement

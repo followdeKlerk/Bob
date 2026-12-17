@@ -1,7 +1,6 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Appearance,NativeModules,Platform,View,useColorScheme} from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {nativewindVariables} from './theme-variables';
 import {startupRead} from './startup-recovery';
 import {StartupRecovery} from './components/startup-recovery';
 import {recordAppEvent} from './app-diagnostics';

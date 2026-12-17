@@ -77,7 +77,9 @@ function reconcile(){
  }
 }
 const permissionNames=()=>[PermissionsAndroid.PERMISSIONS.READ_CALENDAR,PermissionsAndroid.PERMISSIONS.WRITE_CALENDAR,PermissionsAndroid.PERMISSIONS.READ_CONTACTS,PermissionsAndroid.PERMISSIONS.CAMERA];
-type State={enabled:boolean;busy:boolean;error:string;permissions:string};
+export type PhonePermissionDetail={calendar:boolean;contacts:boolean;camera:boolean};
+export type PhoneAvailabilityState='off'|'acknowledged'|'unconfirmed';
+type State={enabled:boolean;busy:boolean;error:string;permissions:string;permissionDetail?:PhonePermissionDetail;availability?:PhoneAvailabilityState};
 type Scope={key:string;identity:object;backend:PhoneToolsBackend;chat?:number;alive:boolean;active:boolean;enabled:boolean;available:boolean;disablePending:boolean;version:number;busy:boolean;controllers:Set<AbortController>;publish:(patch:Partial<State>)=>void};
 
 export function usePhoneTools({backend,chat,requests,request}:Options){
@@ -95,16 +97,17 @@ export function usePhoneTools({backend,chat,requests,request}:Options){
  function cancel(s:Scope){s.available=false;s.version++;for(const controller of s.controllers)controller.abort();s.controllers.clear();}
  async function availability(s:Scope,enabled:boolean){
   const controller=new AbortController(),id=backendKey(s.backend),version=s.version;
-  if(enabled)s.controllers.add(controller);else s.available=false;
+  if(enabled)s.controllers.add(controller);else{s.available=false;s.publish({availability:'off'});}
   const operation=(availabilityTails.get(id)??Promise.resolve()).then(async()=>{
    if(enabled&&(!foreground(s)||!s.enabled||version!==s.version||controller.signal.aborted))return;
    try{
     const response=await boundedRequest(api.current,'phone-tools/availability',{enabled},s.backend,controller);
     if(enabled&&foreground(s)&&s.enabled&&version===s.version&&!controller.signal.aborted){
      s.available=response?.enabled===true;
+     s.publish({availability:s.available?'acknowledged':'unconfirmed'});
      if(s.available)void dispatch(s);else s.publish({error:'Backend did not acknowledge phone availability. Refresh to retry.'});
     }
-   }catch{if(enabled&&foreground(s))s.publish({error:'Could not report phone availability. Reopen settings or refresh to retry.'});}
+   }catch{if(enabled&&foreground(s))s.publish({availability:'unconfirmed',error:'Could not report phone availability. Reopen settings or refresh to retry.'});}
    finally{s.controllers.delete(controller);}
   });
   availabilityTails.set(id,operation);
@@ -116,8 +119,11 @@ export function usePhoneTools({backend,chat,requests,request}:Options){
   if(!foreground(s)||version!==s.version)return;
   const missing=names.filter((_,index)=>!current[index]);
   const decisions=ask&&missing.length?await PermissionsAndroid.requestMultiple(missing):undefined;
-  const granted=names.filter((name,index)=>current[index]||decisions?.[name]==='granted').length;
-  if(foreground(s)&&version===s.version)s.publish({permissions:granted===names.length?'Calendar, contacts and camera allowed':`${granted}/${names.length} permissions allowed; other tools remain available`});
+  const allowed=names.map((name,index)=>current[index]||decisions?.[name]==='granted');
+  const permissionDetail:PhonePermissionDetail={calendar:allowed[0]&&allowed[1],contacts:allowed[2],camera:allowed[3]};
+  const groups=[permissionDetail.calendar,permissionDetail.contacts,permissionDetail.camera];
+  const granted=groups.filter(Boolean).length;
+  if(foreground(s)&&version===s.version)s.publish({permissionDetail,permissions:granted===groups.length?'Calendar, contacts and camera allowed':`${granted}/${groups.length} permissions allowed; other tools remain available`});
  }
  async function dispatch(s:Scope){
   if(!foreground(s)||!s.enabled||!s.available||disabledBackends.has(backendKey(s.backend))||s.busy||!Number.isSafeInteger(s.chat)||(s.chat??0)<=0)return;
@@ -162,9 +168,9 @@ export function usePhoneTools({backend,chat,requests,request}:Options){
   finally{if(valid(s)&&version===s.version){s.publish({busy:false});void dispatch(s);}}
  }
  useEffect(()=>{
-  if(!backend||!supported()){setView({key,enabled:false,busy:false,error:'',permissions:'Not available'});return;}
+  if(!backend||!supported()){setView({key,enabled:false,busy:false,error:'',permissions:'Not available',permissionDetail:undefined,availability:'off'});return;}
   const s:Scope={key,identity:renderIdentity,backend:{...backend},chat,alive:true,active:AppState.currentState==='active',enabled:false,available:false,disablePending:false,version:0,busy:false,controllers:new Set(),publish:patch=>{if(valid(s))setView(old=>({...old,...patch,key}));}};
-  scope.current=s;s.publish({enabled:false,busy:false,error:'',permissions:'Not checked'});
+  scope.current=s;s.publish({enabled:false,busy:false,error:'',permissions:'Not checked',permissionDetail:undefined,availability:'off'});
   void refreshScope(s);reconcile();
   const listener=AppState.addEventListener('change',state=>{
    s.active=state==='active';
@@ -196,7 +202,7 @@ export function usePhoneTools({backend,chat,requests,request}:Options){
  }
  async function refresh(){const s=scope.current;if(s&&s.identity===renderIdentity&&supported()){await refreshScope(s);if(foreground(s))reconcile();}}
  async function requestPermissions(){const s=scope.current;if(!s||s.identity!==renderIdentity||!foreground(s)||s.busy)return;s.busy=true;const version=s.version;s.publish({busy:true,error:''});try{await permissions(s,true);}catch{if(valid(s)&&version===s.version)s.publish({error:'Could not request Android permissions.'});}finally{if(valid(s)&&version===s.version){s.busy=false;s.publish({busy:false});void dispatch(s);}}}
- const current=view.key===key?view:{enabled:false,busy:false,error:'',permissions:'Not checked'};
- return {enabled:current.enabled,busy:current.busy,error:current.error,permissions:current.permissions,supported:supported(),toggle,refresh,requestPermissions};
+ const current=view.key===key?view:{enabled:false,busy:false,error:'',permissions:'Not checked',permissionDetail:undefined,availability:'off' as const};
+ return {enabled:current.enabled,busy:current.busy,error:current.error,permissions:current.permissions,permissionDetail:current.permissionDetail,availability:current.availability,supported:supported(),toggle,refresh,requestPermissions};
 }
-export type PhoneToolsState=ReturnType<typeof usePhoneTools>;
+export type PhoneToolsState={enabled:boolean;busy:boolean;error:string;permissions:string;permissionDetail?:PhonePermissionDetail;availability?:PhoneAvailabilityState;supported:boolean;toggle:()=>Promise<void>;refresh:()=>Promise<void>;requestPermissions:()=>Promise<void>};

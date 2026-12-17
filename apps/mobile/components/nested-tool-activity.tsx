@@ -39,7 +39,7 @@ export function NestedToolActivity({activity}:{activity:Activity}){
   {all&&activity.rows.length>4&&<Pressable accessibilityRole="button" accessibilityLabel="Fewer nested tool calls" onPress={()=>setAll(false)} style={styles.more}><Text style={styles.text}>Show fewer branches</Text></Pressable>}
  </View>;
 }
-const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
+const stylesTheme=themed(({colors})=>StyleSheet.create({
  container:{marginLeft:7,paddingLeft:13,borderLeftWidth:1,borderLeftColor:colors.border},
  branch:{minWidth:0},
  details:{paddingLeft:21,paddingBottom:10,gap:6},

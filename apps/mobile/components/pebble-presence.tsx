@@ -10,12 +10,13 @@ import {HelperSatellites,type PresenceHelper} from './helper-satellites';
 
 /** Only the current observed lifecycle label belongs here, never invented
  * narration, private reasoning or timed filler. */
-export function PebblePresence({active,scope,activity,identity,helpers=[]}:{helpers?:PresenceHelper[];identity?:AgentIdentity & {builtin?:boolean};active:boolean;scope:string;activity:ComposerActivity}) {
+export function PebblePresence({active,scope,activity,identity,helpers=[],hideSpeech=false}:{helpers?:PresenceHelper[];identity?:AgentIdentity & {builtin?:boolean};active:boolean;scope:string;activity:ComposerActivity;hideSpeech?:boolean}) {
  const {colors}=useTheme();
  const {phase,text}=activity;
  const helping=active&&helpers.length>0;
  // Idle stays silent; connection failures remain visible even without a run.
- const visible=active&&phase!=='idle'&&phase!=='connecting'&&phase!=='sending';
+ // When the composer work pill already owns the status label, hide duplicate speech text.
+ const visible=active&&!hideSpeech&&phase!=='idle'&&phase!=='connecting'&&phase!=='sending';
  // Reserve helper clearance above the existing portrait lane: its size and
  // distance from the composer never change. Heading measurement keeps transcript
  // controls above the fan; wrapping factual text stays to its right.

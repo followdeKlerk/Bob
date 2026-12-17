@@ -174,3 +174,32 @@ test.each([colors,lightColors])('shared card, field and semantic ink tokens rema
  for(const field of [chrome.control,chrome.input])expect(field).toMatchObject({minHeight:48,borderRadius:menuRadii.control});
  expect(palette.danger).not.toBe(palette.destructive);
 });
+
+test('scoped chat palettes are neutral (no bright pink) and satisfy WCAG AA contrast for owner, muted and floating surfaces',()=>{
+ const {chatPalettes}=require('../chat-theme');
+ const {darkColors,lightColors}=require('../theme-tokens');
+ const rgb=(hex:string)=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
+ const saturation=(hex:string)=>{const [r,g,b]=rgb(hex).map(v=>v/255),max=Math.max(r,g,b),min=Math.min(r,g,b);return max===0?0:(max-min)/max;};
+ const lum=(hex:string)=>rgb(hex).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
+ const contrast=(a:string,b:string)=>{const [lo,hi]=[lum(a),lum(b)].sort((x,y)=>x-y);return(hi+.05)/(lo+.05);};
+ expect(chatPalettes.light.canvas).toBe(lightColors.background);
+ expect(chatPalettes.light.floatingSurface).toBe(lightColors.panel);
+ expect(chatPalettes.light.ownerBubble).toBe(lightColors.ownerBubble);
+ expect(chatPalettes.dark.ownerBubble).toBe(darkColors.ownerBubble);
+ expect(chatPalettes.light.sendBackground).toBe(lightColors.accent);
+ expect(chatPalettes.dark.sendBackground).toBe(darkColors.accent);
+ for(const scheme of ['light','dark'] as const){
+  const p=chatPalettes[scheme];
+  for(const color of [p.ownerBubble,p.sendBackground,p.ownerInk,p.sendInk]){
+   expect(color.toLowerCase()).not.toBe('#eb57c3');
+   expect(saturation(color)).toBeLessThan(0.25);
+  }
+  expect(contrast(p.ownerInk,p.ownerBubble)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(p.ownerMuted,p.ownerBubble)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(p.sendInk,p.sendBackground)).toBeGreaterThanOrEqual(4.5);
+  for(const bg of [p.canvas,p.assistantBubble,p.floatingSurface]){
+   expect(contrast(p.ink,bg)).toBeGreaterThanOrEqual(4.5);
+   expect(contrast(p.muted,bg)).toBeGreaterThanOrEqual(4.5);
+  }
+ }
+});

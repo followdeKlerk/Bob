@@ -1,6 +1,6 @@
 import React from 'react';
 import {Pressable, StyleSheet, type TextStyle} from 'react-native';
-import {themed, useThemedValue} from '../../theme';
+import {menuRadii, themed, useThemedValue} from '../../theme';
 import {TouchTarget} from '../touch-target';
 import {TextStyleContext} from './text-style-context';
 
@@ -22,13 +22,13 @@ const buttonStylesTheme = themed(({colors}) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 8,
-      borderRadius: 999,
+      borderRadius: menuRadii.control,
     },
     disabled: {opacity: 0.5},
     variant_default: {backgroundColor: colors.accent},
     variant_destructive: {backgroundColor: colors.destructive},
     variant_outline: {
-      borderWidth: 1,
+      borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border,
       backgroundColor: colors.background,
     },
@@ -38,7 +38,7 @@ const buttonStylesTheme = themed(({colors}) =>
     size_default: {minHeight: 48, paddingHorizontal: 14, paddingVertical: 7},
     size_sm: {minHeight: 48, gap: 6, paddingHorizontal: 11, paddingVertical: 7},
     size_lg: {minHeight: 48, paddingHorizontal: 21, paddingVertical: 11},
-    size_icon: {height: 48, width: 48, minHeight: 48, minWidth: 48},
+    size_icon: {height: 48, width: 48, minHeight: 48, minWidth: 48, borderRadius: 24},
   }),
 );
 

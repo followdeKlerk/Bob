@@ -24,15 +24,20 @@ import {NoteValue,type NoteRecord,type CategoryRecord} from '../../../src/notes-
 type Value=ReturnType<typeof NoteValue.parse>;
 type Draft=Value&{id?:string;baseRevision:number};
 const empty=():Draft=>({title:'',body:'',categoryIds:[],pinned:false,trashed:false,color:'neutral',baseRevision:0});
+export const MAX_NOTE_DRAFT_INSERT_CHARS=16000;
+export function formatNoteForChatDraft(note:{title:string;body:string}):string{
+ const title=note.title.trim(),body=note.body.trim();
+ if(!title&&!body)return '';
+ return title&&body?`${title}\n\n${body}`:title||body;
+}
 // Preserve stored color IDs while presenting neutral shades. No note data is rewritten.
 const paletteTheme=themed(({noteShades})=>noteShades);
 const shadeLabels={neutral:'Standard gray',sage:'Medium gray',sand:'Light gray',blue:'Dark gray',rose:'Lightest gray'};
 const valueOf=(note:Value):Value=>({title:note.title,body:note.body,categoryIds:note.categoryIds,pinned:note.pinned,trashed:note.trashed,color:note.color});
 function Action({label,text=label,onPress,disabled=false,primary=false}:{label:string;text?:string;onPress:()=>void;disabled?:boolean;primary?:boolean}){
- const {colors}=useTheme();
  const s=useThemedValue(sTheme);
 
- return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[s.action,disabled&&{opacity:0.4}]}><View style={[s.actionSurface,primary&&s.primary]}><Text typography="ui" style={[s.actionText,primary&&{fontWeight:'600'}]}>{text}</Text></View></Pressable>;
+ return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[s.action,disabled&&{opacity:0.4}]}><View style={[s.actionSurface,primary&&s.primary]}><Text typography="ui" style={[s.actionText,primary&&s.primaryText]}>{text}</Text></View></Pressable>;
 }
 function NotesPreview({body,onToggle}:{body:string;onToggle:(line:number)=>void}){
  const {colors}=useTheme();
@@ -50,7 +55,7 @@ function NotesPreview({body,onToggle}:{body:string;onToggle:(line:number)=>void}
   blocks.push(<Pressable key={`task-${index}`} accessibilityRole="checkbox" accessibilityLabel={task[2]||'Checklist item'} accessibilityState={{checked}} onPress={()=>onToggle(index)} style={s.task}><View style={[s.check,checked&&{backgroundColor:colors.accent}]}>{checked&&<Check size={16} color={colors.onAccent}/>}</View><Text typography="ui" style={[s.body,checked&&{textDecorationLine:'line-through',color:colors.muted}]}>{task[2]}</Text></Pressable>);
  });flush(-1);return <View style={{gap:8}}>{blocks}</View>;
 }
-function NotesScreenContent({menu,onBack,backendId,request,visible,topInset}:{menu?:React.ReactNode;backendId:string;request:NotesTransport;visible:boolean;topInset:number;onBack?:()=>void}){
+function NotesScreenContent({menu,onBack,backendId,request,visible,topInset,onInsertIntoChatDraft}:{menu?:React.ReactNode;backendId:string;request:NotesTransport;visible:boolean;topInset:number;onBack?:()=>void;onInsertIntoChatDraft?:(text:string)=>boolean|void}){
  const {colors}=useTheme();
  const hostAvailable=useOverlayHostAvailable();
  const palette=useThemedValue(paletteTheme);
@@ -165,12 +170,23 @@ function NotesScreenContent({menu,onBack,backendId,request,visible,topInset}:{me
   </SafeAreaView></Animated.View></KeyboardAvoidingView></MenuTheme>:null;
  // The reader owns no draft and has no mutation handlers. Parse the complete
  // document so fenced examples, nested tables and Markdown variants stay intact.
+ const insertText=readNote?formatNoteForChatDraft(readNote):'';
+ const insertTooLarge=insertText.length>MAX_NOTE_DRAFT_INSERT_CHARS;
+ const canInsert=!!onInsertIntoChatDraft&&!!insertText&&!insertTooLarge;
  const readerOverlay=readNote?<MenuTheme><Animated.View pointerEvents={readerOpen?'auto':'none'} style={[{flex:1},editTransition.panel]}><SafeAreaView testID="note-reader" style={[s.screen,{flex:1}]}>
   <SectionHeading title="Note"/>
-  <SectionBody footer={<SectionActions overlay leading={<RoundAction label="Back to notes" icon={ArrowLeft} onPress={()=>setReading(undefined)}/>}><SectionAction text="Edit" label="Edit note" primary disabled={!editorReady||!store.ready} onPress={()=>open(readNote,true)}/></SectionActions>}>{clearance=><ScrollView style={s.bodyRegion} contentContainerStyle={{padding:16,paddingBottom:clearance+16,gap:12}}>
+  <SectionBody footer={<SectionActions overlay leading={<RoundAction label="Back to notes" icon={ArrowLeft} onPress={()=>setReading(undefined)}/>}>
+   {canInsert&&<SectionAction text="Add to chat draft" label="Add to chat draft" onPress={()=>{
+    const added=onInsertIntoChatDraft(insertText);
+    if(added===false){Alert.alert('Could not add to chat draft','The current chat is unavailable or adding this note would exceed the draft limit.');return;}
+    setReading(undefined);
+   }}/>}
+   <SectionAction text="Edit" label="Edit note" primary disabled={!editorReady||!store.ready} onPress={()=>open(readNote,true)}/>
+  </SectionActions>}>{clearance=><ScrollView style={s.bodyRegion} contentContainerStyle={{padding:16,paddingBottom:clearance+16,gap:12}}>
    <Text typography="ui" accessibilityRole="header" style={s.readerTitle}>{readNote.title||'Untitled'}</Text>
    {readNote.conflictOf&&<Text typography="ui" style={s.status}>Preserved conflict copy</Text>}
    {readNote.trashed&&<Text typography="ui" style={s.status}>In Trash · Return to the list to restore this note.</Text>}
+   {!!onInsertIntoChatDraft&&insertTooLarge&&<Text typography="ui" testID="note-draft-insert-limit" style={s.status}>Too large to add to chat draft ({insertText.length.toLocaleString()} / {MAX_NOTE_DRAFT_INSERT_CHARS.toLocaleString()} characters).</Text>}
    {recoveryNotice}
    {readNote.body?<ChatMarkdown text={readNote.body}/>:<Text typography="ui" style={s.body}>This note is empty.</Text>}
   </ScrollView>}</SectionBody>
@@ -218,9 +234,9 @@ const sTheme=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
  bodyRegion:{flex:1,minHeight:0},screen:{backgroundColor:colors.background},
  searchHeader:{paddingHorizontal:16,paddingBottom:8},
  icon:{width:48,height:48,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},input:{...menuChrome.input,minHeight:48,color:colors.foreground,padding:14,fontSize:16},
- action:{minHeight:48,minWidth:48,maxWidth:'100%',flexShrink:1,justifyContent:'center'},actionSurface:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,paddingHorizontal:8,paddingVertical:8,borderRadius:999,alignItems:'center',justifyContent:'center'},primary:{...menuButtonChrome({colors,shadows}).primary},actionText:{...menuButtonChrome({colors,shadows}).label,color:colors.foreground,fontSize:13,lineHeight:20,fontWeight:'500',flexShrink:1,textAlign:'center'},
- categoryScroller:{flexGrow:0,flexShrink:0},categoryStrip:{flexDirection:'row',flexWrap:'nowrap',alignItems:'center',gap:8,paddingVertical:6},categoryFilter:{flexShrink:0,maxWidth:undefined},
- chip:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:8,paddingVertical:8,borderRadius:999,justifyContent:'center'},selected:{...menuButtonChrome({colors,shadows}).selected},swatchSelected:{borderColor:colors.accent,borderWidth:1},small:{...menuButtonChrome({colors,shadows}).label,color:colors.foreground,fontSize:13,lineHeight:20,flexShrink:1},
+ action:{minHeight:48,minWidth:48,maxWidth:'100%',flexShrink:1,justifyContent:'center'},actionSurface:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,paddingHorizontal:12,paddingVertical:8,alignItems:'center',justifyContent:'center'},primary:{...menuButtonChrome({colors,shadows}).primary},primaryText:{...menuButtonChrome({colors,shadows}).primaryLabel},actionText:{...menuButtonChrome({colors,shadows}).label,color:colors.foreground,fontSize:13,lineHeight:20,fontWeight:'500',flexShrink:1,textAlign:'center'},
+ categoryScroller:{flexGrow:0,flexShrink:0},categoryStrip:{flexDirection:'row',flexWrap:'nowrap',alignItems:'center',gap:6,paddingVertical:4},categoryFilter:{flexShrink:0,maxWidth:undefined},
+ chip:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:12,paddingVertical:8,justifyContent:'center'},selected:{...menuButtonChrome({colors,shadows}).selected},swatchSelected:{borderColor:colors.accent,borderWidth:1},small:{...menuButtonChrome({colors,shadows}).label,color:colors.foreground,fontSize:13,lineHeight:20,flexShrink:1},
  status:{color:colors.body,fontSize:12,lineHeight:20},body:{color:colors.body,fontSize:16,lineHeight:24,flexShrink:1},noteRow:{...menuChrome.card,padding:14,gap:8,flexDirection:'row',flexWrap:'wrap',alignItems:'center'},noteLink:{flexGrow:1,flexBasis:192,minWidth:0,maxWidth:'100%',minHeight:48,gap:8,paddingHorizontal:8},cardActions:{flexDirection:'row',justifyContent:'flex-end',gap:8,marginLeft:'auto'},noteTitle:{fontSize:16,lineHeight:24,fontWeight:'600',color:colors.foreground},snippet:{fontSize:14,lineHeight:22,color:colors.body},wrap:{flexDirection:'row',flexWrap:'wrap',gap:8},label:{color:colors.foreground,fontSize:13,lineHeight:24,fontWeight:'500'},categoryRow:{paddingVertical:8,gap:8},categoryName:{color:colors.foreground,fontSize:15,lineHeight:24},
  color:{height:48,width:48,borderRadius:24,alignItems:'center',justifyContent:'center',borderWidth:1,borderColor:colors.border},task:{minHeight:48,flexDirection:'row',alignItems:'center',gap:8},check:{width:24,height:24,borderRadius:5,borderWidth:1,borderColor:colors.accent,alignItems:'center',justifyContent:'center'},
 }));

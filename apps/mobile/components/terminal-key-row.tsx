@@ -24,6 +24,6 @@ export function TerminalKeyRow({ready,ctrl,onCtrl,onInput}:Props){
 const stylesTheme=themed(theme=>{const {colors}=theme;return StyleSheet.create({
  keys:{flexDirection:'row',flexWrap:'wrap',justifyContent:'center',alignItems:'center',flexShrink:0,paddingHorizontal:8,paddingTop:4,columnGap:2,rowGap:4},
  key:{flexGrow:0,flexShrink:0,minHeight:48,paddingVertical:4,alignItems:'center',justifyContent:'center',borderRadius:10},
- keyFace:{minHeight:36,paddingHorizontal:2,paddingVertical:6,borderRadius:10,borderWidth:1,borderColor:colors.border,backgroundColor:colors.surface,alignItems:'center',justifyContent:'center'},
+ keyFace:{minHeight:36,paddingHorizontal:2,paddingVertical:6,borderRadius:10,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface,alignItems:'center',justifyContent:'center'},
  keyText:{fontSize:14,lineHeight:20,color:colors.foreground},selectedKey:menuButtonChrome(theme).selected,disabled:{opacity:0.4},
 });});

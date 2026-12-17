@@ -14,15 +14,15 @@ import {TouchTarget} from '../components/touch-target';
 
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
 const control=(tree:Renderer.ReactTestRenderer,label:string)=>tree.root.findAll(node=>node.props?.accessibilityLabel===label&&typeof node.props?.onPress==='function')[0];
-test.each(['light','dark'] as const)('%s circles and pills share the reference surface, outline and optical shadow with accessible shared field geometry',async scheme=>{
+test.each(['light','dark'] as const)('%s flat controls distinguish the primary action with accessible shared field geometry',async scheme=>{
  const theme=tokens[scheme],chrome=menuButtonChrome(theme),press=jest.fn();let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={theme}><RoundAction label="Return" icon={Plus} onPress={press}/><SectionAction label="Save long settings" text="A long label that must wrap at larger text sizes" primary onPress={press}/><SectionAction label="Unavailable" disabled onPress={press}/></ThemeContext.Provider>);});
  try{
   const round=StyleSheet.flatten(control(tree,'Return').props.style),pill=StyleSheet.flatten(control(tree,'Save long settings').props.style);
-  expect(round).toMatchObject({...chrome.circle});expect(pill).toMatchObject({borderRadius:999,minHeight:48,backgroundColor:theme.colors.surface,borderWidth:1,borderColor:theme.colors.foreground,boxShadow:theme.shadows.floating.boxShadow,height:'auto'});
+  expect(round).toMatchObject({...chrome.circle});expect(pill).toMatchObject({borderRadius:menuRadii.control,minHeight:48,backgroundColor:theme.colors.accent,borderWidth:StyleSheet.hairlineWidth,borderColor:theme.colors.accent,height:'auto'});expect(pill.boxShadow).toBeUndefined();
   expect(pill.maxHeight).toBeUndefined();expect(pill.maxWidth).toBe('100%');expect(theme.menuChrome.control.borderRadius).toBe(menuRadii.control);
   const label=tree.root.findAllByType(NativeText).find(node=>node.props.children==='A long label that must wrap at larger text sizes')!;
-  expect(label.props.numberOfLines).toBeUndefined();expect(label.props.allowFontScaling).not.toBe(false);expect(StyleSheet.flatten(label.props.style)).toMatchObject({color:theme.colors.foreground,textAlign:'center',textAlignVertical:'center',includeFontPadding:false});
+  expect(label.props.numberOfLines).toBeUndefined();expect(label.props.allowFontScaling).not.toBe(false);expect(StyleSheet.flatten(label.props.style)).toMatchObject({color:theme.colors.onAccent,textAlign:'center',textAlignVertical:'center',includeFontPadding:false});
   expect(control(tree,'Unavailable').props.disabled).toBe(true);act(()=>control(tree,'Return').props.onPress());expect(press).toHaveBeenCalledTimes(1);
  }finally{await act(async()=>tree.unmount());}
 });
@@ -60,7 +60,7 @@ test.each(['default','sm','lg','icon'] as const)('Reusables %s controls retain 4
  await act(async()=>{tree=Renderer.create(<ThemeContext.Provider value={tokens.dark}><Button size={size} accessibilityLabel="Target" onPress={()=>{}}/></ThemeContext.Provider>);});
  try{
   const style=StyleSheet.flatten(tree.root.findByType(TouchTarget).props.style);
-  expect(style.minHeight).toBe(48);expect(style.borderRadius).toBe(999);
+  expect(style.minHeight).toBe(48);expect(style.borderRadius).toBe(size==='icon'?24:menuRadii.control);
   if(size==='icon'){expect(style.width).toBe(48);expect(style.height).toBe(48);}
   else expect(style.height).toBeUndefined();
  }finally{await act(async()=>tree.unmount());}

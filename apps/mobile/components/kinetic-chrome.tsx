@@ -77,12 +77,10 @@ export function KineticStatusBadge({mode,size=26,icon:CustomIcon,testID}:{mode:K
  </View>;
 }
 
-/** Framed rounded icon container for settings rows, menus, sheets, and tool lists. */
-export function IconBadge({children,size=34,radius=10,active=false,danger=false,style}:{children:React.ReactNode;size?:number;radius?:number;active?:boolean;danger?:boolean;style?:StyleProp<ViewStyle>}){
- const {colors}=useTheme();
- const backgroundColor=danger?`${colors.danger}1f`:active?colors.selectedSurface:colors.iconSurface;
- const borderColor=danger?`${colors.danger}44`:active?`${colors.accent}55`:`${colors.border}55`;
- return <View pointerEvents="none" style={[styles.iconBadge,{width:size,height:size,borderRadius:radius,backgroundColor,borderColor},style]}>{children}</View>;
+/** Standalone icon alignment slot for settings rows, menus, sheets, and tool lists. */
+export function IconBadge({children,size=24,style}:{children:React.ReactNode;size?:number;radius?:number;active?:boolean;danger?:boolean;style?:StyleProp<ViewStyle>}){
+ const slot=Math.min(size,24);
+ return <View pointerEvents="none" style={[styles.iconBadge,{width:slot,height:slot},style]}>{children}</View>;
 }
 
 const styles=StyleSheet.create({
@@ -91,5 +89,5 @@ const styles=StyleSheet.create({
  progressStatic:{width:'100%',height:2.5,borderRadius:2,opacity:0.45},
  badge:{alignItems:'center',justifyContent:'center',flexShrink:0},
  halo:{position:'absolute',borderWidth:1.5},
- iconBadge:{alignItems:'center',justifyContent:'center',flexShrink:0,borderWidth:StyleSheet.hairlineWidth},
+ iconBadge:{alignItems:'center',justifyContent:'center',flexShrink:0},
 });

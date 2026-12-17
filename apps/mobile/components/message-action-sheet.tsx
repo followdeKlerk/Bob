@@ -73,11 +73,11 @@ const styles=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
  sheet:{...menuChrome.card,...shadows.popup,maxHeight:'80%',flexShrink:1,backgroundColor:colors.background},
  body:{flex:undefined,flexShrink:1},
  scroll:{flexGrow:0,flexShrink:1,minHeight:0},
- content:{paddingHorizontal:16,paddingTop:4,gap:4},
+ content:{paddingHorizontal:16,paddingTop:4,gap:2},
  time:{fontSize:12,lineHeight:18,color:colors.muted,paddingHorizontal:12,paddingBottom:4},
- option:{minHeight:54,paddingHorizontal:12,paddingVertical:12,flexDirection:'row',gap:16,alignItems:'center'},
- divider:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.border},
- optionText:{fontSize:16,lineHeight:24,color:colors.foreground,flex:1},
+ option:{minHeight:50,paddingHorizontal:12,paddingVertical:10,flexDirection:'row',gap:12,alignItems:'center'},
+ divider:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:colors.subtle},
+ optionText:{fontSize:15,lineHeight:22,color:colors.foreground,flex:1},
 }));
 
 export const MessageActionSheet=withMenuTheme(MessageActionSheetContent);

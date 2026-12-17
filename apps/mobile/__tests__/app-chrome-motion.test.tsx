@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {AccessibilityInfo,AppState,Animated,Pressable,StyleSheet,Text,TextInput,View} from 'react-native';
+import {AccessibilityInfo,AppState,Animated,StyleSheet,Text,TextInput,View} from 'react-native';
 import {MotionSurface,PersistentMotionSurface} from '../components/motion-surface';
 import {TouchTarget} from '../components/touch-target';
 import {APP_MOTION,AppMotionProvider,useAppMotion} from '../app-motion';

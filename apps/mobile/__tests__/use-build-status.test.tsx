@@ -138,6 +138,19 @@ test('duplicate active events do not duplicate a pending read and cleanup aborts
  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+test('a failed live build check recovers the completed build on the fast read-only retry',async()=>{
+ const running:BuildState={enabled:true,jobs:[{id:'one',status:'building',stage:'Running tests'}]};
+ const completed:BuildState={enabled:true,jobs:[{id:'one',status:'complete',stage:'Ready'}]};
+ const fetch=jest.spyOn(globalThis,'fetch').mockResolvedValueOnce(response(running))
+  .mockResolvedValueOnce({ok:false,status:502} as Response).mockResolvedValueOnce(response(completed));
+ await mount();await act(async()=>jest.advanceTimersByTime(3000));
+ expect(value.error).toBe('Build status unavailable (502)');expect(value.state).toEqual(running);
+ await act(async()=>jest.advanceTimersByTime(5999));expect(fetch).toHaveBeenCalledTimes(2);
+ await act(async()=>jest.advanceTimersByTime(1));expect(fetch).toHaveBeenCalledTimes(3);
+ expect(value.error).toBe('');expect(value.state).toEqual(completed);
+ expect(fetch.mock.calls.every(([,options])=>!options?.method||options.method==='GET')).toBe(true);
+});
+
 test('idle transport failures back off exponentially up to 60s and reset after recovery',async()=>{
  const fetch=jest.spyOn(globalThis,'fetch')
   .mockRejectedValueOnce(Error('offline 1'))

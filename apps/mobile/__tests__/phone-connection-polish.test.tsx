@@ -16,7 +16,7 @@ const text=()=>tree.root.findAllByType(Text).map(node=>node.props.children).flat
 afterEach(async()=>{if(tree)await act(async()=>tree.unmount());});
 test('phone consent facts remain visible while optional explanation is disclosed independently',async()=>{
  const value=phone();await mount(<PhoneToolsSettings state={value}/>);
- for(const fact of ['Off · foreground only','without asking for each command','calendar, contacts and camera','connected backend','configured model','chat history','Denied permissions'])expect(text()).toContain(fact);
+ for(const fact of ['Off · foreground only','without asking for each command','calendar, contacts and camera','connected workstation','configured model','chat history','Denied permissions'])expect(text()).toContain(fact);
  expect(text()).not.toContain('Some actions open');expect(control('About phone tools').props.accessibilityState.expanded).toBe(false);
  await act(async()=>control('About phone tools').props.onPress());expect(text()).toContain('Some actions open');expect(control('About phone tools').props.accessibilityState.expanded).toBe(true);
  expect(value.toggle).not.toHaveBeenCalled();

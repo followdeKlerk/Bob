@@ -41,7 +41,7 @@ test('Bob menu replaces bottom tabs throughout the app; chat-managed configurati
  const navigation=readFileSync('apps/mobile/components/chat-navigation.tsx','utf8');
  assert.doesNotMatch(app,/label="Open workspaces"/);
  for(const hidden of ['Chat','Skills','MCP Apps','Prompts'])assert.doesNotMatch(navigation,new RegExp(`id:'${hidden}'`));
- for(const kept of ['Notes','Workstations','Agents','Terminal','Tools','Todos','Settings'])assert.match(navigation,new RegExp(`id:'${kept}'`));
+ for(const kept of ['Notes','Workstations','Agents','Terminal','Tools','Settings'])assert.match(navigation,new RegExp(`id:'${kept}'`));
  assert.doesNotMatch(navigation,/id:'Sessions'/);
  assert.match(navigation,/label="Back to chat"/);
  assert.match(navigation,/onSelect\('Chat'\)/);
@@ -72,11 +72,14 @@ test('menu wiring inspection tolerates multiline JSX without matching another el
  ])assert.equal(hasJsxProp(source,'NotesScreen','menu'),false);
 });
 
-test('model and thinking lives in the composer plus menu, not conversation settings',()=>{
+test('model and thinking lives in agent options, not conversation settings',()=>{
  const app=readFileSync('apps/mobile/App.tsx','utf8');
  const plus=readFileSync('apps/mobile/components/plus-menu.tsx','utf8');
  assert.doesNotMatch(app,/<SettingsRow[^>]*title="Model & thinking"/);
- assert.match(plus,/label:'Model & thinking'/);
+ assert.doesNotMatch(plus,/Model & thinking|Todos|onMore/);
+ assert.doesNotMatch(app,/More actions|setActionsMore/);
+ assert.match(app,/onOpenModelPicker=/);
+ assert.doesNotMatch(app,/bob\.todos|New todo/);
  assert.doesNotMatch(app,/<ConversationSettings/);
  const home=readFileSync('apps/mobile/components/settings-home.tsx','utf8');
  const routes=readFileSync('apps/mobile/settings-routes.ts','utf8');
@@ -87,11 +90,17 @@ test('model and thinking lives in the composer plus menu, not conversation setti
  assert.match(readFileSync('apps/mobile/components/tools-screen.tsx','utf8'),/label:'Skills'/);
 });
 
-test('Sessions owns the app menu; chat exposes only the Sessions back action',()=>{
+test('Sessions owns the app menu; chat header handles Back to Sessions and message search',()=>{
  const app=readFileSync('apps/mobile/App.tsx','utf8');
+ const header=readFileSync('apps/mobile/components/chat-header.tsx','utf8');
  const shell=readFileSync('apps/mobile/use-session-shell.ts','utf8');
  const composer=app.slice(app.indexOf('<KeyboardComposer '),app.indexOf('</KeyboardComposer>'));
- assert.match(composer,/label="Back to Sessions"/);
+ assert.match(header,/accessibilityLabel="Back to Sessions"[\s\S]*?onPress=\{onBack\}/);
+ assert.match(header,/accessibilityLabel="Search loaded messages"[\s\S]*?onPress=\{onSearchPress\}/);
+ assert.doesNotMatch(header,/<ChatNavigation\b/);
+ assert.ok(hasJsxProp(app,'ChatHeader','onBack',value=>ts.isJsxExpression(value)&&!!value.expression&&ts.isIdentifier(value.expression)&&value.expression.text==='goSessions'));
+ assert.match(app,/function goSessions\(\)\{[^}]*navigate\('Agents'\)/);
+ assert.ok(hasJsxProp(app,'ChatHeader','onSearchPress',(value,file)=>value.getText(file).includes('setMessageSearchScope(scope)')&&!value.getText(file).includes('setNavigationOpen')));
  assert.doesNotMatch(composer,/<ChatNavigation\b/);
  assert.match(app,/menu=\{screen==='Agents'\?sectionMenu:undefined\}/);
  assert.match(app,/active&&screen==='Agents'&&!agentTarget\?<ChatNavigation/);

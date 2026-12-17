@@ -130,3 +130,49 @@ test('hidden geometry and lifecycle events cannot unpause a retained reader or r
  await act(async()=>tree.update(<Harness scope="retained" inverted/>));flush();expect(latest).not.toHaveBeenCalled();expect(follow.showJump).toBe(true);expect(follow.following).toBe(false);
  await act(async()=>tree.unmount());
 });
+
+test('jumpTo accounts for inverted header height, re-resolves identity across bounded retries, and cancels on user drag or scope change',async()=>{
+ let tree!:Renderer.ReactTestRenderer;
+ const scrollToOffset=jest.fn(),scrollToIndex=jest.fn();
+ await act(async()=>{tree=Renderer.create(<Harness scope="chat-a" inverted/>);});
+ (follow.list as any).current={scrollToOffset,scrollToIndex};
+ act(()=>follow.setHeaderHeight(120));
+
+ // Target starts at index 5, then shifts to index 6 as a new entry arrives before retry.
+ let currentIndex=5;
+ scrollToIndex.mockImplementation(({index})=>{
+  if(index===5)follow.props.onScrollToIndexFailed({index,averageItemLength:80});
+ });
+ act(()=>follow.jumpTo(()=>currentIndex));
+ expect(scrollToIndex).toHaveBeenNthCalledWith(1,{index:5,animated:false,viewPosition:0.5});
+ expect(scrollToOffset).toHaveBeenCalledWith({offset:120+80*5,animated:false});
+
+ currentIndex=6;
+ act(()=>{jest.advanceTimersByTime(70);});
+ expect(scrollToIndex).toHaveBeenNthCalledWith(2,{index:6,animated:false,viewPosition:0.5});
+
+ // Bounded retry stops after max attempts even if scrollToIndex keeps failing.
+ scrollToIndex.mockClear();scrollToOffset.mockClear();
+ scrollToIndex.mockImplementation(({index})=>follow.props.onScrollToIndexFailed({index,averageItemLength:100}));
+ act(()=>follow.jumpTo(()=>4));
+ act(()=>{jest.advanceTimersByTime(1000);});
+ expect(scrollToIndex).toHaveBeenCalledTimes(5); // initial + 4 retries max
+
+ // User scroll drag cancels pending retry immediately.
+ scrollToIndex.mockClear();
+ act(()=>follow.jumpTo(()=>3));
+ expect(scrollToIndex).toHaveBeenCalledTimes(1);
+ act(()=>follow.props.onScrollBeginDrag());
+ act(()=>{jest.advanceTimersByTime(200);});
+ expect(scrollToIndex).toHaveBeenCalledTimes(1);
+
+ // Scope change cancels pending retry immediately.
+ scrollToIndex.mockClear();
+ act(()=>follow.jumpTo(()=>2));
+ expect(scrollToIndex).toHaveBeenCalledTimes(1);
+ await act(async()=>tree.update(<Harness scope="chat-b" inverted/>));
+ act(()=>{jest.advanceTimersByTime(200);});
+ expect(scrollToIndex).toHaveBeenCalledTimes(1);
+
+ await act(async()=>tree.unmount());
+});

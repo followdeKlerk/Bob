@@ -1,4 +1,4 @@
-export const CHAT_CONTENT_GAP=16;
+export const CHAT_CONTENT_GAP=10;
 export function toolText(value:unknown):string {
  if(typeof value==='string')return value;
  if(Array.isArray(value))return value.map(block=>block?.type==='text'?block.text:JSON.stringify(block,null,2)).join('\n');

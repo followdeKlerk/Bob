@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {ActivityIndicator,Pressable,StyleSheet,Text,TextInput,ScrollView,View} from 'react-native';
+import {ActivityIndicator,StyleSheet,Text,TextInput,ScrollView,View} from 'react-native';
 import {Bell,Plus} from 'lucide-react-native';
 import {RoundAction,SectionHeading,SectionActions,SectionBody,SectionSegments,SettingsGroup,SettingsRow} from '../components/section-ui';
 import {Button} from '../components/ui/button';
@@ -54,7 +54,7 @@ test('legacy compact flag cannot introduce inconsistent header control geometry'
 });
 
 test('headers use the Reusables Button asset and keep return separate from right actions; settings groups use a softly rounded panel',async()=>{
- const {menuChrome}=require('../theme');let tree!:Renderer.ReactTestRenderer;
+ let tree!:Renderer.ReactTestRenderer;
  await act(async()=>{tree=Renderer.create(<View><SectionHeading title="Schedules" subtitle="This workstation"/><SectionActions onBack={()=>{}}><RoundAction label="Refresh" icon={Plus} onPress={()=>{}}/><RoundAction label="Create" icon={Plus} primary onPress={()=>{}}/></SectionActions><SettingsGroup title="Group"><Text>Information</Text></SettingsGroup></View>);});
  const actions=tree.root.findByProps({testID:'section-footer-actions'});
  expect(StyleSheet.flatten(actions.props.style)).toMatchObject({justifyContent:'flex-end',gap:8,marginLeft:'auto'});
@@ -88,7 +88,7 @@ test.each(filterSets.map(options=>[options] as const))('Reusables filters keep s
     const {backgroundColor,borderColor,...shape}=StyleSheet.flatten(tab.props.style);
     expect(shape).toMatchObject({minWidth:48,minHeight:48,height:'auto',flex:1});
     expect(tab.props.accessibilityState).toMatchObject({selected:options[index].value===option.value,disabled:false});
-    expect(backgroundColor).toBe(options[index].value===option.value?colors.selectedSurface:colors.surface);
+    expect(backgroundColor).toBe(options[index].value===option.value?colors.selectedSurface:'transparent');
     const labels=tab.findAllByType(Text);expect(labels).toHaveLength(1);
     expect(labels[0].props.children).toBe(options[index].label);
     expect(labels[0].props.allowFontScaling).not.toBe(false);expect(labels[0].props.numberOfLines).toBeUndefined();expect(labels[0].props.adjustsFontSizeToFit).not.toBe(true);expect(labels[0].props.maxFontSizeMultiplier).toBeUndefined();
@@ -233,7 +233,7 @@ test.each(['dark','light'] as const)('%s grouped rows retain mounted controls th
    expect(StyleSheet.flatten(panel.props.style)).toMatchObject({backgroundColor:tokens[mode].colors.panel,borderRadius:menuRadii.card,borderWidth:1,borderColor:tokens[mode].colors.subtle});
    const separators=tree.root.findAllByType(View).filter(node=>node.props.testID==='settings-row-separator');
    expect(separators).toHaveLength(extra?2:1);
-   for(const divider of separators)expect(StyleSheet.flatten(divider.props.style)).toMatchObject({position:'absolute',left:44,right:0,height:StyleSheet.hairlineWidth,backgroundColor:tokens[mode].colors.subtle});
+   for(const divider of separators)expect(StyleSheet.flatten(divider.props.style)).toMatchObject({position:'absolute',left:36,right:0,height:StyleSheet.hairlineWidth,backgroundColor:tokens[mode].colors.subtle});
    for(const text of tree.root.findAllByType(Text)){
     expect(text.props.allowFontScaling).not.toBe(false);expect(text.props.numberOfLines).toBeUndefined();expect(text.props.maxFontSizeMultiplier).toBeUndefined();expect(text.props.adjustsFontSizeToFit).not.toBe(true);
    }

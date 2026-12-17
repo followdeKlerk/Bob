@@ -166,7 +166,7 @@ test('feedback shrink, failed save and rotation preserve logical paper, bottom s
 
 test('drawing keeps Cancel left and primary Add right in a separate bottom footer with borderless controls while paper stays unoutlined',async()=>{
  await mount();
- const cancel=find(tree,'Cancel drawing'),add=find(tree,'Add drawing');
+ find(tree,'Cancel drawing');const add=find(tree,'Add drawing');
  const header=tree.root.findByType(SectionHeading);
  expect(header.props.title).toBe('Drawing');
  expect(header.findAllByProps({accessibilityLabel:'Cancel drawing'})).toHaveLength(0);
@@ -185,11 +185,11 @@ test('drawing keeps Cancel left and primary Add right in a separate bottom foote
  for(const label of ['Cancel drawing','Undo','Redo','Eraser','Red','Pen width 3']){
   expect(StyleSheet.flatten(find(tree,label).props.style)).toMatchObject({minHeight:48,minWidth:48});
  }
- expect(StyleSheet.flatten(add.props.style)).toMatchObject({minHeight:48,minWidth:48,backgroundColor:colors.surface,borderRadius:999,borderWidth:1});
+ expect(StyleSheet.flatten(add.props.style)).toMatchObject({minHeight:48,minWidth:48,backgroundColor:colors.accent,borderRadius:12,borderWidth:StyleSheet.hairlineWidth});
  expect(StyleSheet.flatten(canvas(tree).props.style).borderWidth).toBeUndefined();
  expect(tree.root.findAllByType('Path' as any)[0].props.fill).toBe('#ffffff');
  await act(async()=>find(tree,'Eraser').props.onPress());
- expect(StyleSheet.flatten(find(tree,'Eraser').props.style)).toMatchObject({borderRadius:999,backgroundColor:colors.selectedSurface});
+ expect(StyleSheet.flatten(find(tree,'Eraser').props.style)).toMatchObject({borderRadius:12,backgroundColor:colors.selectedSurface});
 });
 
 

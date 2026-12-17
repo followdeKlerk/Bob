@@ -54,9 +54,9 @@ test('native modal supports Back, backdrop, close and accessibility escape; all 
 
  expect(scroll.findAllByProps({accessibilityLabel:'Sessions'})).toHaveLength(0);
  expect(scroll.findAllByProps({accessibilityLabel:'Agents'})).toHaveLength(0);
- const destinations=['Notes','Workstations','Agents','Terminal','Schedules','Tools','Todos','Settings'];
+ const destinations=['Notes','Workstations','Agents','Terminal','Schedules','Tools','Settings'];
  for(const destination of destinations){
-  const row=scroll.findAll(node=>node.props.accessibilityLabel===(destination==='Agents'?'Agents and Sessions':destination==='Todos'?'Tasks':destination)&&typeof node.props.onPress==='function')[0];
+  const row=scroll.findAll(node=>node.props.accessibilityLabel===(destination==='Agents'?'Agents and Sessions':destination)&&typeof node.props.onPress==='function')[0];
   expect(StyleSheet.flatten(row.props.style).minHeight).toBeGreaterThanOrEqual(48);
   expect(StyleSheet.flatten(row.props.style).height).toBeUndefined();
   expect(row.findAllByType(Text).every(text=>!text.props.numberOfLines&&text.props.allowFontScaling!==false)).toBe(true);
@@ -159,13 +159,13 @@ test('menu omits Chat and separates workspace/app destinations without a false s
  await act(async()=>{tree=Renderer.create(<ChatNavigation open onOpen={()=>{}} onClose={()=>{}} onSelect={()=>{}}/>);});
  const scroll=tree.root.findByType(ScrollView);
  const rows=scroll.findAll(node=>typeof node.props.onPress==='function'&&node.props.accessibilityRole==='button');
- expect([...new Set(rows.map(node=>node.props.accessibilityLabel))]).toEqual(['Agents and Sessions','Terminal','Notes','Tasks','Schedules','Tools','Workstations','Settings']);
+ expect([...new Set(rows.map(node=>node.props.accessibilityLabel))]).toEqual(['Agents and Sessions','Terminal','Notes','Schedules','Tools','Workstations','Settings']);
  const headers=scroll.findAllByType(Text).filter(node=>node.props.accessibilityRole==='header').map(node=>node.props.children);
  expect(headers).toEqual(['Workspace','App']);
  expect(rows.every(row=>!row.props.accessibilityState.selected)).toBe(true);
  expect(scroll.findAllByProps({accessibilityLabel:'Chat'})).toHaveLength(0);
  expect(tree.root.findAllByProps({accessibilityLabel:'Back to chat'})).toHaveLength(0);
- for(const row of rows){const style=StyleSheet.flatten(row.props.style);expect(style.borderWidth).toBe(1);expect(style.borderColor==='transparent').toBe(!row.props.accessibilityState.selected);}
+ for(const row of rows){const style=StyleSheet.flatten(row.props.style);expect(style.borderWidth).toBe(StyleSheet.hairlineWidth);expect(style.borderColor==='transparent').toBe(!row.props.accessibilityState.selected);}
  expect(tree.root.findAllByType(AppText).every(node=>node.props.typography==='ui')).toBe(true);
  await act(async()=>tree.unmount());
 });
@@ -184,9 +184,9 @@ test.each(['light','dark'] as const)('%s selected menu row uses a quiet selected
  const onSelect=jest.fn();const render=(selected:'Tools'|'Notes')=><ThemeContext.Provider value={tokens[scheme]}><ChatNavigation open selected={selected} onOpen={jest.fn()} onClose={jest.fn()} onSelect={onSelect}/></ThemeContext.Provider>;
  await act(async()=>{tree=Renderer.create(render('Tools'));});
  const tools=tree.root.findByProps({accessibilityLabel:'Tools'}),notes=tree.root.findByProps({accessibilityLabel:'Notes'});
- expect(StyleSheet.flatten(tools.props.style)).toMatchObject({borderWidth:1,borderColor:menuTheme.colors.selectedBorder,borderRadius:16});
+ expect(StyleSheet.flatten(tools.props.style)).toMatchObject({borderWidth:StyleSheet.hairlineWidth,borderColor:menuTheme.colors.selectedBorder,borderRadius:12});
  expect(StyleSheet.flatten(tools.props.style).backgroundColor).toBe(menuTheme.colors.selectedSurface);
- expect(StyleSheet.flatten(notes.props.style)).toMatchObject({borderWidth:1,borderColor:'transparent'});
+ expect(StyleSheet.flatten(notes.props.style)).toMatchObject({borderWidth:StyleSheet.hairlineWidth,borderColor:'transparent'});
  act(()=>notes.props.onPress());expect(onSelect).toHaveBeenCalledWith('Notes');
  await act(async()=>tree.update(render('Notes')));
  expect(tree.root.findByProps({accessibilityLabel:'Tools'})).toBe(tools);expect(tree.root.findByProps({accessibilityLabel:'Notes'})).toBe(notes);

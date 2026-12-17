@@ -40,3 +40,62 @@ test('production DraftInput follows native progress before settled JS inset, rev
   expect(tree.root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);expect(input.props.value).toBe('Retained draft');expect(change).not.toHaveBeenCalled();
  }finally{await act(async()=>tree.unmount());}
 });
+
+test('production no-leading 3-control DraftInput aligns native animated margins and controls gap at 144dp without overlap',async()=>{
+ let tree!:Renderer.ReactTestRenderer;const change=jest.fn();
+ const trailing=<><View testID="dictate" style={{width:48,height:48}}/><View testID="voice-chat" style={{width:48,height:48}}/><View testID="send" style={{width:48,height:48}}/></>;
+ const render=(compact:boolean)=><KeyboardLayout active><KeyboardCapsule testID="capsule"><DraftInput scope="same" compact={compact} animateLayout={false} value="Retained draft" onChangeText={change} trailingWidth={144} trailing={trailing}/></KeyboardCapsule></KeyboardLayout>;
+ await act(async()=>{tree=Renderer.create(render(true));});
+ try{
+  const input=tree.root.findByProps({accessibilityLabel:'Message draft'}),frame=()=>tree.root.findAllByProps({testID:'draft-input-frame'})[0]??input,host=tree.root.findByProps({testID:'native-keyboard-layout'});
+  const controls=()=>tree.root.findByProps({testID:'composer-controls'});
+  for(const fraction of [0,.25,.75,1,.6,.2,0]){
+   act(()=>host.props.onImeProgress({overlap:280*fraction,fraction}));
+   expect(StyleSheet.flatten(frame().props.style).marginLeft).toBeCloseTo(0);
+   expect(StyleSheet.flatten(frame().props.style).marginRight).toBeCloseTo(144*(1-fraction));
+   expect(StyleSheet.flatten(controls().props.style).gap).toBeCloseTo(8*fraction);
+   expect(StyleSheet.flatten(tree.root.findByProps({testID:'draft-editor'}).props.style).paddingBottom).toBeCloseTo(52*fraction);
+   const capsule=tree.root.findAll(node=>node.type===View&&node.props.testID==='capsule')[0];
+   expect(StyleSheet.flatten(capsule.props.style).padding).toBeCloseTo(8*fraction);
+   if(fraction===0){
+    const trailingControlsWidth=3*48+2*StyleSheet.flatten(controls().props.style).gap;
+    expect(trailingControlsWidth).toBe(144);
+    expect(StyleSheet.flatten(frame().props.style).marginRight).toBeGreaterThanOrEqual(trailingControlsWidth);
+   }
+   expect(tree.root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);
+  }
+  act(()=>host.props.onImeProgress({overlap:280,fraction:1}));
+  await act(async()=>tree.update(render(false)));
+  expect(StyleSheet.flatten(frame().props.style).marginRight).toBe(0);
+  expect(StyleSheet.flatten(controls().props.style).gap).toBe(8);
+  expect(tree.root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);expect(input.props.value).toBe('Retained draft');expect(change).not.toHaveBeenCalled();
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('production integrated-leading 2-control DraftInput aligns native animated margins at 48+96dp with zero gap',async()=>{
+ let tree!:Renderer.ReactTestRenderer;const change=jest.fn();
+ const leading=<View testID="plus" style={{width:48,height:48}}/>;
+ const trailing=<><View testID="dictate" style={{width:48,height:48}}/><View testID="voice-chat" style={{width:48,height:48}}/></>;
+ const render=(compact:boolean)=><KeyboardLayout active><KeyboardCapsule testID="capsule"><DraftInput scope="same" compact={compact} keepExpanded={!compact} compactGap={0} animateLayout={false} value="Retained draft" onChangeText={change} leading={leading} trailingWidth={96} trailing={trailing}/></KeyboardCapsule></KeyboardLayout>;
+ await act(async()=>{tree=Renderer.create(render(true));});
+ try{
+  const input=tree.root.findByProps({accessibilityLabel:'Message draft'}),frame=()=>tree.root.findAllByProps({testID:'draft-input-frame'})[0]??input,host=tree.root.findByProps({testID:'native-keyboard-layout'});
+  const controls=()=>tree.root.findByProps({testID:'composer-controls'});
+  for(const fraction of [0,.25,.75,1,.6,.2,0]){
+   act(()=>host.props.onImeProgress({overlap:280*fraction,fraction}));
+   expect(StyleSheet.flatten(frame().props.style).marginLeft).toBeCloseTo(48*(1-fraction));
+   expect(StyleSheet.flatten(frame().props.style).marginRight).toBeCloseTo(96*(1-fraction));
+   expect(StyleSheet.flatten(controls().props.style).gap).toBeCloseTo(8*fraction);
+   expect(StyleSheet.flatten(tree.root.findByProps({testID:'draft-editor'}).props.style).paddingBottom).toBeCloseTo(52*fraction);
+   expect(tree.root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);
+  }
+  act(()=>host.props.onImeProgress({overlap:280,fraction:1}));
+  await act(async()=>tree.update(render(false)));
+  act(()=>host.props.onImeProgress({overlap:0,fraction:0}));
+  expect(StyleSheet.flatten(tree.root.findByProps({testID:'draft-editor'}).props.style).paddingBottom).toBe(52);
+  expect(StyleSheet.flatten(frame().props.style).marginLeft).toBe(0);
+  expect(StyleSheet.flatten(frame().props.style).marginRight).toBe(0);
+  expect(StyleSheet.flatten(controls().props.style).gap).toBe(8);
+  expect(tree.root.findByProps({accessibilityLabel:'Message draft'})).toBe(input);expect(input.props.value).toBe('Retained draft');expect(change).not.toHaveBeenCalled();
+ }finally{await act(async()=>tree.unmount());}
+});

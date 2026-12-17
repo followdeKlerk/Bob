@@ -6,7 +6,7 @@ import {TabGlyph,type TabGlyphName} from './tab-glyph';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {Text} from './app-text';
 import {FLUID_TAB_HEIGHT,fluidTabPath} from '../fluid-tabs';
-export type BottomDestination=TabGlyphName|'Terminal'|'Tools'|'Todos'|'Schedules';
+export type BottomDestination=TabGlyphName|'Terminal'|'Tools'|'Schedules';
 const tabs=[{id:'Notes'},{id:'Workstations'},{id:'Chat'},{id:'Agents'},{id:'Sessions'},{id:'Settings'}] as const;
 const AnimatedPath=Animated.createAnimatedComponent(Path);
 export function BottomTabs({selected,onSelect,onHeight,activeAgentCount=0}:{selected:string;onSelect:(tab:BottomDestination)=>void;onHeight?:(height:number)=>void;activeAgentCount?:number}){
@@ -52,4 +52,4 @@ export function BottomTabs({selected,onSelect,onHeight,activeAgentCount=0}:{sele
   </View>
  </View>;
 }
-const sTheme=themed(({colors,menuChrome})=>StyleSheet.create({bar:{width:'100%',maxWidth:760,alignSelf:'center',backgroundColor:colors.navigationSurface},icons:{width:'100%',flexDirection:'row',height:FLUID_TAB_HEIGHT},tab:{flex:1,minHeight:48,height:FLUID_TAB_HEIGHT},badge:{position:'absolute',top:7,left:'50%',marginLeft:4,minWidth:18,minHeight:18,paddingHorizontal:4,paddingVertical:1,borderRadius:12,borderWidth:1,borderColor:colors.foreground,backgroundColor:colors.selectedSurface,alignItems:'center',justifyContent:'center'},badgeText:{color:colors.foreground,fontSize:11,lineHeight:14,fontWeight:'700',fontVariant:['tabular-nums']}}));
+const sTheme=themed(({colors})=>StyleSheet.create({bar:{width:'100%',maxWidth:760,alignSelf:'center',backgroundColor:colors.navigationSurface},icons:{width:'100%',flexDirection:'row',height:FLUID_TAB_HEIGHT},tab:{flex:1,minHeight:48,height:FLUID_TAB_HEIGHT},badge:{position:'absolute',top:7,left:'50%',marginLeft:4,minWidth:18,minHeight:18,paddingHorizontal:4,paddingVertical:1,borderRadius:12,borderWidth:1,borderColor:colors.foreground,backgroundColor:colors.selectedSurface,alignItems:'center',justifyContent:'center'},badgeText:{color:colors.foreground,fontSize:11,lineHeight:14,fontWeight:'700',fontVariant:['tabular-nums']}}));

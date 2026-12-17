@@ -1,4 +1,4 @@
-import {Alert,NativeModules} from 'react-native';
+import {NativeModules} from 'react-native';
 import {VoiceChatSession,completedVoiceText,type VoiceInterest} from '../voice-chat';
 import {subscribeSpeech,stopSpeech,speechSnapshot} from '../speech';
 let speechEvent:(event:any)=>void;

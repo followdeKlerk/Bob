@@ -315,3 +315,21 @@ test.each([{height:120,fontScale:1},{height:300,fontScale:2}])('short viewport $
  expect(request.mock.calls.filter(c=>c[1]==='POST')).toHaveLength(1);
  await act(async()=>tree.unmount());
 });
+
+test('distinguishes pairing rejection, host prerequisites, and Mosh UDP disconnect without leaking secrets',async()=>{
+ const secret='secret-token-xyz';
+ const authRequest=jest.fn(async(_path:string,method?:string)=>{if(method==='POST')throw Object.assign(Error(secret),{httpStatus:401});return status;});
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<TerminalScreen visible target={target} workstation="workstation" allowed request={authRequest} onBack={()=>{}}/>);});
+ expect(output(tree)).toContain('pairing was rejected');
+ expect(output(tree)).not.toContain(secret);
+ await act(async()=>tree.unmount());
+
+ const okRequest=makeRequest();
+ await act(async()=>{tree=Renderer.create(<TerminalScreen visible target={target} workstation="workstation" allowed request={okRequest} onBack={()=>{}}/>);});
+ await act(async()=>running(tree));
+ await act(async()=>nativeView(tree).props.onState({nativeEvent:{session:'opaque-handle',phase:'failed',message:secret}}));
+ expect(output(tree)).toContain('60020–60027');
+ expect(output(tree)).not.toContain(secret);
+ await act(async()=>tree.unmount());
+});

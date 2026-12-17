@@ -50,6 +50,6 @@ test('only validated learning receipts join compact activity spacing without dis
  const tool={id:2,kind:'pi.assistant',model:[{role:'assistant',content:[{type:'toolCall',id:'t',name:'read',arguments:{}}]}]};
  expect(isCompactActivityEntry(learning)).toBe(true);
  expect(chatEntryGap(tool,learning)).toBe(0);expect(chatEntryGap(learning,tool)).toBe(0);
- expect(chatEntryGap(learning,{id:3,kind:'bob.user',data:{text:'Hello'}})).toBe(16);
+ expect(chatEntryGap(learning,{id:3,kind:'bob.user',data:{text:'Hello'}})).toBe(10);
  expect(isCompactActivityEntry(receipt({status:'unknown',text:'Claimed completed'}))).toBe(false);
 });

@@ -36,16 +36,80 @@ function extractUnifiedDiff(text:string):DiffLine[]|undefined{
  }));
 }
 
-/** Compact single-line activity; original arguments and recorded output stay expandable. */
+const SENSITIVE_KEY_RE=/secret|token|password|passwd|api[_-]?key|authorization|auth|cookie|credential|private[_-]?key|bearer|session[_-]?id/i;
+const DIFF_ARG_KEYS=new Set(['oldText','newText','old_string','new_string','Target','Replacement']);
+type ArgSummaryItem={label:string;value:string};
+
+function redactInlineSecrets(value:string):string{
+ return value
+  .replace(/\b(Bearer\s+)\S+/gi,'$1[Redacted]')
+  .replace(/([?&](?:token|key|secret|auth|password|api_key)=)[^&\s]+/gi,'$1[Redacted]');
+}
+
+function formatArgLabel(key:string):string{
+ if(key==='url'||key==='URL')return 'URL';
+ if(key==='file_path'||key==='path'||key==='Path')return 'Path';
+ const spaced=key.replace(/([a-z0-9])([A-Z])/g,'$1 $2').replaceAll('_',' ').trim();
+ return spaced?spaced[0].toUpperCase()+spaced.slice(1).toLowerCase():key;
+}
+
+function formatArgValue(key:string,value:unknown):string|undefined{
+ if(value===undefined||value===null)return undefined;
+ if(SENSITIVE_KEY_RE.test(key))return '[Redacted]';
+ if(typeof value==='string'){
+  const trimmed=redactInlineSecrets(value).trim();
+  if(!trimmed)return undefined;
+  const lines=trimmed.split('\n');
+  const first=lines[0].replace(/\s+/g,' ').trim();
+  const bounded=first.length>140?`${first.slice(0,137)}…`:first;
+  return lines.length>1?`${bounded} (+${lines.length-1} ${lines.length-1===1?'line':'lines'})`:bounded;
+ }
+ if(typeof value==='number'||typeof value==='boolean')return String(value);
+ if(Array.isArray(value))return `${value.length} ${value.length===1?'item':'items'}`;
+ if(typeof value==='object'){
+  const count=Object.keys(value as Record<string,unknown>).length;
+  return `${count} ${count===1?'field':'fields'}`;
+ }
+ return undefined;
+}
+
+function summarizeToolArguments(content:string,hasDiff:boolean):ArgSummaryItem[]|undefined{
+ try{
+  const parsed=JSON.parse(content);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return undefined;
+  const entries=Object.entries(parsed as Record<string,unknown>);
+  const items:ArgSummaryItem[]=[];
+  let omitted=0;
+  for(const [key,value] of entries){
+   if(hasDiff&&DIFF_ARG_KEYS.has(key))continue;
+   const formatted=formatArgValue(key,value);
+   if(!formatted)continue;
+   if(items.length<6){
+    items.push({label:formatArgLabel(key),value:formatted});
+   }else{
+    omitted++;
+   }
+  }
+  if(omitted>0){
+   items.push({label:'More',value:`+${omitted} more ${omitted===1?'field':'fields'}`});
+  }
+  return items;
+ }catch{
+  return undefined;
+ }
+}
+
+/** Compact single-line activity; readable summary by default with original arguments and output expandable. */
 function Content({name,content,result}:{name:string;content:string;result?:LinkedResult;quiet?:boolean}){
  const {colors,scheme}=useTheme();
  const styles=useThemedValue(stylesTheme);
  const tones=activityTones[scheme];
 
- const [open,setOpen]=useState(false),[resultOpen,setResultOpen]=useState(false);
+ const [open,setOpen]=useState(false),[rawArgsOpen,setRawArgsOpen]=useState(false),[resultOpen,setResultOpen]=useState(false);
  const resultText=!open||result?.content===undefined?'Result not available yet.':toolText(result.content);
  const presentation=toolPresentation(name,content),preview=open&&result?toolResultPreview(result.content,!!result.isError):undefined;
  const argDiff=open?extractToolDiff(content):undefined;
+ const argSummary=open?summarizeToolArguments(content,!!argDiff):undefined;
  const resultDiff=open&&resultOpen?extractUnifiedDiff(resultText):undefined;
  const failed=!!result?.isError||['failed','error'].includes(result?.status??'');
  const status=failed?'Failed':result?.status==='done'?'Completed':result?.status??'Status unavailable';
@@ -59,8 +123,31 @@ function Content({name,content,result}:{name:string;content:string;result?:Linke
     {!!argDiff.path&&<Text typography="mono" numberOfLines={1} style={styles.diffPath}>{argDiff.path}</Text>}
     {argDiff.lines.map((line,index)=><Text key={index} typography="mono" style={[styles.diffLine,line.kind==='add'&&{backgroundColor:tones.done.fill,color:tones.done.ink},line.kind==='del'&&{backgroundColor:tones.failed.fill,color:tones.failed.ink}]}>{line.text}</Text>)}
    </View>}
-   <View style={styles.row}><Text style={styles.label}>Arguments / content</Text><CopyAction text={content} label={`Copy tool content: ${name}`}/></View>
-   <Text typography="mono" selectable style={styles.code}>{pretty(content)}</Text>
+   {argSummary!==undefined?(
+    <>
+     {argSummary.length>0&&<View testID="tool-arg-summary" style={styles.summaryList}>
+      {argSummary.map((item,index)=>(
+       <View key={`${item.label}-${index}`} style={styles.summaryRow}>
+        <Text style={styles.summaryKey}>{item.label}</Text>
+        <Text style={styles.summaryValue}>{item.value}</Text>
+       </View>
+      ))}
+     </View>}
+     <Pressable accessibilityRole="button" accessibilityLabel={`Tool arguments: ${name}`} accessibilityState={{expanded:rawArgsOpen}} onPress={()=>setRawArgsOpen(!rawArgsOpen)} style={styles.resultButton}>
+      <Text style={styles.summary}>{rawArgsOpen?'Hide raw arguments':'Show raw arguments'}</Text>
+      {rawArgsOpen?<ChevronDown size={18} color={colors.muted}/>:<ChevronRight size={18} color={colors.muted}/>}
+     </Pressable>
+     {rawArgsOpen&&<>
+      <View style={styles.row}><Text style={styles.label}>Raw arguments</Text><CopyAction text={content} label={`Copy tool content: ${name}`}/></View>
+      <Text typography="mono" selectable style={styles.code}>{pretty(content)}</Text>
+     </>}
+    </>
+   ):(
+    <>
+     <View style={styles.row}><Text style={styles.label}>Arguments</Text><CopyAction text={content} label={`Copy tool content: ${name}`}/></View>
+     <Text typography="mono" selectable style={styles.code}>{pretty(content)}</Text>
+    </>
+   )}
    {result&&<>
     <Pressable accessibilityRole="button" accessibilityLabel={`Tool result: ${name}`} accessibilityState={{expanded:resultOpen}} onPress={()=>setResultOpen(!resultOpen)} style={styles.resultButton}>
      <Text style={styles.summary}>{resultOpen?'Hide result':'Show full result'}</Text>
@@ -71,18 +158,22 @@ function Content({name,content,result}:{name:string;content:string;result?:Linke
   </ActivityDisclosure>}
  </View>;
 }
-const stylesTheme=themed(({colors,menuChrome})=>StyleSheet.create({
+const stylesTheme=themed(({colors})=>StyleSheet.create({
  card:{minWidth:0},
  label:{color:colors.muted,fontSize:11,lineHeight:18,flexShrink:1},
  summary:{color:colors.body,fontSize:13,lineHeight:21,flexShrink:1},
  output:{color:colors.muted,fontSize:12,lineHeight:20},
- details:{paddingLeft:21,paddingBottom:10,gap:8},
+ details:{paddingLeft:12,paddingBottom:10,gap:8},
  row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  code:{fontFamily:APP_MONO_FONT_FAMILY,color:colors.body,fontSize:12,lineHeight:20},
+ summaryList:{gap:4},
+ summaryRow:{flexDirection:'row',flexWrap:'wrap',alignItems:'baseline',columnGap:8,rowGap:2},
+ summaryKey:{color:colors.muted,fontSize:11,lineHeight:18,fontWeight:'600'},
+ summaryValue:{color:colors.body,fontSize:12,lineHeight:19,flexShrink:1},
  diffBox:{borderRadius:8,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.surface,overflow:'hidden',paddingVertical:4},
  diffPath:{fontFamily:APP_MONO_FONT_FAMILY,color:colors.muted,fontSize:11,lineHeight:18,paddingHorizontal:8,paddingBottom:4},
  diffLine:{fontFamily:APP_MONO_FONT_FAMILY,color:colors.body,fontSize:12,lineHeight:19,paddingHorizontal:8,paddingVertical:1},
- resultButton:{minHeight:44,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ resultButton:{minHeight:48,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  error:{color:colors.foreground,fontSize:12,lineHeight:20},
 }));
 
