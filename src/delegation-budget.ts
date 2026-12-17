@@ -1,3 +1,4 @@
+import {proveAcpTool} from './acp-authority.js';
 import {defineDoc,LiveDoc,InboxDoc,type Conversation,type ConversationId,type EntryId,type TaskId,type Tx} from '@earendil-works/pi-durable';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import type {State} from './state.js';
@@ -23,23 +24,25 @@ async function clearGrants(tx:Tx,id:ConversationId,budget:Budget){
 }
 /** Called ONLY by the authenticated owner-input adapter, before native submit. If admission
  * fails, no matching native submission exists and this reserved scope cannot authorize tools. */
-export async function registerDelegationOwner(state:State,chat:Conversation,input:{requestId:string;clientRequestId:string;deviceId:string;allow:boolean}){
- await chat.commit(async tx=>{
-  const existing=await tx.submissionByRequest(chat.id,input.requestId),budget=await budgetDoc(tx,chat.id);
-  if(existing||budget.seen.includes(input.requestId))return;
-  // A steer can retain an already placed genuine report in this native run.
-  // Preserve its proof as context only, never as a grant in the new epoch.
-  const inputs=(await tx.doc(LiveDoc,chat.id)).run?.inputs??[],agents=await tx.doc(Subagents,chat.id),historical:Record<string,Dispatch>={};
-  if(inputs.length)for(const [toolId,dispatch] of Object.entries({...budget.contextDispatches,...budget.dispatches})){
-   const receipt=await validReport(tx,chat.id,toolId,dispatch,agents);
-   if(receipt&&inputs.includes(receipt.id))historical[toolId]=dispatch;
-  }
-  budget.contextDispatches=historical;
-  await clearGrants(tx,chat.id,budget);
-  const config=readDelegationBehavior(state);budget.epoch++;budget.owner={...input,adaptive:config.enabled,revision:behaviorRevision(state),fingerprint:fingerprint(config)};
-  budget.seen=[...budget.seen,input.requestId].slice(-100);budget.dispatches={};delete budget.explicitDispatches;delete budget.revoked;
-  if(input.allow){const meta=await tx.doc(ChatMeta,chat.id);meta.subagentRequests=[...(meta.subagentRequests??[]).filter(key=>key!==input.requestId),input.requestId].slice(-100);}
- },ctx);
+type OwnerInput={requestId:string;clientRequestId:string;deviceId:string;allow:boolean};
+export async function registerDelegationOwner(state:State,chat:Conversation,input:OwnerInput){
+ await chat.commit(tx=>registerDelegationOwnerInTransaction(state,tx,chat.id,input),ctx);
+}
+export async function registerDelegationOwnerInTransaction(state:State,tx:Tx,conversationId:ConversationId,input:OwnerInput){
+ const existing=await tx.submissionByRequest(conversationId,input.requestId),budget=await budgetDoc(tx,conversationId);
+ if(existing||budget.seen.includes(input.requestId))return;
+ // A steer can retain an already placed genuine report in this native run.
+ // Preserve its proof as context only, never as a grant in the new epoch.
+ const inputs=(await tx.doc(LiveDoc,conversationId)).run?.inputs??[],agents=await tx.doc(Subagents,conversationId),historical:Record<string,Dispatch>={};
+ if(inputs.length)for(const [toolId,dispatch] of Object.entries({...budget.contextDispatches,...budget.dispatches})){
+  const receipt=await validReport(tx,conversationId,toolId,dispatch,agents);
+  if(receipt&&inputs.includes(receipt.id))historical[toolId]=dispatch;
+ }
+ budget.contextDispatches=historical;
+ await clearGrants(tx,conversationId,budget);
+ const config=readDelegationBehavior(state);budget.epoch++;budget.owner={...input,adaptive:config.enabled,revision:behaviorRevision(state),fingerprint:fingerprint(config)};
+ budget.seen=[...budget.seen,input.requestId].slice(-100);budget.dispatches={};delete budget.explicitDispatches;delete budget.revoked;
+ if(input.allow){const meta=await tx.doc(ChatMeta,conversationId);meta.subagentRequests=[...(meta.subagentRequests??[]).filter(key=>key!==input.requestId),input.requestId].slice(-100);}
 }
 export async function revokeDelegation(tx:Tx,id:ConversationId,reason:string){const budget=await budgetDoc(tx,id);await clearGrants(tx,id,budget);budget.revoked=reason;budget.epoch++;}
 export async function stopDelegationHelper(tx:Tx,id:ConversationId,name:string){
@@ -169,11 +172,12 @@ export function externalDelegationUsage(budget:{external?:Record<string,{epoch:n
  const entries=Object.values(budget.external??{});return {dispatches:entries.filter(e=>e.epoch===epoch).length,active:entries.filter(e=>e.active).length};
 }
 export async function reserveExternalDelegation(state:State,tx:Tx,id:ConversationId,task:TaskId){
- const authority=await authorizeDelegation(state,tx,id),budget=await budgetDoc(tx,id),owner=budget.owner;
+ const acp=await proveAcpTool(tx,id,task,'managed_agy');
+ const authority=acp?{epoch:(await budgetDoc(tx,id)).epoch}:await authorizeDelegation(state,tx,id),budget=await budgetDoc(tx,id),owner=budget.owner;
  if(!owner?.allow||budget.revoked)throw Error(denied);
  const original=await tx.submissionByRequest(id,owner.requestId),live=await tx.doc(LiveDoc,id);
  // Managed external agents require the current paired owner input itself, never report continuation.
- if(!original||!live.run?.inputs.includes(original.id))throw Error(denied);
+ if(acp?(!acp.allowSubagents||acp.requestId!==owner.requestId||owner.revision!==behaviorRevision(state)||owner.fingerprint!==fingerprint(readDelegationBehavior(state))):(!original||!live.run?.inputs.includes(original.id)))throw Error(denied);
  const child=await tx.conversation(id);if(child?.owner)throw Error('Managed AGY is available only in the initiating owner conversation');
  const config=readDelegationBehavior(state),usage=externalDelegationUsage(budget,authority.epoch),saved=await agentRunBudgetUsage(tx,id,authority.epoch),active=await activeDelegationChildren(tx,id,config.maxActive+1);
  if(own(budget.external??{},String(task)))throw Error('External dispatch already recorded; never replay unknown effects');

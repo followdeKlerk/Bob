@@ -1,3 +1,4 @@
+import {acpPairingCurrent} from './acp-authority.js';
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {LiveDoc,ProviderDoc,type ConversationId,type TaskId,type Tx} from '@earendil-works/pi-durable';
 import type {Provider} from '@earendil-works/pi-ai/models';
@@ -24,6 +25,7 @@ export function createCatalogueHandoffFence(state?:State){
  // The script gets a short reference, not ciphertext large enough to make
  // Codemode spill its output. Protect the backing payload with the same AEAD.
  const references=new Map<string,string>();
+ const acpResults=new Map<string,{source:ConversationId;task:TaskId;runId:string;deviceId:string;pairing:string;agents:AgentCatalogueEntry[]}>();
  function hydrate(context:TranscriptContext,sessionId:string|undefined,signal?:AbortSignal):TranscriptContext{
   const digest=hash(JSON.stringify(context.messages));
   const expanded=new Set<string>();
@@ -55,6 +57,18 @@ export function createCatalogueHandoffFence(state?:State){
  }
 
  return {
+  sealAcp(source:ConversationId,task:TaskId,proof:{runId:string;deviceId:string;pairing:string;nested?:boolean},agents:AgentCatalogueEntry[]){
+   // Nested ACP results are deliberately opaque: no script or arbitrary copied
+   // reference receives plaintext without a canonical protected outer handoff.
+   const ref=proof.nested?nestedMarker+randomBytes(24).toString('base64url'):marker+randomBytes(32).toString('base64url');
+   if(acpResults.size>=256)acpResults.delete(acpResults.keys().next().value!);
+   acpResults.set(ref,{source,task,...proof,agents:JSON.parse(JSON.stringify(agents))});return ref;
+  },
+  revealAcp(ref:string,source:ConversationId,task:TaskId,proof:{runId:string;deviceId:string;pairing:string}){
+   const result=acpResults.get(ref);acpResults.delete(ref);
+   if(!result||result.source!==source||result.task!==task||result.runId!==proof.runId||result.deviceId!==proof.deviceId||result.pairing!==proof.pairing||!acpPairingCurrent(proof.runId,source,proof.deviceId,proof.pairing))throw Error('ACP catalogue handoff denied');
+   return JSON.stringify(result.agents);
+  },
   bind(signal:AbortSignal,check:()=>void){checks.set(signal,check);},
   /** One-shot object-identity ticket: the native generation hook verifies the
    * current run, and the exact unchanged transcript must reach the adapter. */

@@ -1,3 +1,4 @@
+import {proveAcpTool,readAcpOwnerReceipt} from './acp-authority.js';
 import {configure,defineExtension,defineTool,type ConversationId,type Harness,type Tx,type TaskId} from '@earendil-works/pi-durable';
 import type {Context} from '@earendil-works/chord/context';
 import type {Models} from '@earendil-works/pi-ai/models';
@@ -35,10 +36,14 @@ export function createAgentDispatch({state,models,getHarness,getLibraryId}:{stat
   const config=readDelegationBehavior(state);
   if(!owner?.allow||budget.revoked||owner.adaptive!==config.enabled||owner.revision!==behaviorRevision(state)||owner.fingerprint!==fingerprint(config)||await retiredInTransaction(tx,root))throw Error('Owner admission denied');
   const submission=await tx.submissionByRequest(root,owner.requestId);
-  if(!submission||!await admission(tx,{conversationId:root,submissionId:submission.id,requestId:owner.requestId,clientRequestId:owner.clientRequestId,deviceId:owner.deviceId}))throw Error('Owner admission denied');
+  const acp=await readAcpOwnerReceipt(tx,root,owner.requestId);
+  if(acp){if(!acp.allowSubagents||acp.deviceId!==owner.deviceId||acp.clientRequestId!==owner.clientRequestId)throw Error('Owner admission denied');}
+  else if(!submission||!await admission(tx,{conversationId:root,submissionId:submission.id,requestId:owner.requestId,clientRequestId:owner.clientRequestId,deviceId:owner.deviceId}))throw Error('Owner admission denied');
   return budget;
  }
  async function authorizeOrigin(tx:Tx,source:ConversationId,tool:TaskId){
+  const acp=await proveAcpTool(tx,source,tool);
+  if(acp)return {origin:source,deviceId:acp.deviceId};
   const origin=await proveAgentRunTool(tx,source,tool,Date.now());if(!origin)return null;
   if(await retiredInTransaction(tx,source))throw Error('Agent lineage denied');
   const budget=await proof(tx,origin.root);return {origin:origin.root,deviceId:budget.owner!.deviceId};
@@ -49,6 +54,8 @@ export function createAgentDispatch({state,models,getHarness,getLibraryId}:{stat
   if(!scope)return null;
   if(await retiredInTransaction(tx,source))throw Error('Agent lineage denied');
   const {owner}=await proof(tx,scope.root);
+  const acp=await readAcpOwnerReceipt(tx,scope.root,owner!.requestId);
+  if(acp){if(!acp.allowSubagents||acp.deviceId!==owner!.deviceId||acp.clientRequestId!==owner!.clientRequestId)throw Error('Owner admission denied');return [{deviceId:acp.deviceId,pairing:acp.pairing}];}
   const receipts=await tx.doc(OwnerInputReceipts,scope.root);
   const receipt=receipts.items.find(x=>x.requestId===owner!.requestId&&x.deviceId===owner!.deviceId);
   if(!receipt)throw Error('Owner admission denied');
@@ -67,12 +74,13 @@ export function createAgentDispatch({state,models,getHarness,getLibraryId}:{stat
   const enabled=[...new Map([...effective.callable,...effective.tools,...effective.deferred].map(t=>[t.name,t])).values()];
   const edge=String(api.taskId),now=Date.now();
   const child=await api.commit(async tx=>{
+   const acp=await proveAcpTool(tx,api.conversationId,api.taskId,'agent_dispatch');
    const root=await rootFor(tx,api.conversationId),budget=await proof(tx,root),doc=await tx.doc(AgentRunLedger,root);
    const profile=(await tx.doc(AgentProfiles,library)).profiles[profileId];
    if(!profile||profile.archived||profile.revision!==snapshot.revision||JSON.stringify(profile)!==JSON.stringify(snapshot))throw Error('Agent profile changed; retry');
    checkAgentRouteProof(profile,models,routeProof);
    if(!doc.root||doc.root.epoch!==budget.epoch){if(root!==api.conversationId)throw Error('Agent root missing');const config=readDelegationBehavior(state),start=(await tx.doc(AgentStartSnapshot,root)).profile;
-    await initializeAgentRunLedger(tx,{conversation:root,task:api.taskId,epoch:budget.epoch,request:budget.owner!.requestId,expires:now+60*60*1000,maxActive:config.maxActive,maxDispatches:config.maxDispatches,...(start?{profile:start.id}:{})},now);
+    await initializeAgentRunLedger(tx,{conversation:root,task:api.taskId,epoch:budget.epoch,request:budget.owner!.requestId,...(acp?{acpRun:acp.runId}:{}),expires:now+60*60*1000,maxActive:config.maxActive,maxDispatches:config.maxDispatches,...(start?{profile:start.id}:{})},now);
    }
    const rootTask=(await tx.doc(AgentRunLedger,root)).root!.task;
    await reserveAgentRun(tx,root,rootTask,{id:edge,parent:api.conversationId,parentTask:api.taskId,profile:profileId},now);

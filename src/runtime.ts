@@ -1,4 +1,5 @@
 import {createManagedAgy} from './managed-agy.js';
+import {createChatRuntime,type ChatRuntimeOptions} from './chat-runtime.js';
 import {createLearning} from './learning.js';
 import {createRetiredChatFence,excludeRetiredModels} from './retired-chat-profile.js';
 import {createReplyPresentation} from './reply-presentation.js';
@@ -17,13 +18,15 @@ import {agentSendFile,agentOwnerSurfaceWrappers} from './agent-owner-surfaces.js
 import {backendMemory} from './memory.js';
 import {agentPhoneLocation} from './phone-location.js';
 import {createAgentDispatch} from './agent-dispatch.js';
+import {createAgentMailbox} from './agent-mailbox.js';
+import {createLocalMcpBridge} from './local-mcp-bridge.js';
 import {notesOperation} from './notes-agent.js';
 import {searchHistory} from './history-search.js';
 import { join } from "node:path";
 import {maintenancePort} from './maintenance-port.js';
 import {hostname} from "node:os";
 import {conversationOperation} from "./conversation-network.js";
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync } from "node:fs";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import {
@@ -38,10 +41,8 @@ import {createCodingWithCodemode} from './codemode.js';
 import {createResources,createSoulReader} from "@bob-local/resources";
 import { State } from "./state.js";
 import {acquireOwner} from "./ownership.js";
-import {readControlFloor,prepareFreshPi15Floor,prepareFreshPi151Floor,installedDurableVersion,assertRuntimeFloor,pi151Fingerprint} from './maintenance-migration.js';
+import {readControlFloor,prepareFreshPi15Floor,prepareFreshPi151Floor,prepareFreshPi110Floor,installedDurableVersion,assertRuntimeFloor,pi151Fingerprint,pi110Fingerprint} from './maintenance-migration.js';
 import { ChatMeta, Library, Todos, Questions } from "./documents.js";
-import {encodeCursor,decodeCursor} from './pagination.js';
-import { SubagentTools } from "./subagents.js";
 import {createWebTools} from "./web-tools.js";
 import {createInteractive} from "./interactive.js";
 import {registerModules} from './modules.js';
@@ -69,7 +70,7 @@ export function composeResources(base:import('@earendil-works/pi-durable').Exten
     wraps:all.flatMap(extension=>extension.wraps??[]),
   });
 }
-export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean;agyTransport?:NonNullable<Parameters<typeof createManagedAgy>[2]>['transport'];agyMaxReviews?:number}={}) {
+export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean;agyTransport?:NonNullable<Parameters<typeof createManagedAgy>[2]>['transport'];agyMaxReviews?:number;runtimeTransport?:ChatRuntimeOptions['transport'];runtimeExecutables?:ChatRuntimeOptions['executables']}={}) {
   const releaseOwner=acquireOwner(state.dir);
   let disposeCustom=()=>{};
   let closeCatalog=async()=>{};
@@ -79,6 +80,8 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
   let closeMaintenanceReports=async()=>{};
   let closeCodemode=async()=>{};
   let closeManagedAgy=async()=>{};
+  let closeChatRuntime=async()=>{};
+  let closeMailboxBridge=async()=>{};
   let closeWeb=async()=>{};
   let closeReplyPresentation=()=>{};
   let disposeInteractive=()=>{};
@@ -88,7 +91,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const errors:unknown[]=[];
     // Join native invocations before destroying the VM host. Attempt every cleanup,
     // even on startup failure or when another resource's close throws.
-    for(const dispose of [closeManagedAgy,closeCatalog,disposeInteractive,closeMaintenanceReports,closePush,closeLearning,closeMemory,closeReplyPresentation,()=>openedHarness?.close(ctx),closeCodemode,closeWeb,disposeCustom,releaseOwner]){
+    for(const dispose of [closeChatRuntime,closeMailboxBridge,closeManagedAgy,closeCatalog,disposeInteractive,closeMaintenanceReports,closePush,closeLearning,closeMemory,closeReplyPresentation,()=>openedHarness?.close(ctx),closeCodemode,closeWeb,disposeCustom,releaseOwner]){
       try {await dispose();} catch(error){errors.push(error);}
     }
     if(errors.length)throw new AggregateError(errors,'Runtime cleanup failed');
@@ -98,7 +101,9 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     // Under the owner lock, only an absent native DB may establish a fresh origin.
     let floor=readControlFloor(state.dir,true);
     const durableVersion=installedDurableVersion();
-    if(durableVersion==='1.5.1'&&(floor.kind==='legacy'||floor.kind==='pi15-fresh')){
+    if(durableVersion==='1.10.0'&&(floor.kind==='legacy'||floor.kind==='pi15-fresh'||(floor.kind==='pi151'&&floor.origin==='fresh'))){
+      floor=prepareFreshPi110Floor(state.dir,{id:'fresh-bootstrap',cli:new URL('./cli.js',import.meta.url).pathname,durableVersion,compatibility:pi110Fingerprint});
+    }else if(durableVersion==='1.5.1'&&(floor.kind==='legacy'||floor.kind==='pi15-fresh')){
       floor=prepareFreshPi151Floor(state.dir,{id:'fresh-bootstrap',cli:new URL('./cli.js',import.meta.url).pathname,durableVersion,compatibility:pi151Fingerprint});
     }else if(durableVersion==='1.5.0'&&floor.kind==='legacy'){
       prepareFreshPi15Floor(state.dir);floor=readControlFloor(state.dir,true);
@@ -123,12 +128,14 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const retired=createRetiredChatFence(state,registry);
     const models=excludeRetiredModels(delegation.models);
     const agentDispatch=createAgentDispatch({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
-    const resources = createResources(()=>libraryId,async(source,input,context)=>{
-      if(input.mode==='search')return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,input);
+    const agentMailbox=createAgentMailbox({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
+    const mailboxBridge=createLocalMcpBridge({tools:agentMailbox.mcpTools,callTool:agentMailbox.callMcpTool});closeMailboxBridge=()=>mailboxBridge.close();
+    const resources = createResources(()=>libraryId,async(source,input)=>{
+      if(input.mode==='search')return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,{...input,originConversationId:Number(source)});
       if(input.mode==='page'&&input.conversationId===undefined)throw Error('Specify conversationId for page mode.');
       const {mode: _mode,...request}=input;
       if(input.conversationId===undefined&&!input.cursor&&!input.query){const result=await conversationOperation(state,{harness,models,library:{id:libraryId}},{originBackendId:state.id,name:hostname(),allConversations:true,read:[],message:[]},'conversations',{...request,destinationBackendId:state.id,originConversationId:source});return {...result,readOnly:true};}
-      if(input.conversationId===undefined&&!input.cursor&&input.query)return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,input);
+      if(input.conversationId===undefined&&!input.cursor&&input.query)return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,{...input,originConversationId:Number(source)});
       if(input.conversationId===undefined)throw Error('Specify conversationId for page mode. Use search mode to discover matching conversations first.');
       const result=await conversationOperation(state,{harness,models,library:{id:libraryId}},{originBackendId:state.id,name:hostname(),allConversations:true,read:[],message:[]},'history',{...request,destinationBackendId:state.id,originConversationId:source});
       return {...result,readOnly:true};
@@ -151,6 +158,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const email=createEmailRead(()=>harness);
     const phone=createPhoneTools(state,async(id,context)=>{const library=await harness.conversation(libraryId,context),chat=await harness.conversation(id,context);return library&&chat?{h:harness,library,chat}:undefined;},agentDispatch.authorizeOrigin);
     const managedAgy=createManagedAgy(state,()=>harness,{transport:options.agyTransport,maxReviews:options.agyMaxReviews});closeManagedAgy=()=>managedAgy.close();
+    const chatRuntime=createChatRuntime(state,()=>harness,{transport:options.runtimeTransport,executables:options.runtimeExecutables,mailboxBridge,memory,catalogueFence:catalogueHandoffFence});closeChatRuntime=()=>chatRuntime.close();
     const diagnostics=createDiagnosticExtension(state,async(id,context)=>(await harness.conversation(id as ConversationId,context))??undefined,agentDispatch.authorizeOrigin);
     // Host-composed custom extension: existing resources selections gain the tool,
     // without changing persisted module identities or any existing task definition.
@@ -162,6 +170,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       {name:email.name,tools:email.tools,sections:email.sections},
       learning.extension,
       agentDispatch.extension,
+      agentMailbox.extension,
       agentOwnerSurfaceWrappers(resources,state,agentDispatch.authorizeOrigin),
       createAgentCatalogueExtension(()=>harness,()=>libraryId,ownerRootCatalogueAuthority(ownerInputProof(state)),catalogueHandoffFence,ownerInputProof(state),agentDispatch.catalogueWitnesses),
     ]);
@@ -208,6 +217,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const retiring=await retired.abortPending(harness,retiredIds);
     await delegation.restore(harness);
     await managedAgy.recover();
+    await chatRuntime.recover();
     await recoverDelegationCommands(state,harness,delegation);
     if(options.resume!==false&&registry.snapshot().extension(memory.extension.name)){
       const attached=await memory.attach(harness,storage,state.id,{selectExisting:true});closeMemory=attached.close;
@@ -231,7 +241,9 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     return {
       harness,
       agentDispatch,
+      agentMailbox,
       managedAgy,
+      chatRuntime,
       catalogueHandoffFence,
       replyPresentation,
       push,

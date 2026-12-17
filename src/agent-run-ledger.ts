@@ -1,11 +1,12 @@
 import {defineDoc,InboxDoc,LiveDoc,NestedCallDoc,type ConversationId,type SubmissionId,type TaskId,type Tx} from '@earendil-works/pi-durable';
 import {DelegationBudget,activeDelegationChildren,externalDelegationUsage} from './delegation-budget.js';
+import {proveAcpTool,readAcpOwnerReceipt} from './acp-authority.js';
 
 /** Only a trusted dispatcher may call these functions: arguments are
  * identities, never evidence of permission. One ledger per root conversation deliberately
  * retains at most one epoch and rotates only once all prior edges are inactive. */
 type Edge={parent:ConversationId;parentTask:TaskId;profile:string;depth:number;ancestry:string[];status:'pending'|'attached'|'cancelled'|'settled';child?:ConversationId;anchor?:TaskId;reporter?:TaskId};
-type Root={conversation:ConversationId;task:TaskId;epoch:number;request:string;expires:number;maxActive:number;maxDispatches:number;profile?:string;revoked:boolean;stopping?:boolean;edges:Record<string,Edge>};
+type Root={conversation:ConversationId;task:TaskId;epoch:number;request:string;acpRun?:string;expires:number;maxActive:number;maxDispatches:number;profile?:string;revoked:boolean;stopping?:boolean;edges:Record<string,Edge>};
 export const AgentRunLedger=defineDoc<{root?:Root}>({kind:'bob.agent-run-ledger',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({})});
 async function edgeIsActive(tx:Tx,e:Edge){
  if(e.status==='pending')return true;
@@ -39,6 +40,11 @@ async function authority(tx:Tx,r:Root,now:number){
  const budget=await tx.doc(DelegationBudget,r.conversation);
  const owner=budget.owner;
  if(r.revoked||!Number.isSafeInteger(now)||now>=r.expires||budget.revoked||budget.epoch!==r.epoch||!owner?.allow||owner.requestId!==r.request||owner.requestId!==`device:${owner.deviceId}:${owner.clientRequestId}`)return fail();
+ if(r.acpRun!==undefined){
+  const receipt=await readAcpOwnerReceipt(tx,r.conversation,r.request);
+  if(!receipt?.allowSubagents||receipt.runId!==r.acpRun||receipt.deviceId!==owner.deviceId||receipt.clientRequestId!==owner.clientRequestId)return fail();
+  return;
+ }
  const receipt=await tx.submissionByRequest(r.conversation,r.request);
  if(receipt?.type!=='input'||!['placed','done'].includes(receipt.status)||receipt.entry===undefined)return fail();
  const entry=await tx.entry(receipt.entry),data=entry?.data as {allowSubagents?:unknown;requestId?:unknown}|undefined;
@@ -71,22 +77,30 @@ async function currentDispatcher(tx:Tx,conversation:ConversationId,taskId:TaskId
  if(!run||run.afterRun)return fail();
  await approvedInputs(tx,scope,conversation,run.inputs,expectedInput);
  const task=await tx.task(taskId),generation=await tx.task(run.taskId);
- if(!task||task.kind!=='pi.tool'||task.version!==3||task.conversationId!==conversation||task.owner!==run.taskId||task.abortRequested||task.abortReason||task.state.status!=='running')return fail();
+ if(!task||task.kind!=='pi.tool'||![3,4,5].includes(task.version)||task.conversationId!==conversation||task.owner!==run.taskId||task.abortRequested||task.abortReason||task.state.status!=='running')return fail();
  if(!generation||generation.kind!=='pi.generation'||generation.conversationId!==conversation||generation.owner!==undefined||generation.background||generation.abortRequested||generation.abortReason||generation.state.status!=='waiting')return fail();
  const input=task.input as {kind?:unknown;assistant?:unknown;callId?:unknown},checkpoint=generation.state.checkpoint as {phase?:unknown;assistant?:unknown;tools?:unknown};
  if(input?.kind!=='model'||checkpoint.phase!=='tools'||checkpoint.assistant!==input.assistant||!Array.isArray(checkpoint.tools)||!checkpoint.tools.includes(taskId)||!live.tools?.some(slot=>slot.taskId===taskId&&slot.name==='agent_dispatch'&&slot.callId===input.callId&&!slot.unoffered))return fail();
 }
+async function currentRootDispatcher(tx:Tx,root:Root,task:TaskId){
+ if(root.acpRun!==undefined){
+  const proof=await proveAcpTool(tx,root.conversation,task,'agent_dispatch');
+  if(!proof?.allowSubagents||proof.runId!==root.acpRun||proof.requestId!==root.request)return fail();
+  return;
+ }
+ const receipt=await tx.submissionByRequest(root.conversation,root.request);if(!receipt)return fail();
+ await currentDispatcher(tx,root.conversation,task,receipt.id,root);
+}
 /** Must run before any table writes in the enclosing transaction. Limits and expiry are host policy,
  * not tool arguments. The committed owner receipt and epoch are rechecked on every operation; only dispatch requires a live tool. */
-export async function initializeAgentRunLedger(tx:Tx,input:{conversation:ConversationId;task:TaskId;epoch:number;request:string;expires:number;maxActive:number;maxDispatches:number;profile?:string},now:number){
+export async function initializeAgentRunLedger(tx:Tx,input:{conversation:ConversationId;task:TaskId;epoch:number;request:string;acpRun?:string;expires:number;maxActive:number;maxDispatches:number;profile?:string},now:number){
  if(!validId(input.request)||(input.profile!==undefined&&!validId(input.profile))||!Number.isSafeInteger(input.maxActive)||input.maxActive<1||!Number.isSafeInteger(input.maxDispatches)||input.maxDispatches<1||input.maxDispatches>10000||!Number.isSafeInteger(input.expires))return fail();
  const doc=await tx.doc(AgentRunLedger,input.conversation);
  const root:Root={...input,revoked:false,edges:{}};
  await authority(tx,root,now);
- const receipt=await tx.submissionByRequest(input.conversation,input.request);if(!receipt)return fail();
- await currentDispatcher(tx,input.conversation,input.task,receipt.id,root);
+ await currentRootDispatcher(tx,root,input.task);
  if(doc.root){const old=doc.root;
-  if(old.epoch===input.epoch){if(old.conversation!==input.conversation||old.task!==input.task||old.request!==input.request||old.expires!==input.expires||old.maxActive!==input.maxActive||old.maxDispatches!==input.maxDispatches||old.profile!==input.profile)return fail();return;}
+  if(old.epoch===input.epoch){if(old.conversation!==input.conversation||old.task!==input.task||old.request!==input.request||old.acpRun!==input.acpRun||old.expires!==input.expires||old.maxActive!==input.maxActive||old.maxDispatches!==input.maxDispatches||old.profile!==input.profile)return fail();return;}
   // Never discard live reservations: old generations lose authority on owner rotation,
   // and must be explicitly stopped/reconciled before a fresh bounded epoch can start.
   if(old.stopping||input.epoch<=old.epoch||old.conversation!==input.conversation||await countActiveEdges(tx,Object.values(old.edges)))return fail();
@@ -109,7 +123,7 @@ export async function reserveAgentRun(tx:Tx,rootConversation:ConversationId,root
  const root=await rootOf(tx,rootConversation,rootTask,now);
  if(!validKey(input.id)||!validId(input.profile))return fail();
  let depth=1,ancestry=root.profile?[root.profile]:[];
- if(input.parent===rootConversation){const receipt=await tx.submissionByRequest(rootConversation,root.request);if(!receipt)return fail();await currentDispatcher(tx,input.parent,input.parentTask,receipt.id,root);}
+ if(input.parent===rootConversation)await currentRootDispatcher(tx,root,input.parentTask);
  else {const parents=Object.values(root.edges).filter(e=>e.child===input.parent&&e.status==='attached');if(parents.length!==1)return fail();const parent=parents[0];await proveEdge(tx,parent);depth=parent.depth+1;ancestry=[...parent.ancestry,parent.profile];if(parent.reporter===undefined)return fail();const receipt=await tx.submissionByRequest(input.parent,`agent-run-child:${parent.reporter}`);if(!receipt)return fail();await currentDispatcher(tx,input.parent,input.parentTask,receipt.id,root);}
  if(depth>2||ancestry.includes(input.profile))return fail();
  const old=get(root,input.id);
@@ -150,7 +164,7 @@ export async function authorizeAgentRunDelivery(tx:Tx,conversation:ConversationI
  const anchor=await tx.task(edge.anchor!);if(anchor?.kind!=='bob.agent-run-anchor'||anchor.version!==1||anchor.owner!==undefined||!anchor.background)return fail();
  // Every ancestor remains attached and natively owned; no sibling or unrelated root can grant authority.
  if(edge.depth===2){const parents=Object.values(root.edges).filter(e=>e.child===edge.parent&&e.status==='attached');if(parents.length!==1)return fail();await proveEdge(tx,parents[0]);}
- return {parent:edge.parent,child:edge.child!,profile:edge.profile};
+ return {parent:edge.parent,child:edge.child!,profile:edge.profile,passive:root.acpRun!==undefined&&edge.parent===root.conversation};
 }
 /** An ancestor remains active until all its immediate descendants have settled. */
 export async function agentRunHasActiveDescendants(tx:Tx,conversation:ConversationId,rootTask:TaskId,id:string,reporter:TaskId,now:number){
@@ -197,7 +211,7 @@ export async function recordAgentRunReporter(tx:Tx,conversation:ConversationId,r
  * any table writes, then recordAgentRunCreated after creating anchor, child and reporter. */
 export async function authorizeAgentRunCreation(tx:Tx,conversation:ConversationId,rootTask:TaskId,id:string,now:number){
  const root=await rootOf(tx,conversation,rootTask,now),edge=get(root,id);if(!edge||edge.status!=='pending')return fail();
- if(edge.parent===conversation){const receipt=await tx.submissionByRequest(conversation,root.request);if(!receipt)return fail();await currentDispatcher(tx,edge.parent,edge.parentTask,receipt.id,root);}
+ if(edge.parent===conversation)await currentRootDispatcher(tx,root,edge.parentTask);
  else {const parent=Object.values(root.edges).find(e=>e.child===edge.parent&&e.status==='attached');if(!parent||parent.reporter===undefined)return fail();await proveEdge(tx,parent);const receipt=await tx.submissionByRequest(edge.parent,`agent-run-child:${parent.reporter}`);if(!receipt)return fail();await currentDispatcher(tx,edge.parent,edge.parentTask,receipt.id,root);}
  return {parent:edge.parent};
 }
@@ -251,7 +265,7 @@ export async function proveAgentRunTool(tx:Tx,source:ConversationId,tool:TaskId,
  if(checkpoint.phase!=='tools'||!Array.isArray(checkpoint.tools))return fail();
  let id=tool;
  for(let depth=0;depth<32;depth++){
-  const task=await tx.task(id);if(!task||task.kind!=='pi.tool'||task.version!==3||task.conversationId!==source||task.abortRequested||task.abortReason||task.state.status!=='running')return fail();
+  const task=await tx.task(id);if(!task||task.kind!=='pi.tool'||![3,4,5].includes(task.version)||task.conversationId!==source||task.abortRequested||task.abortReason||task.state.status!=='running')return fail();
   const call=task.input as {kind?:string;assistant?:unknown;callId?:string;parent?:TaskId;parentCallId?:string;key?:string;call?:{id?:string;name?:string}};
   if(call.kind==='model'){
    if(task.owner!==run.taskId||checkpoint.assistant!==call.assistant||!checkpoint.tools.includes(id)||!live.tools?.some(s=>s.taskId===id&&s.callId===call.callId&&!s.unoffered))return fail();

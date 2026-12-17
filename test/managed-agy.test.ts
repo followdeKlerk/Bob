@@ -33,6 +33,25 @@ async function setup(prompt='work',allow=true,role:'worker'|'reviewer'='worker',
  const choose=(r:any,optionId:string,token=device.credential)=>post(`/chats/${id}/managed-agy`,{runId:r.id,approvalId:r.approval.id,action:'choose',optionId},token);
  return {dir,state,app,runtime,chat,id,device,other,post,get,runs,wait,choose,faux,models,async close(){await app.close();state.close();}};
 }
+test('prompt uses the remaining run deadline, not a shorter RPC cap or a fresh 15 minutes',{timeout:20000},async()=>{
+ const calls:{method:string;at:number;timeout?:number}[]=[];
+ const t=await setup('work',true,'worker',undefined,(...args)=>{
+  const client=transport(...args),rpc=client.rpc.bind(client);
+  client.rpc=(method,params,timeout,settled)=>{
+   calls.push({method,at:Date.now(),timeout});return rpc(method,params,timeout,settled);
+  };
+  return client;
+ });
+ try{
+  const run=await t.wait(r=>r.approval?.kind==='permission');
+  const prompts=calls.filter(c=>c.method==='session/prompt');assert.equal(prompts.length,1);
+  const {at,timeout}=prompts[0];assert.ok(timeout&&timeout>600000&&timeout<900000);
+  assert.ok(Math.abs(at+timeout-run.expiresAt)<100,'setup time must count against the existing deadline');
+  assert.ok(calls.some(c=>c.method==='initialize'&&c.timeout===45000));
+  await t.choose(run,'deny');await t.chat.waitForIdle(ctx);
+  assert.equal(wireAt(t.dir).filter(m=>m.method==='session/prompt').length,1);
+ }finally{await t.close();}
+});
 test('owner-authorized managed AGY launches automatically but exact source-phone permissions remain gated',{timeout:20000},async()=>{
  const t=await setup();try{
   const permission=await t.wait(r=>r.approval?.kind==='permission');assert.equal(permission.status,'running');assert.equal(permission.output,'');assert.equal(existsSync(join(t.dir,'approved.txt')),false);

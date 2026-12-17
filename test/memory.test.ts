@@ -46,6 +46,23 @@ async function setup(options:{storage?:any;fake?:ReturnType<typeof server>;extra
 async function saves(h:HarnessType,id:ConversationId){const a=await h.snapshot(MemoryActivity,id,ctx);return Promise.all((a?.recentSaves??[]).map(async key=>({key,...(await h.snapshot(MemorySaves,id,key,ctx))!})));}
 async function chat(h:HarnessType){return h.createConversation({ownership:{kind:'ownerless'},agent:{model:{provider:'faux',modelId:'faux-1'}}},ctx);}
 
+test('external turns use selected Hindsight banks, opt out, and retain each run once',async()=>{
+ const r=await setup();
+ try{
+  const c=await chat(r.h);
+  assert.match((await r.memory.recallExternal(c.id,'What did the historical project use?',ctx))??'',/Historic work used PostgreSQL/);
+  assert.equal(await r.memory.recallExternal(c.id,'Private request #nomem',ctx),undefined);
+  await r.memory.retainExternal(c.id,'excluded','Private request #nomem','Private answer',ctx);
+  await r.memory.retainExternal(c.id,'turn-1','An ordinary request','The public answer',ctx);
+  await r.memory.retainExternal(c.id,'turn-1','An ordinary request','Duplicate answer',ctx);
+  assert.deepEqual((await saves(r.h,c.id)).map(s=>s.key),['acp:turn-1']);
+  await c.configure({extensions:{remove:[r.memory.extension]}},ctx);
+  assert.equal(await r.memory.recallExternal(c.id,'What did the historical project use?',ctx),undefined);
+  await r.memory.retainExternal(c.id,'disabled','Another request','Another answer',ctx);
+  assert.deepEqual((await saves(r.h,c.id)).map(s=>s.key),['acp:turn-1']);
+ }finally{await r.close();}
+});
+
 test('native module recalls both banks once per run, deduplicates, and retains only canonical user/final answer',{timeout:12000},async()=>{
  const extra=defineExtension({name:'fixture.tools',tools:[defineTool({name:'probe',parameters:schema.obj({},{open:true}),execute:async()=>({output:[{type:'text',text:'RAW_TOOL_OUTPUT_SECRET'}]})})]});
  const r=await setup({extra}),seen:any[]=[];

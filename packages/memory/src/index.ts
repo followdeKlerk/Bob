@@ -19,6 +19,10 @@ const errorCode=(error:unknown)=>error instanceof UnsafeAcknowledgement?'Server 
 const recent=(items:string[],key:string)=>[key,...items.filter(k=>k!==key)].slice(0,30);
 /** No upstream patches. All persistence is through public Durable documents/tasks/commits. */
 export type MemoryHostOptions={/** Exact canonical owner input kinds admitted by this host; never a wildcard. */ownerInputKinds?:readonly string[]};
+export type ExternalMemory={
+ recallExternal(id:ConversationId,text:string,ctx:Context):Promise<string|undefined>;
+ retainExternal(id:ConversationId,runId:string,user:string,answer:string,ctx:Context):Promise<void>;
+};
 export function createHindsightMemory(input:Partial<MemoryConfig>={},transport:typeof fetch=fetch,options:MemoryHostOptions={}){
  const ownerInputKinds=new Set(options.ownerInputKinds??['pi.user']);
  if(!ownerInputKinds.size||[...ownerInputKinds].some(kind=>!kind||typeof kind!=='string'))throw Error('Specify canonical owner input kinds');
@@ -219,5 +223,35 @@ export function createHindsightMemory(input:Partial<MemoryConfig>={},transport:t
    return {flush:async()=>{await chain;},close:async()=>{unsubscribe();await chain;closing=true;host=undefined;recalls.clear();}};
   }catch(error){unsubscribe();host=undefined;throw error;}
  }
- return {extension,attach,config,client};
+ async function externalEligible(id:ConversationId,ctx:Context){
+  if(!config.enabled||!host||id===1)return false;
+  const record=await host.commit(tx=>tx.conversation(id),ctx);
+  if(!record||record.owner)return false;
+  const chat=await host.conversation(id,ctx);
+  return !!chat&&(await chat.agent(ctx)).extensions.some(e=>e.name===MEMORY_EXTENSION);
+ }
+ const recallExternal:ExternalMemory['recallExternal']=async(id,text,ctx)=>{
+  const h=host;
+  if(!h||noMemory(text)||isTrivialMemoryPrompt(text)||!await externalEligible(id,ctx))return;
+  if((await h.snapshot(MemoryPreferences,id,ctx))?.autoRecall===false)return;
+  const query=redact(cleanText(text)).slice(0,config.maxInputChars);if(!query)return;
+  const result=await client.recall(query,config.recallBanks,ctx.abortSignal);
+  await h.commit(async tx=>{
+   (await tx.doc(MemoryActivity,id)).lastRecall={at:Date.now(),count:result.facts.length,unavailable:result.unavailable};
+   if(config.recallIndicator&&result.facts.length)await tx.appendEntry(id,{kind:'bob.memory-status',data:{phase:'recall',count:result.facts.length,text:`Hindsight — recalled ${result.facts.length} memories`}});
+  },ctx);
+  return result.facts.length?memoryBlock(result.facts):undefined;
+ };
+ const retainExternal:ExternalMemory['retainExternal']=async(id,runId,user,answer,ctx)=>{
+  const h=host;
+  if(!h||noMemory(user)||/^(?:\/|#)/.test(user)&&!user.includes(' ')||!await externalEligible(id,ctx))return;
+  const input=cleanText(user),output=cleanText(answer);
+  if(!input||!output)return;
+  await h.commit(async tx=>{
+   if(!(await tx.doc(MemoryPreferences,id)).autoRetain)return;
+   const half=Math.floor((config.maxTurnChars-30)/2);
+   await enqueue(tx,id,`acp:${runId}`,redact(`User: ${input.slice(0,half)}\n\nAssistant: ${output.slice(0,half)}`),[],true);
+  },ctx);
+ };
+ return {extension,attach,config,client,recallExternal,retainExternal};
 }

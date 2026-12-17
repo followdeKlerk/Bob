@@ -1,3 +1,4 @@
+import {proveAcpTool,acpPairingCurrent} from './acp-authority.js';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -30,18 +31,24 @@ const argsSchema=z.object({prompt:z.string().min(1).max(12000),role:z.enum(['wor
 const responseSchema=z.object({runId:z.string().uuid(),approvalId:z.string().uuid().optional(),optionId:z.string().min(1).max(128).optional(),action:z.enum(['choose','cancel'])}).strict();
 export const AGY_RISK='AGY is an external, unsandboxed agent on this workstation using its existing signed-in account and permissions. cwd is not containment. By default in production, AGY runs with owner-authorized auto-approval (--dangerously-skip-permissions) with no per-action approval gate. Reviewer is a model role, NOT enforced read-only access. Cancellation cannot undo effects. Unknown effects are never replayed automatically.';
 
-type ControlFence={deviceId:string;revision:number;fingerprint:string};
+type ControlFence={deviceId:string;revision:number;fingerprint:string;acp?:{runId:string;conversation:ConversationId;pairing:string}};
 /** Control DB and Durable are separate authorities. This synchronous recheck has no
  * await before local spawn/write handoff; it is not an atomic physical RPC commit. */
 function controlFence(state:State,expected:ControlFence){
+ if(expected.acp&&!acpPairingCurrent(expected.acp.runId,expected.acp.conversation,expected.deviceId,expected.acp.pairing))throw Error('AGY ACP pairing changed');
  if(expected.revision!==behaviorRevision(state)||expected.fingerprint!==fingerprint(readDelegationBehavior(state))||!state.devices().some(d=>d.id===expected.deviceId&&!d.revoked))throw Error('AGY source device or delegation policy revoked');
 }
 async function authorized(state:State,tx:Tx,chat:ConversationId,run:Run){
  const budget=await tx.doc(DelegationBudget,chat),owner=budget.owner;
  if(budget.revoked||budget.epoch!==run.epoch||!owner?.allow||owner.requestId!==run.request||owner.deviceId!==run.deviceId||owner.revision!==behaviorRevision(state)||owner.fingerprint!==fingerprint(readDelegationBehavior(state))||!state.devices().some(d=>d.id===run.deviceId&&!d.revoked)||(await tx.doc(PhoneLocationSource,chat)).deviceId!==run.deviceId)throw Error('AGY owner grant revoked or superseded');
+ const acp=await proveAcpTool(tx,chat,run.task,'managed_agy');
+ if(acp){
+  if(!acp.allowSubagents||acp.requestId!==run.request||acp.deviceId!==run.deviceId)throw Error('AGY ACP owner denied');
+  const expected={deviceId:run.deviceId,revision:owner.revision,fingerprint:owner.fingerprint,acp:{runId:acp.runId,conversation:chat,pairing:acp.pairing}};controlFence(state,expected);return expected;
+ }
  const authority=await authorizeDelegation(state,tx,chat);if(authority.epoch!==run.epoch)throw Error('AGY owner epoch changed');
  const live=await tx.doc(LiveDoc,chat),task=await tx.task(run.task),input=task?.input as {kind?:string;callId?:string;assistant?:unknown}|undefined;
- if(!live.run||!task||task.kind!=='pi.tool'||task.version!==3||task.conversationId!==chat||task.owner!==live.run.taskId||task.abortRequested||task.abortReason||task.state.status!=='running'||input?.kind!=='model'||!live.tools?.some(s=>s.taskId===run.task&&s.name==='managed_agy'&&s.callId===input.callId&&!s.unoffered))throw Error('AGY initiating tool is no longer live');
+ if(!live.run||!task||task.kind!=='pi.tool'||![3,4,5].includes(task.version)||task.conversationId!==chat||task.owner!==live.run.taskId||task.abortRequested||task.abortReason||task.state.status!=='running'||input?.kind!=='model'||!live.tools?.some(s=>s.taskId===run.task&&s.name==='managed_agy'&&s.callId===input.callId&&!s.unoffered))throw Error('AGY initiating tool is no longer live');
  const generation=await tx.task(live.run.taskId);
  if(!generation||generation.kind!=='pi.generation'||generation.conversationId!==chat||generation.abortRequested||generation.state.status!=='waiting')throw Error('AGY initiating generation is no longer live');
  const checkpoint=generation.state.checkpoint as {phase?:string;assistant?:unknown;tools?:unknown};
@@ -87,6 +94,9 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
  }
  async function execute(chat:Conversation,task:TaskId,raw:unknown,context:Context,api?:ToolExecutionApi){
   const args=argsSchema.parse(raw);context.abortSignal?.throwIfAborted();if(closed)throw Error('Managed AGY runtime closed');
+  // An ACP turn must never borrow the conversation's configured Pi model for
+  // automatic permission review. Exact source-phone decisions remain available.
+  if(await chat.commit(tx=>proveAcpTool(tx,chat.id,task,'managed_agy'),context))api=undefined;
   const model=args.role==='reviewer'?'claude-opus-5-5':'gemini-4-neon';
   const autoApprove=shouldAutoApprove();
   const verifyDesiredConfig=(value:unknown)=>{verifyConfig(value,'model',model);verifyConfig(value,'thought_level','medium');if(!autoApprove)verifyConfig(value,'mode','default');};
@@ -123,7 +133,7 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
     await authorized(state,tx,chat.id,next);book.latestTask=Number(task);book.runs=[...book.runs.slice(-7),next];return copy(next);
    },context);
    if(run.id!==id)return {runId:run.id,status:active(run)?'interrupted':run.status,output:run.output,error:'Existing operation receipt. No prompt replayed; inspect status or explicitly follow up.'};
-   const handoff=async(effect:()=>void,approval?:Approval)=>chat.commit(async tx=>{
+   const handoff=async(effect:(remainingMs:number)=>void,approval?:Approval)=>chat.commit(async tx=>{
     check();const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id);
     if(!r||!active(r)||r.instance!==instance||Date.now()>=r.expiresAt)throw Error('AGY handoff expired or cancelled');
     if(approval&&(r.approval?.id!==approval.id||r.approval.status!=='handed-off'||r.approval.choice!==approval.choice||r.approval.expiresAt<=Date.now()))throw Error('AGY approval handoff no longer matches');
@@ -132,8 +142,9 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
     // The native callback is serialized against Durable revocation, but its physical
     // settlement and the external process are NOT a cross-store atomic transaction.
     check();controlFence(state,expected);
-    if(Date.now()>=r.expiresAt||(approval&&approval.expiresAt<=Date.now()))throw Error('AGY handoff expired during authorization');
-    effect();
+    const now=Date.now();
+    if(now>=r.expiresAt||(approval&&approval.expiresAt<=now))throw Error('AGY handoff expired during authorization');
+    effect(r.expiresAt-now);
    },context);
    const guardedRpc=async(method:string,params:unknown)=>{
     let pending!:Promise<any>;
@@ -306,9 +317,11 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    await chat.commit(async tx=>{check();const r=(await tx.doc(ManagedAgy,chat.id)).runs.find(r=>r.id===id)!;if(!active(r))throw Error('AGY cancelled before prompt');await authorized(state,tx,chat.id,r);r.sessionId=session;r.status='running';},context);
    check();progress=`AGY ${model} / medium`;
    let result:any,failure:unknown,done=false,completion!:Promise<void>;
-   await handoff(()=>{
+   // A prompt spans the whole work session, unlike a short setup RPC.
+   // Use the remaining authorized budget, never a fresh deadline or a replay.
+   await handoff(remainingMs=>{
     verifyDesiredConfig(latestConfig);prompting=true;
-    completion=client!.rpc('session/prompt',{sessionId:session,prompt:[{type:'text',text:run!.prompt}]},600000,()=>{promptDone=true;}).then(r=>{result=r;done=true;},e=>{failure=e;done=true;});
+    completion=client!.rpc('session/prompt',{sessionId:session,prompt:[{type:'text',text:run!.prompt}]},remainingMs,()=>{promptDone=true;}).then(r=>{result=r;done=true;},e=>{failure=e;done=true;});
    });
    while(!done){
     const decided=await tick();check();

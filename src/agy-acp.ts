@@ -21,26 +21,50 @@ const supervisor=`
  process.stdin.pipe(child.stdin);child.stdout.pipe(process.stdout);
  process.stdin.on('end',stop);process.stdin.on('error',stop);process.stdout.on('error',stop);
 `;
+// Only opaque tool progress can use the larger envelope. Never truncate RPCs,
+// permission requests, configuration, or text at a byte boundary.
+const controlBytes=128*1024, progressBytes=8*1024*1024;
+class FrameLimit extends Error {}
 /** Workstation stdio transport, not an OS sandbox. No wire/stderr logging or credentials access. */
 export class AgyAcp {
  private process:ChildProcess;
  private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;settled?:(result?:any)=>void}>();
- private sequence=0;private buffer=Buffer.alloc(0);private failed?:Error;private closing?:Promise<void>;
+ private sequence=0;private failed?:Error;private closing?:Promise<void>;
  constructor(cwd:string,receive:(message:AcpMessage)=>void,onDeath:(error:Error)=>void,command='agy',args=['acp','--disable-telemetry','--log-file','/dev/null']){
   this.process=spawn(process.execPath,['--input-type=module','-e',supervisor,JSON.stringify([command,...args])],{cwd,env:agyEnvironment(),stdio:['pipe','pipe','ignore'],detached:true});
-  const fail=(error:Error)=>{if(this.failed)return;this.failed=error;this.buffer=Buffer.alloc(0);for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(error);}this.pending.clear();onDeath(error);};
+  // Geometric growth avoids re-copying and re-scanning the entire partial line
+  // for every pipe read. Release large allocations after each frame.
+  let partial=Buffer.alloc(0),used=0;
+  const fail=(error:Error)=>{if(this.failed)return;this.failed=error;partial=Buffer.alloc(0);for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(error);}this.pending.clear();onDeath(error);};
   this.process.on('error',()=>fail(new Error('AGY process could not start')));
   this.process.on('exit',()=>fail(new Error('AGY process exited; effects may be unknown. No automatic replay.')));
   this.process.stdin!.on('error',()=>fail(new Error('AGY input disconnected')));
   this.process.stdout!.on('data',(chunk:Buffer)=>{
    if(this.failed)return;
    try{
-    this.buffer=Buffer.concat([this.buffer,chunk]);
-    // Bound both retained partial frames and individual complete messages.
-    while(true){const end=this.buffer.indexOf(10);if(end<0)break;if(end>131072)throw Error('AGY frame limit exceeded');const line=this.buffer.subarray(0,end);this.buffer=this.buffer.subarray(end+1);if(!line.length)continue;
+    for(let start=0;start<chunk.length;){
+     const end=chunk.indexOf(10,start),part=chunk.subarray(start,end<0?chunk.length:end);
+     const size=used+part.length;
+     if(size>progressBytes)throw new FrameLimit('incoming frame exceeds 8 MiB');
+     if(size>partial.length){
+      const next=Buffer.allocUnsafe(Math.min(progressBytes,Math.max(size,partial.length*2,4096)));
+      partial.copy(next,0,0,used);partial=next;
+     }
+     part.copy(partial,used);used=size;
+     if(end<0)break;
+     start=end+1;
+     if(!used)continue;
+     const line=partial.subarray(0,used);used=0;
+     if(partial.length>controlBytes)partial=Buffer.alloc(0);
      const m=JSON.parse(line.toString('utf8')) as AcpMessage;
      if(!m||typeof m!=='object'||Array.isArray(m)||m.jsonrpc!=='2.0'||(m.id!==undefined&&!(typeof m.id==='string'&&m.id.length<=128||typeof m.id==='number'&&Number.isSafeInteger(m.id))))throw Error('Invalid AGY protocol message');
      const hasResult=Object.hasOwn(m,'result'),hasError=Object.hasOwn(m,'error');
+     if(line.length>controlBytes){
+      const kind=m.params?.update?.sessionUpdate;
+      if(m.method!=='session/update'||m.id!==undefined||hasResult||hasError||typeof m.params?.sessionId!=='string'||(kind!=='tool_call'&&kind!=='tool_call_update'))throw new FrameLimit('control frame exceeds 128 KiB');
+      // Pass the same progress signal without retaining raw tool results.
+      receive({jsonrpc:'2.0',method:m.method,params:{sessionId:m.params.sessionId,update:{sessionUpdate:kind}}});continue;
+     }
      if(Object.hasOwn(m,'method')){
       if(typeof m.method!=='string'||!m.method||hasResult||hasError)throw Error('Invalid AGY request/notification');
       receive(m);continue;
@@ -52,11 +76,30 @@ export class AgyAcp {
      if(typeof m.id!=='number')throw Error('Unknown AGY response ID');const p=this.pending.get(m.id);if(!p)throw Error('Unknown AGY response ID');
      this.pending.delete(m.id);clearTimeout(p.timer);p.settled?.(m.result);hasError?p.reject(new Error('AGY RPC failed; effects may be unknown')):p.resolve(m.result);
     }
-    if(this.buffer.length>131072)throw Error('AGY partial frame limit exceeded');
-   }catch{fail(new Error('AGY protocol/output limit failure'));void this.close();}
+   }catch(e){
+    const reason=e instanceof FrameLimit?e.message:e instanceof SyntaxError?'malformed JSON':'invalid RPC envelope, response ID or handler failure';
+    fail(new Error('AGY protocol/output failure: '+reason));void this.close();
+   }
   });
  }
- private send(message:AcpMessage){if(this.failed)throw this.failed;const data=JSON.stringify(message)+'\n';if(Buffer.byteLength(data)>131072)throw Error('AGY outgoing frame limit exceeded');if((this.process.stdin!.writableLength??0)>262144)throw Error('AGY input backpressure limit exceeded');this.process.stdin!.write(data);}
+ private send(message:AcpMessage){
+  if(this.failed)throw this.failed;
+  const data=JSON.stringify(message)+'\n';
+  const size=Buffer.byteLength(data);
+  if(size>controlBytes){
+   // Only the image payloads may exceed the normal control budget, not text,
+   // configuration, permission traffic or other fields sharing the frame.
+   const blocks=message.params?.prompt;
+   if(size>8*1024*1024||message.method!=='session/prompt'||!Array.isArray(blocks))throw Error('AGY outgoing frame limit exceeded');
+   let control=size;
+   for(const block of blocks){
+    if(block?.type==='image'&&typeof block.data==='string'&&/^image\/(jpeg|png|gif)$/.test(block.mimeType)&&/^[A-Za-z0-9+/]+={0,2}$/.test(block.data))control-=block.data.length;
+   }
+   if(control>controlBytes)throw Error('AGY outgoing frame limit exceeded');
+  }
+  if((this.process.stdin!.writableLength??0)>262144)throw Error('AGY input backpressure limit exceeded');
+  this.process.stdin!.write(data);
+ }
  rpc(method:string,params:unknown,timeout=45000,settled?:(result?:any)=>void):Promise<any>{
   const id=++this.sequence;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('AGY RPC timed out; effects may be unknown. No automatic replay.'));},timeout);this.pending.set(id,{resolve,reject,timer,settled});try{this.send({jsonrpc:'2.0',id,method,params});}catch(e){clearTimeout(timer);this.pending.delete(id);reject(e);}});
  }

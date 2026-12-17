@@ -88,6 +88,10 @@ test('pi-schema builders preserve historical schemas and parsing, with explicit 
   // Managed external AGY is additive, not a modification to historical native tools.
   assert.deepEqual(current.managed_agy,{type:'object',properties:{prompt:{type:'string',minLength:1,maxLength:12000},role:{anyOf:[{const:'worker'},{const:'reviewer'}]},previousRun:{type:'string'}},required:['prompt'],additionalProperties:false});
   delete current.managed_agy;
+  // Direct agent-to-agent mailbox tools are additive, not a modification to historical native tools.
+  assert.deepEqual(current.list_agents,{type:'object',properties:{},additionalProperties:false});
+  assert.deepEqual(current.send_agent_message,{type:'object',properties:{recipientAgentIds:{type:'array',items:{type:'string',minLength:1,maxLength:128},minItems:1,maxItems:8},text:{type:'string',minLength:1,maxLength:20000},replyToMessageId:{type:'string',minLength:1,maxLength:128},expectsReply:{type:'boolean'}},required:['recipientAgentIds','text'],additionalProperties:false});
+  delete current.list_agents;delete current.send_agent_message;
   assert.deepEqual(Object.keys(current).sort(),Object.keys(baseline).sort());
   let comparisons=0;
   for(const [name,before] of Object.entries<any>(baseline)){

@@ -1,3 +1,4 @@
+import {proveAcpTool} from './acp-authority.js';
 import {defineExtension,defineTool,hook,GenerationTask,LiveDoc,ProviderDoc,type ConversationId,type EntryRecord,type Harness,type TaskId,type Tx} from '@earendil-works/pi-durable';
 import type {Context} from '@earendil-works/chord/context';
 import * as schema from '@earendil-works/pi-schema';
@@ -67,6 +68,8 @@ export function createAgentCatalogueExtension(harness:Harness|(()=>Harness),libr
     const nested=(task?.input as {kind?:unknown}|undefined)?.kind==='nested';
     const book=await tx.doc(AgentProfiles,id);
     const agents=Object.values(book.profiles).filter(profile=>!profile.archived).map(({id,name,purpose})=>({id,name,purpose})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+    const acp=await proveAcpTool(tx,api.conversationId,api.taskId,'agent_catalogue');
+    if(acp)return fence.sealAcp(api.conversationId,api.taskId,acp,agents);
     const owned=nested?null:await ownedWitnesses?.(tx,api.conversationId,api.taskId,'tool');
     const outer=owned?undefined:await authorize(tx,api.conversationId,api.taskId);
     if(nested&&!outer)throw Error('Catalogue owner authority not proven');

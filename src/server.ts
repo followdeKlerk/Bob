@@ -23,6 +23,7 @@ import {createConversationProjection} from './conversation-projection.js';
 import {connectionStream,connectionActivity} from './connection-stream.js';
 import {createSnapshotDelivery,SNAPSHOT_REFRESH_MS} from './snapshot-delivery.js';
 import {mobileTranscriptEntries} from './mobile-transcript.js';
+import {presentContextUsage} from './context-usage.js';
 import {phoneToolsAvailability,phoneToolsView,claimPhoneTool} from './phone-tools.js';
 import {diagnosticView,respondDiagnostics} from './app-diagnostics.js';
 import {setTimeout as locationDelay} from 'node:timers/promises';
@@ -42,7 +43,7 @@ import { isAbsolute, join } from "node:path";
 import { once } from "node:events";
 import { z } from "zod";
 import {getSupportedThinkingLevels} from "@earendil-works/pi-ai/models";
-import type { ConversationId, EntryId, Cursor, TaskId, ConversationView } from "@earendil-works/pi-durable";
+import type { ConversationId, EntryId, TaskId, ConversationView } from "@earendil-works/pi-durable";
 import {LiveDoc} from '@earendil-works/pi-durable';
 import {setProviderKey} from './provider-auth.js';
 import { State } from "./state.js";
@@ -55,6 +56,7 @@ import {listPeers,revokePeer} from './peer-config.js';
 import {grantNetwork,connectNetwork} from './network-pairing.js';
 import { ctx, openRuntime, type Runtime } from "./runtime.js";
 import {SessionUI} from './session-controls.js';
+import {ChatRuntime,ChatRuntimeSelection,NEW_CHAT_CONTEXT_NOTE} from './chat-runtime.js';
 import { ChatMeta, Library, Questions, Todos } from "./documents.js";
 import { Subagents } from "./subagents.js";
 import {presentSubagentReports} from './subagent-presentation.js';
@@ -69,7 +71,6 @@ import {
   Skill,
   Stop,
   protocol,
-  Model,
 } from "./contracts.js";
 import {updateStatus,updateJob,queueUpdate,cancelUpdate,withMaintenance,downloadUpdate} from './maintenance-port.js';
 import {notificationReply,notificationConversationTitle,notificationScheduleAlert} from './notification-preview.js';
@@ -139,18 +140,45 @@ export async function serve(
   let activeNotes=0,activeTerminals=0;
   // Upstream ConversationView deliberately contains BUILT-IN docs only.
   // Add Bob's native document snapshots explicitly; never assume watch exposes them.
-  async function present(view: Omit<ConversationView, 'before'>, id: ConversationId, deviceId: string) {
-    const [meta, todos, questions, subagents, inspection, questionChoices] = await Promise.all([
+  async function present(view: Omit<ConversationView, 'before'>, id: ConversationId, deviceId: string, conversation?: Awaited<ReturnType<typeof h.conversation>>) {
+    const [
+      meta, todos, questions, subagents, inspection, questionChoices,
+      live, sessionUi, retiredDoc, agentIdentity, chatHandle, schedulesDoc,
+    ] = await Promise.all([
       h.snapshot(ChatMeta, id, ctx), h.snapshot(Todos, id, ctx),
       h.snapshot(Questions, id, ctx), h.snapshot(Subagents, id, ctx),
-      h.inspect(ctx), h.snapshot(QuestionChoices,id,ctx),
+      h.inspect(ctx), h.snapshot(QuestionChoices, id, ctx),
+      h.snapshot(LiveDoc, id, ctx), h.snapshot(SessionUI, id, ctx),
+      h.snapshot(RetiredChat, id, ctx), sessionPresentation(h, id, true, runtime.library.id),
+      conversation ? Promise.resolve(conversation) : h.conversation(id, ctx),
+      h.snapshot(Schedules, ctx),
     ]);
     const work=inspection.tasks.filter(t=>t.record.conversationId===id).map(t=>NativeWork.parse({id:t.record.id,kind:t.record.kind,background:t.record.background,abortRequested:t.record.abortRequested,state:t.state.kind==='pending'?'ready':t.state.kind}));
-    const agents=Object.fromEntries(await Promise.all(Object.entries(subagents?.agents??{}).map(async([name,agent])=>{
-      const live=await h.snapshot(LiveDoc,agent.conversationId,ctx);
-      return [name,{...agent,status:conversationAgentStatus(inspection,agent.conversationId,live)}];
-    })));
-    return { ...view, activity:conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx)), entries:redactCatalogueEntries(mobileTranscriptEntries(await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,view.entries,subagents))))), work, docs: { ...view.docs, 'bob.chat': {...meta,...await h.snapshot(SessionUI,id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{})}, 'bob.profile': retiredMetadata(await h.snapshot(RetiredChat,id,ctx)??{}), 'bob.agent-identity': await sessionPresentation(h,id,true,runtime.library.id), 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': await phoneToolsView(h,(await h.conversation(id,ctx))!,deviceId,ctx,runtime.agentDispatch.authorizeOrigin), 'bob.managed-agy': await runtime.managedAgy.view((await h.conversation(id,ctx))!,deviceId), 'bob.diagnostics': await diagnosticView(h,(await h.conversation(id,ctx))!,deviceId,runtime.agentDispatch.authorizeOrigin), 'bob.schedules': Object.fromEntries(Object.values((await h.snapshot(Schedules,ctx))?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.saved-agents': await savedAgentsForChat(h,id,inspection), 'bob.helper-portraits': await helperPortraits(h,id,runtime.library.id,inspection), 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
+    const [agentsEntries, entries, phoneTools, managedAgy, chatRuntime, diagnostics, savedAgents, portraits, resolvedAgent] = await Promise.all([
+      Promise.all(Object.entries(subagents?.agents??{}).map(async([name,agent])=>{
+        const agentLive=await h.snapshot(LiveDoc,agent.conversationId,ctx);
+        return [name,{...agent,status:conversationAgentStatus(inspection,agent.conversationId,agentLive)}] as const;
+      })),
+      (async()=>{
+        const withSubagents=await presentSubagentReports(h,id,view.entries,subagents);
+        const withMemory=await presentMemoryStatuses(h,id,withSubagents);
+        const withReplies=await runtime.replyPresentation(id,withMemory);
+        return redactCatalogueEntries(mobileTranscriptEntries(withReplies));
+      })(),
+      phoneToolsView(h,chatHandle!,deviceId,ctx,runtime.agentDispatch.authorizeOrigin),
+      runtime.managedAgy.view(chatHandle!,deviceId),
+      runtime.chatRuntime.view(id),
+      diagnosticView(h,chatHandle!,deviceId,runtime.agentDispatch.authorizeOrigin),
+      savedAgentsForChat(h,id,inspection),
+      helperPortraits(h,id,runtime.library.id,inspection),
+      chatHandle ? chatHandle.agent(ctx).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    const agents=Object.fromEntries(agentsEntries);
+    const profile=retiredMetadata(retiredDoc??{});
+    const contextUsage=presentContextUsage({entries:view.entries,agentModel:resolvedAgent?.model,agentDoc:view.docs['pi.agent'],liveDoc:live??view.docs['pi.live'],models:runtime.models});
+    const baseActivity=conversationAgentStatus(inspection,id,live);
+    const activity=chatRuntime.activeRun?.status==='running'?'working':baseActivity;
+    return { ...view, activity, entries, work, docs: { ...view.docs, 'bob.chat': {...meta,...sessionUi,profile}, 'bob.profile': profile, 'bob.agent-identity': agentIdentity, 'bob.context': contextUsage, 'bob.display': {inlineHeight:INLINE_VISUAL_EMERGENCY_HEIGHT}, 'bob.phone-tools': phoneTools, 'bob.managed-agy': managedAgy, 'bob.runtime': chatRuntime, 'bob.diagnostics': diagnostics, 'bob.schedules': Object.fromEntries(Object.values(schedulesDoc?.jobs??{}).filter(j=>j.conversationId===id).map(j=>[j.id,{...j,result:undefined,workerId:undefined,history:j.history.slice(-1),health:scheduleHealth(j,inspection)}])), 'bob.todos': todos, 'bob.saved-agents': savedAgents, 'bob.helper-portraits': portraits, 'bob.questions': questions?.pending&&questionChoices?.questionId===questions.pending.id&&questionChoices.options?.length?{...questions,pending:{...questions.pending,options:questionChoices.options,multiple:questionChoices.multiple??false}}:questions, 'app.subagents': subagents?{...subagents,agents}:undefined } };
   }
   // Both operation transports resolve the same device-scoped exact native receipt.
   async function operationAnswer(id:ConversationId,op:string,deviceId:string){
@@ -257,7 +285,18 @@ export async function serve(
           catch{return undefined;}
         };
         if(path==='/v1/agent-profiles'){
-          if(req.method==='GET'){const profiles=await listAgentProfiles(runtime.library),withPhotos=url.searchParams.get('photos')==='1',bobPhoto=withPhotos?await readBobPhoto(runtime.library):undefined,bobSoul=withPhotos?readBobSoul():undefined;fence();return send(res,200,{profiles,...(bobPhoto?{bobPhoto}:{}),...(bobSoul?{bobSoul}:{})});}
+          if(req.method==='GET'){
+            const profiles=await listAgentProfiles(runtime.library),withPhotos=url.searchParams.get('photos')==='1',bobPhoto=withPhotos?await readBobPhoto(runtime.library):undefined,bobSoul=withPhotos?readBobSoul():undefined;
+            fence();
+            const payload={profiles,...(bobPhoto?{bobPhoto}:{}),...(bobSoul?{bobSoul}:{})};
+            const wantEtag=withPhotos||url.searchParams.has('ifNoneMatch');
+            if(wantEtag){
+              const etag=createHash('sha256').update(JSON.stringify(payload),'utf8').digest('hex').slice(0,32);
+              if(url.searchParams.get('ifNoneMatch')===etag)return send(res,200,{notModified:true,etag});
+              return send(res,200,{...payload,etag});
+            }
+            return send(res,200,payload);
+          }
           if(req.method==='POST'){const input=await body(req);fence();return send(res,201,{profile:await createAgentProfile(runtime.library,input,runtime.models,fence)});}
         }
         if(path==='/v1/agent-profiles/bob-photo'&&req.method==='PATCH'){
@@ -300,6 +339,11 @@ export async function serve(
         if(presentation){
           if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
           res.setHeader('Cache-Control','no-store');
+        }
+        if(presentation||url.searchParams.has('ifNoneMatch')){
+          const etag=createHash('sha256').update(JSON.stringify(result),'utf8').digest('hex').slice(0,32);
+          if(url.searchParams.get('ifNoneMatch')===etag)return send(res,200,{backendId:state.id,notModified:true,etag});
+          return send(res,200,{...result,etag});
         }
         return send(res,200,result);
       }
@@ -367,6 +411,12 @@ export async function serve(
             .filter(m=>!isRetiredProvider(m.provider))
             .map((m) => ({ provider: m.provider, modelId: m.id, name: m.name, thinkingLevels:getSupportedThinkingLevels(m),available:available.has(m.provider+"/"+m.id) }))
         );
+      }
+      const runtimeModelsMatch=path.match(/^\/v1\/runtimes\/(omp|agy)\/models$/);
+      if (runtimeModelsMatch && req.method === "GET") {
+        const targetRuntime=runtimeModelsMatch[1] as 'omp'|'agy';
+        const refresh=url.searchParams.get('refresh')==='1';
+        return send(res, 200, await runtime.chatRuntime.discoverModels(targetRuntime, { refresh }));
       }
       if (path === "/v1/mcp-connections") {
         if (req.method === "GET") return send(res, 200, state.get("mcpConnections") ?? []);
@@ -505,11 +555,14 @@ export async function serve(
           },ctx);
           // Child conversations remain durable and reachable via Agents/direct transcript access;
           // they simply do not belong in the regular top-level Sessions list.
-          const items=await Promise.all(page.items.map(async c=>({
-            ...c,
-            lastActivityAt:sessionActivity.lastActivityAt(c.id),
-            meta:{...await h.snapshot(ChatMeta,c.id,ctx),...await h.snapshot(SessionUI,c.id,ctx),profile:retiredMetadata(await h.snapshot(RetiredChat,c.id,ctx)??{})},
-          })));
+          const items=await Promise.all(page.items.map(async c=>{
+            const [meta,ui,retired]=await Promise.all([h.snapshot(ChatMeta,c.id,ctx),h.snapshot(SessionUI,c.id,ctx),h.snapshot(RetiredChat,c.id,ctx)]);
+            return {
+              ...c,
+              lastActivityAt:sessionActivity.lastActivityAt(c.id),
+              meta:{...meta,...ui,profile:retiredMetadata(retired??{})},
+            };
+          }));
           return send(res,200,{items,next:encodeCursor(state,'chats',page.next)});
         }
         if (req.method === "POST") {
@@ -615,6 +668,72 @@ export async function serve(
           }
           throw new HttpError(405,'Unsupported side-chat operation');
         }
+        if(action==='compact'&&req.method==='POST'){
+          const record=await h.commit(tx=>tx.conversation(id),ctx);
+          if(!record||record.owner)throw new HttpError(403,'Open a main conversation to compact context');
+          if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before compacting context');
+          const raw=await body(req,4096);
+          const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?z.object({instructions:z.string().trim().max(1000).optional()}).strict().parse(raw):{};
+          fence();
+          const rt=await h.snapshot(ChatRuntime,id,ctx);
+          if(rt?.activeRun?.status==='running')throw new HttpError(409,'Wait for the active turn to finish before compacting context');
+          const taskId=await chat.compact(p.instructions||undefined,ctx);
+          return send(res,202,{ok:true,taskId});
+        }
+        if(action==='reset'&&req.method==='POST'){
+          const record=await h.commit(tx=>tx.conversation(id),ctx);
+          if(!record||record.owner)throw new HttpError(403,'Open a main conversation to clear context');
+          if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before clearing context');
+          fence();
+          const [live,rt,inspection]=await Promise.all([h.snapshot(LiveDoc,id,ctx),h.snapshot(ChatRuntime,id,ctx),h.inspect(ctx)]);
+          const status=conversationAgentStatus(inspection,id,live);
+          if(status==='working'||status==='stopping'||rt?.activeRun?.status==='running'){
+            throw new HttpError(409,'Wait for the active turn to finish before clearing context');
+          }
+          const currentCtx=await chat.context(ctx);
+          const last=currentCtx.entries.at(-1);
+          if(last?.kind!=='pi.reset'){
+            await chat.reset(NEW_CHAT_CONTEXT_NOTE,ctx);
+          }
+          // Retire cached external runtime sessions so OMP/AGY start clean after the reset.
+          await chat.commit(async tx=>{
+            const doc=await tx.doc(ChatRuntime,id);
+            doc.sessions={};
+          },ctx);
+          return send(res,200,{ok:true,reset:true});
+        }
+        if(action==='awaiting-replies'&&req.method==='GET'){
+          const rows=await runtime.agentMailbox.listAwaitingReplies(id,ctx);
+          return send(res,200,{rows});
+        }
+        if(action==='awaiting-replies/dismiss'&&req.method==='POST'){
+          fence();
+          await runtime.agentMailbox.dismissAwaitingReplies(id,ctx);
+          return send(res,200,{ok:true});
+        }
+        if(action==='mailbox-send'&&req.method==='POST'){
+          if(retired)throw new HttpError(410,retiredMessage);
+          const record=await h.commit(tx=>tx.conversation(id),ctx);
+          if(!record||record.owner)throw new HttpError(403,'Open a main conversation to message another agent');
+          if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before messaging another agent');
+          const input=z.object({
+            recipientAgentIds:z.array(z.string().trim().min(1).max(128)).min(1).max(8),
+            text:z.string().trim().min(1).max(20000),
+            replyToMessageId:z.string().trim().min(1).max(128).optional(),
+            expectsReply:z.boolean().optional(),
+            idempotencyKey:z.string().trim().min(1).max(128).optional(),
+          }).strict().parse(await body(req,32768));
+          fence();
+          const result=await runtime.agentMailbox.sendMessage({
+            senderConversationId:id,
+            recipientAgentIds:input.recipientAgentIds,
+            text:input.text,
+            replyToMessageId:input.replyToMessageId,
+            expectsReply:input.expectsReply,
+            idempotencyKey:input.idempotencyKey,
+          },ctx);
+          return send(res,200,result);
+        }
         if(action==='terminal'){
           if(!['GET','POST','DELETE'].includes(req.method??''))throw new HttpError(405,'Terminal supports GET, POST and DELETE');
           if(retired)throw new HttpError(410,retiredMessage);
@@ -664,7 +783,7 @@ export async function serve(
         if (action === "" && req.method === "GET") {
           const view = await chat.watch(ctx);
           try {
-            return send(res, 200, { backendId: state.id, view: await present(await createConversationProjection(chat, ctx)(view.value), id, String(state.authenticate(token)!.id)) });
+            return send(res, 200, { backendId: state.id, view: await present(await createConversationProjection(chat, ctx)(view.value), id, String(state.authenticate(token)!.id), chat) });
           } finally {
             await view.stop();
           }
@@ -714,6 +833,17 @@ export async function serve(
           let items=await runtime.replyPresentation(id,await presentMemoryStatuses(h,id,await presentSubagentReports(h,id,page.items)));
           if(query){const terms=query.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(x=>x.length>1).slice(0,12);items=items.filter(entry=>{const text=JSON.stringify(entry).toLocaleLowerCase();return terms.some(term=>text.includes(term));});}
           return send(res,200,{backendId:state.id,conversationId:id,coverage:'stored-entries',items:redactCatalogueEntries(mobileTranscriptEntries(items)),next:encodeCursor(state,resource,page.next),...(query?{filtered:true,query}:{})});
+        }
+        if (action === "runtime" && req.method === "GET") {
+          return send(res, 200, await runtime.chatRuntime.view(id));
+        }
+        if (action === "runtime" && req.method === "PUT") {
+          await requireActiveConversation(h,id);
+          const record=await h.commit(tx=>tx.conversation(id),ctx);
+          if(!record||record.owner)throw new HttpError(403,'Open a main conversation to switch runtime');
+          if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before switching runtime');
+          const selection = ChatRuntimeSelection.parse(await body(req));
+          return send(res, 200, await runtime.chatRuntime.selectRuntime(chat, selection,{token,deviceId:String(state.authenticate(token)?.id??'')}));
         }
         if (action === "configure" && req.method === "GET") {
           const agent = await chat.agent(ctx);
@@ -769,6 +899,27 @@ export async function serve(
           // Authenticated owner commands are admitted without model authentication or inference.
           const delegationCommand=await handleDelegationCommand(state,h,runtime.delegation,chat,p.text,requestId,p.requestId,p.questionId,p.attachmentIds?.length??0);
           if(delegationCommand)return send(res,200,delegationCommand);
+
+          const selectedRuntime=await runtime.chatRuntime.selected(id);
+          if(selectedRuntime!=='pi'){
+            const record=await h.commit(tx=>tx.conversation(id),ctx);
+            if(!record||record.owner)throw new HttpError(403,'External CLI runtimes require an active main conversation');
+            if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before sending messages');
+            const device=state.authenticate(token);
+            if(!device||requestId!==`device:${device.id}:${p.requestId}`)throw new HttpError(401,'Device authorization required');
+            const turn=await runtime.chatRuntime.submitTurn(chat,{
+              token,allowSubagents:p.allowSubagents,
+              runtime:selectedRuntime,
+              text:p.text,
+              requestId,
+              clientRequestId:p.requestId,
+              deviceId:String(device.id),
+              attachmentIds:p.attachmentIds,
+              questionId:p.questionId,
+            });
+            await nameSession();
+            return send(res,turn.existing?200:202,turn.status);
+          }
 
           const previousQuestion = (await h.snapshot(Questions, id, ctx))?.pending;
           if (p.questionId && previousQuestion?.id !== p.questionId)
@@ -853,6 +1004,7 @@ export async function serve(
         if (action === "stop" && req.method === "POST") {
           const p = Stop.parse(await body(req));
           await chat.commit(tx=>revokeDelegation(tx,id,'Owner stopped the conversation'),ctx);
+          await runtime.chatRuntime.stop(id);
           if(p.scope === "tree")await runtime.agentDispatch.abortRoot(id,ctx);
           else await chat.abort(ctx, { background: false });
           return send(res, 200, { status: "settled", scope: p.scope });
@@ -861,8 +1013,8 @@ export async function serve(
           await connectionStream(res,{backendId:state.id,conversationId:id,streams,
             authorized:()=>!!state.authenticate(token),
             read:async()=>{
-              const [live,questions]=await Promise.all([h.snapshot(LiveDoc,id,ctx),h.snapshot(Questions,id,ctx)]);
-              return connectionActivity(!!live?.run,!!questions?.pending);
+              const [live,questions,chatRuntimeView]=await Promise.all([h.snapshot(LiveDoc,id,ctx),h.snapshot(Questions,id,ctx),runtime.chatRuntime.view(id)]);
+              return connectionActivity(!!live?.run||chatRuntimeView.activeRun?.status==='running',!!questions?.pending);
             },
           });
           return;
@@ -886,7 +1038,7 @@ export async function serve(
             authorized: () => !ended && !res.destroyed && !!state.authenticate(token),
             read: async value => {
               const device = state.authenticate(token)!;
-              const view = await present(await project(value), id, String(device.id));
+              const view = await present(await project(value), id, String(device.id), chat);
               return JSON.stringify({backendId: state.id, conversationId: id, view});
             },
             heartbeat: () => JSON.stringify({backendId: state.id, conversationId: id, observedAt: Date.now()}),
@@ -903,6 +1055,17 @@ export async function serve(
               }
             },
           });
+          // Durable's conversation watch mounts Pi docs, not Bob's runtime doc.
+          // Feed runtime-only commits through the same bounded snapshot delivery.
+          const runtimeCommits = h.observeCommits({
+            advance: publication => {
+              if (publication.changes.some(change => change.type === 'document' &&
+                change.conversationId === id && change.record.kind === ChatRuntime.definition.kind)) {
+                queueMicrotask(() => delivery.offer(watch.value));
+              }
+            },
+            end: () => {},
+          });
           const timer = setInterval(() => {
             if (!state.authenticate(token)) { res.end(); return; }
             delivery.offer(watch.value, true);
@@ -913,6 +1076,7 @@ export async function serve(
             clearInterval(timer);
             streams.delete(res);
             void watch.stop();
+            runtimeCommits.detach();
           });
           delivery.offer(watch.value);
           watch.start(async call=>{if(call.kind==='value')delivery.offer(call.value);});
@@ -951,8 +1115,9 @@ export async function serve(
         handler
       )
     : httpServer(handler);
-  server.requestTimeout = 15000;
-  server.headersTimeout = 10000;
+  server.keepAliveTimeout = 20000;
+  server.headersTimeout = 21000;
+  server.requestTimeout = 30000;
   server.listen(options.port, host);
   await once(server, "listening");
   return {
