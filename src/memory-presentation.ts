@@ -15,6 +15,7 @@ export async function presentMemoryStatuses(h:Harness,id:ConversationId,entries:
   if(!data||typeof data!=='object'||Array.isArray(data)||data.phase!=='save-queued')continue;
   if(typeof data.receiptKey==='string'&&data.receiptKey.length>0&&data.receiptKey.length<=256)keys.set(entry,data.receiptKey);
  }
+ if(!keys.size)return entries as EntryRecord[];
  const receipts=new Map(await Promise.all([...new Set(keys.values())].map(async key=>[key,await h.snapshot(MemorySaves,id,key,ctx)] as const)));
  return entries.map(entry=>{
   const key=keys.get(entry),receipt=key===undefined?undefined:receipts.get(key);

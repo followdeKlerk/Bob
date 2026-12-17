@@ -300,3 +300,20 @@ test('presentation is opt-in, provenance-limited, immutable-profile based, and c
   assert.equal((await f.request('?filter=all&presentation=1&cursor='+encodeURIComponent(projected.next!))).status,200);
  }finally{await f.close();}
 });
+
+test('conditional ifNoneMatch returns compact notModified when unchanged and full page after mutation',{timeout:30000},async()=>{
+ const f=await fixture();try{
+  const chat=await f.create('Alpha');
+  const first=await (await f.request('?filter=all&presentation=1')).json() as AgentOverview & {etag?:string};
+  assert.equal(typeof first.etag,'string');
+  assert.match(first.etag!,/^[a-f0-9]{32}$/);
+  assert.equal(first.sessions.length,1);
+  const unchanged=await (await f.request(`?filter=all&presentation=1&ifNoneMatch=${encodeURIComponent(first.etag!)}`)).json() as {backendId:string;notModified?:boolean;etag?:string;sessions?:unknown};
+  assert.deepEqual(unchanged,{backendId:f.state.id,notModified:true,etag:first.etag});
+  await chat.commit(async tx=>{(await tx.doc(ChatMeta,chat.id)).title='Alpha renamed';},ctx);
+  const updated=await (await f.request(`?filter=all&presentation=1&ifNoneMatch=${encodeURIComponent(first.etag!)}`)).json() as AgentOverview & {etag?:string;notModified?:boolean};
+  assert.equal(updated.notModified,undefined);
+  assert.notEqual(updated.etag,first.etag);
+  assert.equal(updated.sessions[0].title,'Alpha renamed');
+ }finally{await f.close();}
+});

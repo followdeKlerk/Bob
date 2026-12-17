@@ -9,13 +9,23 @@ export function snapshotDeliveryInterval(bytes: number): number {
   return Math.min(2000, Math.max(350, Math.ceil(bytes * 1000 / (32 * 1024))));
 }
 
+const SNAPSHOT_FRAME_OVERHEAD = 24; // Buffer.byteLength('event: snapshot\ndata: \n\n')
+const PATCH_SCAN_CHUNK = 256;
+
 /** Indices/length are JS UTF-16 code units, not UTF-8 bytes or code points.
  * JSON.stringify safely escapes any lone surrogate at a splice boundary. */
 function snapshotPatch(previous: string, next: string, sequence: number): string {
   let prefix = 0, suffix = 0;
   const common = Math.min(previous.length, next.length);
+  while (prefix + PATCH_SCAN_CHUNK <= common && previous.slice(prefix, prefix + PATCH_SCAN_CHUNK) === next.slice(prefix, prefix + PATCH_SCAN_CHUNK)) {
+    prefix += PATCH_SCAN_CHUNK;
+  }
   while (prefix < common && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
-  while (suffix < common - prefix && previous.charCodeAt(previous.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix++;
+  const maxSuffix = common - prefix;
+  while (suffix + PATCH_SCAN_CHUNK <= maxSuffix && previous.slice(previous.length - suffix - PATCH_SCAN_CHUNK, previous.length - suffix) === next.slice(next.length - suffix - PATCH_SCAN_CHUNK, next.length - suffix)) {
+    suffix += PATCH_SCAN_CHUNK;
+  }
+  while (suffix < maxSuffix && previous.charCodeAt(previous.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix++;
   return `event: snapshot-patch\ndata: ${JSON.stringify({
     base: sequence, sequence: sequence + 1, prefix,
     remove: previous.length - prefix - suffix,
@@ -65,14 +75,21 @@ export function createSnapshotDelivery<Value>(options: {
         const json = await options.read(current.value);
         if (stopped) return;
         if (!options.authorized()) { end(); return; }
-        let frame = `event: snapshot\ndata: ${json}\n\n`;
-        let bytes = Buffer.byteLength(frame);
         const now = Date.now();
         if (json !== lastJSON || (!options.heartbeats && now - lastSnapshotAt >= LEGACY_SNAPSHOT_REFRESH_MS)) {
+          let frame: string | undefined;
+          let bytes = 0;
           let nextSequence = 0;
           if (options.patches && lastJSON !== undefined && json !== lastJSON && sequence < Number.MAX_SAFE_INTEGER) {
             const patch = snapshotPatch(lastJSON, json, sequence), patchBytes = Buffer.byteLength(patch);
-            if (patchBytes < bytes) { frame = patch; bytes = patchBytes; nextSequence = sequence + 1; }
+            // UTF-8 byte length is always >= UTF-16 code-unit length; skip full-frame byte counting when patch is guaranteed smaller.
+            if (patchBytes < SNAPSHOT_FRAME_OVERHEAD + json.length || patchBytes < SNAPSHOT_FRAME_OVERHEAD + Buffer.byteLength(json)) {
+              frame = patch; bytes = patchBytes; nextSequence = sequence + 1;
+            }
+          }
+          if (frame === undefined) {
+            frame = `event: snapshot\ndata: ${json}\n\n`;
+            bytes = Buffer.byteLength(frame);
           }
           // Only one frame may be in flight. Pending values are not serialized
           // into patches until drain, so each base is the last written snapshot.
@@ -81,12 +98,13 @@ export function createSnapshotDelivery<Value>(options: {
           lastSnapshotAt = lastFrameAt = now;
           nextReadAt = startedAt + snapshotDeliveryInterval(bytes);
           await options.write(frame);
+        } else if (current.refresh && options.heartbeats && now - lastFrameAt >= SNAPSHOT_REFRESH_MS) {
+          const heartbeatFrame = `event: heartbeat\ndata: ${options.heartbeat()}\n\n`;
+          lastFrameAt = now;
+          nextReadAt = startedAt + snapshotDeliveryInterval(Buffer.byteLength(heartbeatFrame));
+          await options.write(heartbeatFrame);
         } else {
-          nextReadAt = startedAt + snapshotDeliveryInterval(bytes);
-          if (current.refresh && options.heartbeats && now - lastFrameAt >= SNAPSHOT_REFRESH_MS) {
-            lastFrameAt = now;
-            await options.write(`event: heartbeat\ndata: ${options.heartbeat()}\n\n`);
-          }
+          nextReadAt = startedAt + snapshotDeliveryInterval(0);
         }
       } catch { end(); }
       finally { busy = false; pump(); }

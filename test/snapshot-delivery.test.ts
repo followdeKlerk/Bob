@@ -241,3 +241,38 @@ for(const patches of [false,true])test(`authenticated HTTP ${patches?'patch':'he
   state.revoke(device.deviceId);callbacks[1]();assert.equal((await reopened.reader.read()).done,true);
  }finally{for(const controller of controllers)controller.abort();await app.close();state.close();await rm(dir,{recursive:true,force:true});}
 });
+
+test('unchanged refresh and heartbeat on a large snapshot use actual wire size cadence, never a 2s stall',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:0});
+ const f=fixture(true,{patches:true});t.after(f.stop);
+ const large=(live:string)=>json({entries:['large stable transcript '.repeat(6000)],live});
+ f.offer(large('init'));await turn();
+ assert.equal(f.frames.length,1);
+ // After 3s idle refresh, a tiny heartbeat is sent; the next real update must arrive at 350ms, not 2000ms.
+ t.mock.timers.tick(3000);f.offer(large('init'),true);await turn();
+ assert.equal(f.frames.length,2);assert.match(f.frames[1],/^event: heartbeat\n/);
+ f.offer(large('delta-after-heartbeat'));
+ t.mock.timers.tick(349);await turn();assert.equal(f.frames.length,2);
+ t.mock.timers.tick(1);await turn();assert.equal(f.frames.length,3);
+ assert.match(f.frames[2],/^event: snapshot-patch\n/);
+ const afterHb=reconstruct(reconstruct(undefined,f.frames[0]),f.frames[2]);
+ assert.equal(afterHb.json,large('delta-after-heartbeat'));
+ // Duplicate no-op watch offer (0 bytes sent) also uses the 350ms floor, not 2000ms.
+ t.mock.timers.tick(350);f.offer(large('delta-after-heartbeat'));await turn();
+ assert.equal(f.frames.length,3);
+ f.offer(large('delta-after-noop'));
+ t.mock.timers.tick(350);await turn();assert.equal(f.frames.length,4);
+ assert.equal(reconstruct(afterHb,f.frames[3]).json,large('delta-after-noop'));
+});
+
+test('chunked snapshotPatch reconstructs multi-chunk edits and surrogate boundaries identically',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:0});
+ const f=fixture(true,{patches:true});t.after(f.stop);
+ const head='a'.repeat(1024),tail='z'.repeat(1024);
+ const v0=json({head,mid:'🙂hello🙂',tail});
+ const v1=json({head,mid:'🙂world🚀',tail});
+ f.offer(v0);await turn();
+ t.mock.timers.tick(350);f.offer(v1);await turn();
+ assert.match(f.frames[1],/^event: snapshot-patch\n/);
+ assert.equal(reconstruct(reconstruct(undefined,f.frames[0]),f.frames[1]).json,v1);
+});

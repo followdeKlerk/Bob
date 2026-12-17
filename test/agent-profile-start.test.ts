@@ -149,3 +149,26 @@ test('revocation during HTTP body receipt and final mutation fence cannot write'
   assert.equal(inspection.items.filter(c=>c.owner===undefined&&c.id!==runtime.library.id).length,0);
  }finally{await app.close();state.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('agent-profiles conditional ifNoneMatch avoids resending unchanged photos and refreshes on edit',{timeout:20000},async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'bob-profile-etag-')),state=new State(dir),runtime=await openRuntime(state),app=await serve(state,{port:0,runtime});
+ try{
+  const device=state.pair(state.invite().token,'etag-phone');
+  const base=`http://127.0.0.1:${(app.server.address() as {port:number}).port}/v1/`;
+  const call=async(path:string,method='GET',body?:unknown)=>{const r=await fetch(base+path,{method,headers:{authorization:`Bearer ${device.credential}`,'x-bob-backend':state.id,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,body:await r.json()};};
+  const first=await call('agent-profiles?photos=1');
+  assert.equal(first.status,200);
+  assert.match(first.body.etag,/^[a-f0-9]{32}$/);
+  const same=await call(`agent-profiles?photos=1&ifNoneMatch=${encodeURIComponent(first.body.etag)}`);
+  assert.equal(same.status,200);
+  assert.deepEqual(same.body,{notModified:true,etag:first.body.etag});
+  const created=await call('agent-profiles','POST',{name:'Reviewer',purpose:'Review',instructions:'',wisp:{variant:'orbit',palette:'rose'}});
+  assert.equal(created.status,201);
+  const changed=await call(`agent-profiles?photos=1&ifNoneMatch=${encodeURIComponent(first.body.etag)}`);
+  assert.equal(changed.status,200);
+  assert.equal(changed.body.notModified,undefined);
+  assert.notEqual(changed.body.etag,first.body.etag);
+  assert.equal(changed.body.profiles.length,1);
+  assert.equal(changed.body.profiles[0].name,'Reviewer');
+ }finally{await app.close();state.close();rmSync(dir,{recursive:true,force:true});}
+});

@@ -14,6 +14,30 @@ const raw=()=>({status:'SUCCESS',command:{name:'usage',data:{groups:[{name:'Synt
 test('AGY strictly projects actual quota and excludes account/token usage',()=>{
  const result=agyUsage(raw());assert.equal(result.status,'ok');assert.ok(!JSON.stringify(result).includes('SECRET'));assert.ok(!JSON.stringify(result).includes('tokens'));assert.deepEqual(result,{status:'ok',groups:[{name:'Synthetic models',buckets:[{id:'q',name:'Quota',window:'5h',remaining:42,resetsAt:'2030-01-01T00:00:00.000Z'}]}]});
 });
+test('AGY preserves enabled readings alongside disabled windows with no reset time',()=>{
+ const enabled=raw().command.data.groups[0].buckets[0];
+ const disabled={id:'disabled',name:'Disabled',window:'5h',disabled:true,remaining_fraction:0};
+ const withGroups=(groups:unknown[])=>({status:'SUCCESS',command:{name:'usage',data:{groups}}});
+ const group=(name:string,...buckets:unknown[])=>({name,buckets});
+ assert.deepEqual(agyUsage(withGroups([group('Disabled models',disabled),group('Synthetic models',disabled,enabled)])),agyUsage(raw()));
+ assert.deepEqual(agyUsage(withGroups([group('Disabled models',disabled)])),{status:'unavailable'});
+ assert.deepEqual(agyUsage(withGroups([group('Synthetic models',enabled,{...disabled,disabled:false})])),{status:'unavailable'});
+});
+test('AGY accepts untouched full windows with omitted reset_time while rejecting partial or malformed resets',()=>{
+ const active=raw().command.data.groups[0].buckets[0];
+ const untouchedWeekly={id:'u-w',name:'Weekly pool',window:'weekly',remaining_fraction:1};
+ const untouched5h={id:'u-5h',name:'5h pool',window:'5h',remaining_fraction:1};
+ const withGroups=(groups:unknown[])=>({status:'SUCCESS',command:{name:'usage',data:{groups}}});
+ assert.deepEqual(agyUsage(withGroups([{name:'Active models',buckets:[active]},{name:'Untouched models',buckets:[untouchedWeekly,untouched5h]}])),{
+  status:'ok',
+  groups:[
+   {name:'Active models',buckets:[{id:'q',name:'Quota',window:'5h',remaining:42,resetsAt:'2030-01-01T00:00:00.000Z'}]},
+   {name:'Untouched models',buckets:[{id:'u-w',name:'Weekly pool',window:'weekly',remaining:100},{id:'u-5h',name:'5h pool',window:'5h',remaining:100}]},
+  ],
+ });
+ assert.deepEqual(agyUsage(withGroups([{name:'Partial missing reset',buckets:[{...untouched5h,remaining_fraction:.99}]}])),{status:'unavailable'});
+ for(const badReset of [null,'','not-a-date'])assert.deepEqual(agyUsage(withGroups([{name:'Bad reset',buckets:[{...untouched5h,reset_time:badReset}]}])),{status:'unavailable'});
+});
 test('AGY malformed and unsupported quota fails closed, including nonfinite fractions',()=>{
  for(const fraction of [NaN,Infinity,-.01,1.01,'0.2',null]){const value=raw();value.command.data.groups[0].buckets[0].remaining_fraction=fraction as number;assert.deepEqual(agyUsage(value),{status:'unavailable'});}
  for(const value of [null,{},[],{status:'SUCCESS',usage:{tokens:1}}, {...raw(),status:'ERROR'}, {...raw(),command:{name:'other',data:raw().command.data}}])assert.deepEqual(agyUsage(value),{status:'unavailable'});

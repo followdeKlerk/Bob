@@ -13,7 +13,6 @@ const mailbox=text.refine(s=>!['drafts','trash','outbox'].includes(s.toLowerCase
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s,'Invalid date');
 const Search=z.object({action:z.literal('search'),mailbox,fromDate:day,toDate:day,query:z.string().max(1000).refine(s=>!/[\x00-\x1f\x7f]/.test(s)).default(''),page:z.number().int().min(1).max(20).default(1),pageSize:z.number().int().min(1).max(100).default(50)}).strict();
 export const EmailRequest=z.union([z.object({action:z.literal('mailboxes')}).strict(),Search,z.object({action:z.literal('read'),mailbox,id:z.string().regex(/^[1-9]\d{0,19}$/)}).strict()]);
-type Input=z.infer<typeof EmailRequest>;
 export type EmailRunner=(args:readonly string[],signal?:AbortSignal)=>Promise<unknown>;
 /** Only trusted host configuration selects the executable; never tool arguments or PATH. */
 export function himalayaPath(env:NodeJS.ProcessEnv=process.env){

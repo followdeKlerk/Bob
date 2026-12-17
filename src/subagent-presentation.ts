@@ -15,10 +15,11 @@ export async function presentSubagentReports(h:Harness,id:ConversationId,entries
  const candidates=new Map(entries.filter(entry=>entry.kind==='pi.user'||entry.kind===SUBAGENT_REPORT_KIND).map(entry=>[entry.id,entry]));
  if(!candidates.size)return [...entries];
  const agents=registry??await h.snapshot(Subagents,id,ctx);
- if(!agents)return [...entries];
+ const reporterIds=agents?new Set(Object.values(agents.reporters??{})):undefined;
+ if(!reporterIds?.size)return [...entries];
  const {legacy,displays,hidden}=await h.commit(async tx=>{
   const legacy=new Map<EntryId,Source>(),displays=new Map<EntryId,Display>(),hidden=new Set<EntryId>();
-  for(const taskId of new Set(Object.values(agents.reporters??{}))){
+  for(const taskId of reporterIds){
    const receipt=await tx.submissionByRequest(id,`subagent-report:${taskId}`);
    const display=await tx.submissionByRequest(id,subagentReportDisplayRequest(taskId));
    const inputEntry=receipt?.type==='input'&&receipt.entry!==undefined?candidates.get(receipt.entry):undefined;
