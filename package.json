@@ -61,7 +61,8 @@
     "pretest": "npm run build",
     "test:run": "node --import ./test/runner-environment.mjs --import tsx --import ./test/environment.mjs --test --test-concurrency=4 test/*.test.ts",
     "test": "npm run test:run",
-    "bob": "tsx src/cli.ts"
+    "bob": "tsx src/cli.ts",
+    "ship:apk": "bash tools/ship-apk.sh"
   },
   "dependencies": {
     "@bob-local/core": "0.1.0",
