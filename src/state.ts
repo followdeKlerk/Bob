@@ -14,7 +14,7 @@ export class State {
     const floor=readControlFloor(dir);
     // Supervisor may inspect v4 under 1.5.0; its direct CLI/State writer may not.
     // Target State can still inspect/setup older floors; native open has its own gate.
-    if(floor.kind==='pi151')assertRuntimeFloor(floor);
+    if(floor.kind==='pi151'||floor.kind==='pi110')assertRuntimeFloor(floor);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     this.db = new DatabaseSync(join(dir, "control.sqlite"));

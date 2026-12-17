@@ -301,3 +301,19 @@ test('full Android build runs backend and Android lanes in parallel after npm ru
   assert.ok(stages.some(s=>s.includes('Backend:')&&s.includes('Android:')),'parallel lane stages are reported truthfully');
  }finally{f.close();}
 });
+
+test('Android-only across persistence versions validates fully without authorizing a backend transition',async()=>{
+ const f=builderFixture();try{
+  const active={...f.release,compatibility:'b'.repeat(64),durableVersion:'1.5.1'};
+  f.store.set('active',active);
+  const {job,release}=await f.build('android');
+  assert.equal(f.store.job(job.id)?.validation?.lane,'full');
+  for(const name of ['build','backend-tests','pack','node','tsc','mobile-jest','gradlew','apksigner','aapt'])assert.ok(f.operations().includes(name),name);
+  assert.ok(release.apk);assert.equal(release.cli,'');assert.equal(release.compatibility,undefined);
+  assert.deepEqual(f.store.get('active'),active);assert.equal(f.store.get(uiBaselineKey),undefined);
+  assert.deepEqual(f.store.get('latestApk'),release);
+  for(const target of ['backend','all'] as const)await assert.rejects(f.build(target),/allowlist/);
+  f.settings({badSigner:true});await assert.rejects(f.build('android'),/signing identity/);
+  assert.deepEqual(f.store.get('latestApk'),release);
+ }finally{f.close();}
+});

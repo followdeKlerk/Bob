@@ -12,13 +12,14 @@ import { z } from "zod";
 
 /** Exact reviewed runtimes, not a semver range. The historical Pi 1.5 floor is
  * deliberately independent of the installed package version. */
-export const supportedDurableVersion = z.enum(['1.5.0', '1.5.1']);
+export const supportedDurableVersion = z.enum(['1.5.0', '1.5.1', '1.10.0']);
 export {installedDurableVersion} from './maintenance-migration.js';
 const historicalMinDurable = '1.5.0' as const;
 const lifecycleVersion = z.union([z.literal(0), z.literal(1), z.literal(2)]);
 const fingerprint = z.string().regex(/^[a-f0-9]{64}$/);
-const controlVersion = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
+const controlVersion = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]);
 const floorSchema = z.discriminatedUnion('kind', [
+  z.object({kind:z.literal('pi110'), minDurable:z.literal('1.10.0'), protocol:z.literal('bob-pi110-v1'), origin:z.enum(['fresh','migration']), from:fingerprint.optional(), to:fingerprint, migrationReleaseId:z.string().min(1), migrationCli:z.string().min(1), lifecycleSchemaVersion:lifecycleVersion}).strict().refine(floor=>floor.origin==='migration'?floor.from!==undefined:floor.from===undefined,'Pi 1.10.0 floor origin/from mismatch'),
   z.object({kind:z.literal('pi151'), minDurable:z.literal('1.5.1'), protocol:z.literal('bob-pi151-v1'), origin:z.enum(['fresh','migration']), from:fingerprint.optional(), to:fingerprint, migrationReleaseId:z.string().min(1), migrationCli:z.string().min(1), lifecycleSchemaVersion:lifecycleVersion}).strict().refine(floor=>floor.origin==='migration'?floor.from!==undefined:floor.from===undefined,'Patch floor origin/from mismatch'),
   z.object({kind:z.literal('legacy'), lifecycleSchemaVersion:lifecycleVersion}).strict(),
   z.object({kind:z.literal('pi15-fresh'), origin:z.literal('fresh'), minDurable:z.literal(historicalMinDurable), protocol:z.literal('bob-pi15-v1'), lifecycleSchemaVersion:lifecycleVersion}).strict(),
@@ -62,9 +63,10 @@ function metadata(directory:string, hasDurable:boolean) {
     const native=new DatabaseSync(path,{readOnly:true});
     try {
       integrity(native,'Durable');
-      // Pi 1.5's official native SQLite format. Never rewrite this marker or migrate it here.
+      // Official native SQLite format: v2 for Pi 1.5.x, v3 for Pi 1.10.0. Never rewrite or migrate here.
       const rows=native.prepare('SELECT singleton,version FROM durable_schema').all();
-      if(rows.length!==1 || rows[0].singleton!==1 || rows[0].version!==2)
+      const expectedNativeVersion=validatedFloor.kind==='pi110'?3:2;
+      if(rows.length!==1 || rows[0].singleton!==1 || rows[0].version!==expectedNativeVersion)
         throw Error('Unsupported Durable SQLite schema; use the matching release and explicit migration');
     } finally { native.close(); }
   }

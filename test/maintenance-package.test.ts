@@ -1,26 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createServer} from 'node:http';
+import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {installLockedRuntime} from '../src/maintenance-build.js';
 
+// A shared loopback listener can receive incidental GET/HEAD / probes. Tag
+// the installer so a request to / from npm itself still breaks the contract.
+function recordRegistryRequest(req:IncomingMessage,res:ServerResponse,tag:string,requests:string[]){
+ const tagged=req.headers['user-agent']===tag;
+ const probe=!tagged&&req.url==='/'&&(req.method==='GET'||req.method==='HEAD');
+ if(!probe)requests.push(req.url!);
+ if(!tagged){res.writeHead(404).end();return false;}
+ return true;
+}
+
+test('registry distinguishes root probes from installer and unexpected package requests',async t=>{
+ const tag='bob-lock-fixture/'+randomUUID(),requests:string[]=[];
+ const registry=createServer((req,res)=>{if(recordRegistryRequest(req,res,tag,requests))res.writeHead(204).end();});
+ await new Promise<void>(ok=>registry.listen(0,'127.0.0.1',ok));
+ t.after(()=>{registry.closeAllConnections();registry.close();});
+ const origin='http://127.0.0.1:'+(registry.address() as {port:number}).port;
+ const probes=await Promise.all([fetch(origin),fetch(origin,{method:'HEAD'})]);
+ assert.deepEqual(probes.map(r=>r.status),[404,404]);assert.deepEqual(requests,[]);
+ assert.equal((await fetch(origin,{headers:{'user-agent':tag}})).status,204);
+ assert.equal((await fetch(origin+'/metadata')).status,404);
+ assert.deepEqual(requests,['/','/metadata']);
+});
+
 test('cold package installation keeps the reviewed graph despite newer registry metadata',{timeout:45000},async t=>{
- const base=mkdtempSync(join(tmpdir(),'bob-locked-runtime-')),source=join(base,'source'),packed=join(base,'packed'),dependency=join(base,'dependency'),requests:string[]=[];
+ const base=mkdtempSync(join(tmpdir(),'bob-locked-runtime-')),source=join(base,'source'),packed=join(base,'packed'),dependency=join(base,'dependency'),clientTag='bob-lock-fixture/'+randomUUID(),requests:string[]=[];
  t.after(()=>rmSync(base,{recursive:true,force:true}));
  const put=(file:string,data:string)=>{mkdirSync(dirname(file),{recursive:true});writeFileSync(file,data);};
  const run=async(command:string,args:string[],cwd:string,timeout:number)=>await new Promise<void>((ok,fail)=>{
-  const child=spawn(command,args,{cwd,env:{...process.env,npm_config_cache:join(base,'empty-cache'),npm_config_registry:origin,npm_config_update_notifier:'false'},stdio:['ignore','pipe','pipe']});
+  const child=spawn(command,args,{cwd,env:{...process.env,npm_config_cache:join(base,'empty-cache'),npm_config_registry:origin,npm_config_user_agent:clientTag,npm_config_update_notifier:'false'},stdio:['ignore','pipe','pipe']});
   let output='';const timer=setTimeout(()=>{child.kill('SIGKILL');fail(Error('Fixture subprocess timed out'));},timeout);
   child.stdout.on('data',b=>{output=(output+String(b)).slice(-2000);});child.stderr.on('data',b=>{output=(output+String(b)).slice(-2000);});
   child.once('error',e=>{clearTimeout(timer);fail(e);});child.once('close',code=>{clearTimeout(timer);code===0?ok():fail(Error(output));});
  });
  let tarball:Buffer;
  const registry=createServer((req,res)=>{
-  requests.push(req.url!);
+  if(!recordRegistryRequest(req,res,clientTag,requests))return;
   if(req.url==='/bob-lock-probe-dependency/-/bob-lock-probe-dependency-1.0.0.tgz'){res.setHeader('Content-Type','application/octet-stream');res.end(tarball);return;}
   // An unlocked resolver would choose 2.0.0; the reviewed lock pins 1.0.0.
   if(req.url==='/bob-lock-probe-dependency'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({name:'bob-lock-probe-dependency','dist-tags':{latest:'2.0.0'},versions:{'2.0.0':{name:'bob-lock-probe-dependency',version:'2.0.0',dist:{tarball:origin+'/unreviewed-2.0.0.tgz'}}}}));return;}
@@ -54,14 +77,14 @@ test('cold package installation keeps the reviewed graph despite newer registry 
 });
 
 test('lockfile cache reuses production node_modules across unchanged locks while refreshing compiled code and preserving all integrity checks',{timeout:45000},async t=>{
- const base=mkdtempSync(join(tmpdir(),'bob-locked-cache-')),source=join(base,'source'),packed=join(base,'packed'),dependency=join(base,'dependency'),cacheDir=join(base,'runtime-cache'),requests:string[]=[];
+ const base=mkdtempSync(join(tmpdir(),'bob-locked-cache-')),source=join(base,'source'),packed=join(base,'packed'),dependency=join(base,'dependency'),cacheDir=join(base,'runtime-cache'),clientTag='bob-lock-fixture/'+randomUUID(),requests:string[]=[];
  let ciCalls=0;
  t.after(()=>rmSync(base,{recursive:true,force:true}));
  const put=(file:string,data:string)=>{mkdirSync(dirname(file),{recursive:true});writeFileSync(file,data);};
  const run=async(command:string,args:string[],cwd:string,timeout:number)=>{
   if(command==='npm'&&args[0]==='ci')ciCalls++;
   await new Promise<void>((ok,fail)=>{
-   const child=spawn(command,args,{cwd,env:{...process.env,npm_config_cache:join(base,'empty-cache'),npm_config_registry:origin,npm_config_update_notifier:'false'},stdio:['ignore','pipe','pipe']});
+   const child=spawn(command,args,{cwd,env:{...process.env,npm_config_cache:join(base,'empty-cache'),npm_config_registry:origin,npm_config_user_agent:clientTag,npm_config_update_notifier:'false'},stdio:['ignore','pipe','pipe']});
    let output='';const timer=setTimeout(()=>{child.kill('SIGKILL');fail(Error('Fixture subprocess timed out'));},timeout);
    child.stdout.on('data',b=>{output=(output+String(b)).slice(-2000);});child.stderr.on('data',b=>{output=(output+String(b)).slice(-2000);});
    child.once('error',e=>{clearTimeout(timer);fail(e);});child.once('close',code=>{clearTimeout(timer);code===0?ok():fail(Error(output));});
@@ -69,7 +92,7 @@ test('lockfile cache reuses production node_modules across unchanged locks while
  };
  let tarball:Buffer;
  const registry=createServer((req,res)=>{
-  requests.push(req.url!);
+  if(!recordRegistryRequest(req,res,clientTag,requests))return;
   if(req.url==='/bob-lock-probe-dependency/-/bob-lock-probe-dependency-1.0.0.tgz'){res.setHeader('Content-Type','application/octet-stream');res.end(tarball);return;}
   res.statusCode=404;res.end();
  });

@@ -4,7 +4,7 @@ import {spawn,type ChildProcess} from 'node:child_process';
 import {randomBytes,createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {acquireOwner} from './ownership.js';
-import {readControlFloor,assertReleaseFloor,assertFloorIntent,assertLegacyIntent,assertBridgeActivation,preparePi15Floor,prepareFreshPi15ReleaseFloor,verifiedBackup,type MigrationIntent,type SupervisorEvidence,patchSupervisorProtocol,assertPatchFloorIntent,assertPrePatchIntent,preparePi151Floor,prepareFreshPi151ReleaseFloor,type PatchMigrationIntent} from './maintenance-migration.js';
+import {readControlFloor,assertReleaseFloor,assertFloorIntent,assertLegacyIntent,assertBridgeActivation,preparePi15Floor,prepareFreshPi15ReleaseFloor,verifiedBackup,type MigrationIntent,type SupervisorEvidence,patchSupervisorProtocol,pi110SupervisorProtocol,assertPatchFloorIntent,assertPrePatchIntent,assertPi110FloorIntent,assertPrePi110Intent,preparePi151Floor,prepareFreshPi151ReleaseFloor,preparePi110Floor,prepareFreshPi110ReleaseFloor,type PatchMigrationIntent,type Pi110MigrationIntent} from './maintenance-migration.js';
 export type UpdateRequest={id:string;action:'build'|'update'|'rollback';target:'android'|'backend'|'all';conversationId?:number};
 export function assertUpdateTarget(request:UpdateRequest){
  if(request.action==='rollback'&&request.target!=='backend')throw Error('Rollback supports target=backend only; Android rollback is not supported');
@@ -74,10 +74,19 @@ export class MaintenanceSupervisor{
  async health(){const response=await fetch(this.config.origin+'/internal/update-health',{headers:{authorization:'Bearer '+this.healthToken},signal:AbortSignal.timeout(3000)});if(!response.ok)throw Error('Backend health unavailable');const value=await response.json() as {backendId:string;releaseId:string;foreground:number};if(value.backendId!==this.config.backendId)throw Error('Backend identity mismatch');return value;}
  /** Every recovery decision reads the actual floor, including COMMIT-before-phase crashes. */
  recoveryRelease():Release{
-  const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent');let floor=this.readFloor();
+  const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent'),pi110=this.store.get<Pi110MigrationIntent>('pi110MigrationIntent');let floor=this.readFloor();
   let active=this.store.get<Release>('active');
   const interrupted=this.store.get<{previous:Release;candidate:Release}>('transition');
-  if(floor.kind==='pi151'){
+  if(floor.kind==='pi110'){
+   assertPi110FloorIntent(floor,pi110);
+   if(interrupted?.previous?.compatibility===floor.to&&interrupted.previous.durableVersion==='1.10.0')active=interrupted.previous;
+   if(!active||active.compatibility!==floor.to||active.durableVersion!=='1.10.0'){
+    if(!pi110)throw Error('Fresh Pi 1.10.0 floor has no compatible installed recovery release');
+    active=pi110.candidate;
+   }
+  }else if(pi110){
+   assertPrePi110Intent(pi110);active=pi110.previous;
+  }else if(floor.kind==='pi151'){
    assertPatchFloorIntent(floor,patch);
    if(interrupted?.previous?.compatibility===floor.to&&interrupted.previous.durableVersion==='1.5.1')active=interrupted.previous;
    if(!active||active.compatibility!==floor.to||active.durableVersion!=='1.5.1'){
@@ -103,34 +112,47 @@ export class MaintenanceSupervisor{
    const releaseOwner=acquireOwner(this.config.stateDir);
    try{floor=prepareFreshPi151ReleaseFloor(this.config.stateDir,active,intent,patch);}finally{releaseOwner();}
   }
-  assertReleaseFloor(floor,active,intent,patch);
+  if((floor.kind==='legacy'||floor.kind==='pi15-fresh'||(floor.kind==='pi151'&&floor.origin==='fresh'))&&!intent&&!patch&&!pi110&&active.durableVersion==='1.10.0'){
+   const releaseOwner=acquireOwner(this.config.stateDir);
+   try{floor=prepareFreshPi110ReleaseFloor(this.config.stateDir,active,intent,patch,pi110);}finally{releaseOwner();}
+  }
+  assertReleaseFloor(floor,active,intent,patch,pi110);
   this.store.set('active',active);this.store.set('transition',null);
   if(floor.kind==='legacy'&&intent)this.store.set('migrationIntent',null);
-  if(floor.kind!=='pi151'&&patch)this.store.set('patchMigrationIntent',null);
+  if(floor.kind!=='pi151'&&floor.kind!=='pi110'&&patch)this.store.set('patchMigrationIntent',null);
+  if(floor.kind!=='pi110'&&pi110)this.store.set('pi110MigrationIntent',null);
   return active;
  }
- /** v4 preserves and validates the historical floor/intent rather than replacing it. */
+ /** v4/v5 preserve and validate historical floors/intents rather than replacing them. */
  private readFloor(){
-  const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent');
-  const floor=readControlFloor(this.config.stateDir,!!intent||!!patch);
-  if(floor.kind==='pi151'){
+  const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent'),pi110=this.store.get<Pi110MigrationIntent>('pi110MigrationIntent');
+  const floor=readControlFloor(this.config.stateDir,!!intent||!!patch||!!pi110);
+  if(floor.kind==='pi110'){
+   const patchFloor=readControlFloor(this.config.stateDir,true,'pi151');
+   if(patchFloor.kind!=='pi151')throw Error('Pi 1.10.0 historical patch floor mismatch');
+   assertPatchFloorIntent(patchFloor,patch);
+   const historical=readControlFloor(this.config.stateDir,true,'pi15');
+   if(historical.kind==='pi15')assertFloorIntent(historical,intent);
+   else if(historical.kind!=='pi15-fresh'||intent)throw Error('Pi 1.10.0 historical floor/intent mismatch');
+  }else if(floor.kind==='pi151'){
    const historical=readControlFloor(this.config.stateDir,true,true);
    if(historical.kind==='pi15')assertFloorIntent(historical,intent);
    else if(historical.kind!=='pi15-fresh'||intent)throw Error('Pi 1.5.1 historical floor/intent mismatch');
   }
   return floor;
  }
- private assertRelease(release:Release){assertReleaseFloor(this.readFloor(),release,this.store.get<MigrationIntent>('migrationIntent'),this.store.get<PatchMigrationIntent>('patchMigrationIntent'));}
+ private assertRelease(release:Release){assertReleaseFloor(this.readFloor(),release,this.store.get<MigrationIntent>('migrationIntent'),this.store.get<PatchMigrationIntent>('patchMigrationIntent'),this.store.get<Pi110MigrationIntent>('pi110MigrationIntent'));}
  async start(release:Release){
   if(this.child&&this.child.exitCode===null&&this.child.signalCode===null)throw Error('Backend already running');
   // Check under the same OS-backed ownership lock used by the runtime. Release for handoff;
   // the child's own runtime lock remains the final single-owner authority.
   const releaseOwner=acquireOwner(this.config.stateDir);
   try{
-   const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent');let floor=this.readFloor();
+   const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent'),pi110=this.store.get<Pi110MigrationIntent>('pi110MigrationIntent');let floor=this.readFloor();
    if(floor.kind==='legacy'&&!intent&&release.durableVersion==='1.5.0')floor=prepareFreshPi15ReleaseFloor(this.config.stateDir,release,intent);
    if((floor.kind==='legacy'||floor.kind==='pi15-fresh')&&!intent&&!patch&&release.durableVersion==='1.5.1')floor=prepareFreshPi151ReleaseFloor(this.config.stateDir,release,intent,patch);
-   assertReleaseFloor(floor,release,intent,patch);
+   if((floor.kind==='legacy'||floor.kind==='pi15-fresh'||(floor.kind==='pi151'&&floor.origin==='fresh'))&&!intent&&!patch&&!pi110&&release.durableVersion==='1.10.0')floor=prepareFreshPi110ReleaseFloor(this.config.stateDir,release,intent,patch,pi110);
+   assertReleaseFloor(floor,release,intent,patch,pi110);
   }finally{releaseOwner();}
   this.expectedStop=false;
   const fd=openSync(join(this.home,'backend.log'),'a',0o600);
@@ -151,7 +173,7 @@ export class MaintenanceSupervisor{
   if(this.transitioning)throw Error('A release transition is already in progress');
   const previous=this.store.get<Release>('active');if(!previous)throw Error('No rollback release');
   this.assertRelease(previous);
-  const crossing=candidate.compatibility!==previous.compatibility,patchCrossing=crossing&&candidate.durableVersion==='1.5.1';
+  const crossing=candidate.compatibility!==previous.compatibility,patchCrossing=crossing&&candidate.durableVersion==='1.5.1',pi110Crossing=crossing&&candidate.durableVersion==='1.10.0';
   if(crossing)assertBridgeActivation(previous,candidate,this.store.get<SupervisorEvidence>('supervisorEvidence'));
   else this.assertRelease(candidate);
   this.transitioning=true;this.store.set('draining',true);
@@ -160,11 +182,13 @@ export class MaintenanceSupervisor{
    while((await this.health()).foreground!==0){if(Date.now()>until)throw Error('Active work did not settle; release remains staged');await sleep(1000);}
    if(crossing)assertBridgeActivation(previous,candidate,this.store.get<SupervisorEvidence>('supervisorEvidence'));
    this.store.set('transition',{previous,candidate});
-   if(patchCrossing)this.store.set('patchMigrationIntent',{protocol:patchSupervisorProtocol,previous,candidate,phase:'intent'} satisfies PatchMigrationIntent);
+   if(pi110Crossing)this.store.set('pi110MigrationIntent',{protocol:pi110SupervisorProtocol,previous,candidate,phase:'intent'} satisfies Pi110MigrationIntent);
+   else if(patchCrossing)this.store.set('patchMigrationIntent',{protocol:patchSupervisorProtocol,previous,candidate,phase:'intent'} satisfies PatchMigrationIntent);
    else if(crossing)this.store.set('migrationIntent',{protocol:'bob-pi15-v1',previous,candidate,phase:'intent'} satisfies MigrationIntent);
    await this.stop();
    try{
-    if(patchCrossing)preparePi151Floor(this.home,this.config.stateDir,this.store,this.store.get<PatchMigrationIntent>('patchMigrationIntent')!);
+    if(pi110Crossing)preparePi110Floor(this.home,this.config.stateDir,this.store,this.store.get<Pi110MigrationIntent>('pi110MigrationIntent')!);
+    else if(patchCrossing)preparePi151Floor(this.home,this.config.stateDir,this.store,this.store.get<PatchMigrationIntent>('patchMigrationIntent')!);
     else if(crossing)preparePi15Floor(this.home,this.config.stateDir,this.store,this.store.get<MigrationIntent>('migrationIntent')!);
     else{
      const releaseOwner=acquireOwner(this.config.stateDir);
@@ -175,26 +199,32 @@ export class MaintenanceSupervisor{
     }
     await this.start(candidate);this.store.set('previous',previous);this.store.set('active',candidate);this.store.set('transition',null);
     const intent=this.store.get<MigrationIntent>('migrationIntent');
-    if(patchCrossing){const patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent')!;this.store.set('patchMigrationIntent',{...patch,phase:'complete'});}
+    if(pi110Crossing){const pi110=this.store.get<Pi110MigrationIntent>('pi110MigrationIntent')!;this.store.set('pi110MigrationIntent',{...pi110,phase:'complete'});}
+    else if(patchCrossing){const patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent')!;this.store.set('patchMigrationIntent',{...patch,phase:'complete'});}
     else if(crossing&&intent)this.store.set('migrationIntent',{...intent,phase:'complete'});
    }
    catch(error){
     await this.stop();
     // This read is mandatory even if migration threw before it could journal its COMMIT.
     // Unknown/corrupt floors throw here, leaving intent and state intact, with no spawn.
-    const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent'),floor=this.readFloor();
+    const intent=this.store.get<MigrationIntent>('migrationIntent'),patch=this.store.get<PatchMigrationIntent>('patchMigrationIntent'),pi110=this.store.get<Pi110MigrationIntent>('pi110MigrationIntent'),floor=this.readFloor();
+    if(floor.kind==='pi110'){
+     assertPi110FloorIntent(floor,pi110);
+     if(crossing)throw Error('Pi 1.10.0 floor committed; compatible candidate recovery required. Migration intent retained; no old restart or database restore.',{cause:error});
+    }else if(pi110)assertPrePi110Intent(pi110);
     if(floor.kind==='pi151'){
      assertPatchFloorIntent(floor,patch);
-     if(crossing)throw Error('Pi 1.5.1 floor committed; compatible candidate recovery required. Patch intent retained; no old restart or database restore.',{cause:error});
-    }else if(patch)assertPrePatchIntent(patch);
+     if(crossing&&!pi110Crossing)throw Error('Pi 1.5.1 floor committed; compatible candidate recovery required. Patch intent retained; no old restart or database restore.',{cause:error});
+    }else if(patch&&floor.kind!=='pi110')assertPrePatchIntent(patch);
     if(floor.kind==='pi15'){
      assertFloorIntent(floor,intent);
-     if(crossing&&!patchCrossing)throw Error('Pi 1.5 floor committed; compatible candidate recovery required. Intent retained; no old restart or database restore.',{cause:error});
+     if(crossing&&!patchCrossing&&!pi110Crossing)throw Error('Pi 1.5 floor committed; compatible candidate recovery required. Intent retained; no old restart or database restore.',{cause:error});
     }
     if(floor.kind==='legacy'&&intent)assertLegacyIntent(intent);
-    assertReleaseFloor(floor,previous,intent,patch);
+    assertReleaseFloor(floor,previous,intent,patch,pi110);
     await this.start(previous);this.store.set('active',previous);this.store.set('transition',null);
-    if(patchCrossing)this.store.set('patchMigrationIntent',null);
+    if(pi110Crossing)this.store.set('pi110MigrationIntent',null);
+    else if(patchCrossing)this.store.set('patchMigrationIntent',null);
     else if(crossing)this.store.set('migrationIntent',null);
     throw Error('Unhealthy candidate rolled back to previous code; state retained',{cause:error});
    }

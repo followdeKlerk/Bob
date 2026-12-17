@@ -7,11 +7,17 @@ import type {Release} from './maintenance.js';
 
 export const supervisorProtocol='bob-pi15-v1' as const;
 export const patchSupervisorProtocol='bob-pi151-v1' as const;
+export const pi110SupervisorProtocol='bob-pi110-v1' as const;
 export const pi150Fingerprint='5c798ab849e5ebf456f1aa4da70f8ef88f87af72bd8e709292083776ba1d0b45';
 // Exact reviewed metadata/type-import patch plus monotonic lifecycle floor guard.
 export const pi151Fingerprint='c009f575442a9eeb23b72ba0d4b9fee594f1182d4dee2698f56a6afb97ef2bd5';
+// Exact reviewed Pi 1.10.0 upgrade (SQLite schema v3 plain indexed strings, pi.tool v5, pi.generation v3, pi.live v4).
+export const pi110Fingerprint='73a438a9683ab85f764e2194dc1f7a80d34d810da1158a994ee3710922074140';
 export function assertPi151Pair(from:unknown,to:unknown){
  if(from!==pi150Fingerprint||to!==pi151Fingerprint||!fingerprint(to))throw Error('Pi 1.5.1 transition is not in the compiled exact allowlist');
+}
+export function assertPi110Pair(from:unknown,to:unknown){
+ if(from!==pi151Fingerprint||to!==pi110Fingerprint||!fingerprint(to))throw Error('Pi 1.10.0 transition is not in the compiled exact allowlist');
 }
 /** Only the explicitly reviewed compiled pair can authorize a crossing.
  * Never populate this from requests, configuration, journal metadata or environment. */
@@ -22,15 +28,17 @@ export function assertPi15Pair(from:unknown,to:unknown){
 }
 export type MigrationIntent={protocol:typeof supervisorProtocol;previous:Release;candidate:Release;phase:'intent'|'backed-up'|'floor-committed'|'complete';backup?:string};
 export type PatchMigrationIntent={protocol:typeof patchSupervisorProtocol;previous:Release;candidate:Release;phase:'intent'|'backed-up'|'floor-committed'|'complete';backup?:string};
+export type Pi110MigrationIntent={protocol:typeof pi110SupervisorProtocol;previous:Release;candidate:Release;phase:'intent'|'backed-up'|'floor-committed'|'complete';backup?:string};
 type Journal={get<T>(key:string):T|undefined;set(key:string,value:unknown):void};
 export type PatchControlFloor={kind:'pi151';minDurable:'1.5.1';protocol:typeof patchSupervisorProtocol;origin:'fresh'|'migration';from?:string;to:string;migrationReleaseId:string;migrationCli:string;lifecycleSchemaVersion:0|1|2};
-export type ControlFloor=PatchControlFloor|{kind:'legacy';lifecycleSchemaVersion:0|1|2}|{kind:'pi15-fresh';origin:'fresh';minDurable:'1.5.0';protocol:typeof supervisorProtocol;lifecycleSchemaVersion:0|1|2}|{kind:'pi15';minDurable:'1.5.0';protocol:typeof supervisorProtocol;from:string;to:string;migrationReleaseId:string;migrationCli:string;lifecycleSchemaVersion:0|1|2};
+export type Pi110ControlFloor={kind:'pi110';minDurable:'1.10.0';protocol:typeof pi110SupervisorProtocol;origin:'fresh'|'migration';from?:string;to:string;migrationReleaseId:string;migrationCli:string;lifecycleSchemaVersion:0|1|2};
+export type ControlFloor=Pi110ControlFloor|PatchControlFloor|{kind:'legacy';lifecycleSchemaVersion:0|1|2}|{kind:'pi15-fresh';origin:'fresh';minDurable:'1.5.0';protocol:typeof supervisorProtocol;lifecycleSchemaVersion:0|1|2}|{kind:'pi15';minDurable:'1.5.0';protocol:typeof supervisorProtocol;from:string;to:string;migrationReleaseId:string;migrationCli:string;lifecycleSchemaVersion:0|1|2};
 const snapshotFiles=['control.sqlite','control.sqlite-wal','durable.sqlite','durable.sqlite-wal','soul.md','core-prompt.md','setup-connection.json','hindsight.json','firebase-push.json'];
 const snapshotDirectories=['artifacts','custom-modules'];
 function entryStat(path:string){try{return lstatSync(path);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error;}}
 function integrity(db:DatabaseSync){if(db.prepare('PRAGMA integrity_check').get()?.integrity_check!=='ok')throw Error('Control/state integrity check failed');}
 /** Strictly read-only. Absence is only a fresh bootstrap when no Durable state exists. */
-export function readControlFloor(stateDir:string,requireExisting=false,historical=false):ControlFloor{
+export function readControlFloor(stateDir:string,requireExisting=false,historical:boolean|'pi15'|'pi151'=false):ControlFloor{
  const path=join(stateDir,'control.sqlite'),controlStat=entryStat(path);
  if(controlStat&&(controlStat.isSymbolicLink()||!controlStat.isFile()))throw Error('Control floor requires a regular database, not a symlink');
  if(!controlStat){
@@ -51,15 +59,17 @@ export function readControlFloor(stateDir:string,requireExisting=false,historica
   }
   db.prepare('SELECT id,name,hash,revoked FROM devices LIMIT 1').all();
   db.prepare('SELECT hash,expires,used FROM invites LIMIT 1').all();
+  const hasPi110Floor=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_pi110_floor'").get();
+  if(hasPi110Floor!==(version===5))throw Error('Control Pi 1.10.0 floor metadata/version disagreement');
   const hasPatchFloor=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_pi151_floor'").get();
-  if(hasPatchFloor!==(version===4))throw Error('Control patch floor metadata/version disagreement');
+  if(hasPatchFloor!==(version===4||version===5))throw Error('Control patch floor metadata/version disagreement');
   const hasFloor=!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='maintenance_runtime_floor'").get();
   if(version===0||version===1||version===2){
    if(hasFloor)throw Error('Control floor metadata/version disagreement');
    validateLifecycle(db,version);
    return {kind:'legacy',lifecycleSchemaVersion:version};
   }
-  if((version!==3&&version!==4)||!hasFloor)throw Error('Unknown control floor; refusing any spawn');
+  if((version!==3&&version!==4&&version!==5)||!hasFloor)throw Error('Unknown control floor; refusing any spawn');
   const columns=db.prepare('PRAGMA table_info(maintenance_runtime_floor)').all().map(r=>r.name).sort();
   const exactColumns=(names:string[])=>JSON.stringify(columns)===JSON.stringify(names.sort());
   const rows=db.prepare('SELECT * FROM maintenance_runtime_floor').all(),r=rows[0];
@@ -67,17 +77,21 @@ export function readControlFloor(stateDir:string,requireExisting=false,historica
    if(rows.length!==1||r.singleton!==1||r.min_durable!=='1.5.0'||r.protocol!==supervisorProtocol||r.origin!=='fresh'||![0,1,2].includes(r.lifecycle_schema_version as number))throw Error('Missing or corrupt fresh Pi 1.5 floor metadata');
    const lifecycleSchemaVersion=r.lifecycle_schema_version as 0|1|2;validateLifecycle(db,lifecycleSchemaVersion);
    const base:ControlFloor={kind:'pi15-fresh',origin:'fresh',minDurable:'1.5.0',protocol:supervisorProtocol,lifecycleSchemaVersion};
-   const patch=version===4?readPatchFloor(db,base):undefined;return historical?base:patch??base;
+   const patch=version>=4?readPatchFloor(db,base):undefined;
+   const pi110=version===5&&patch?readPi110Floor(db,patch):undefined;
+   return historical==='pi151'?(patch??base):historical?base:pi110??patch??base;
   }
   if(!exactColumns(['singleton','min_durable','protocol','from_fingerprint','to_fingerprint','migration_release_id','migration_cli','lifecycle_schema_version']))throw Error('Unknown or mixed Pi 1.5 floor metadata');
   if(rows.length!==1||r.singleton!==1||r.min_durable!=='1.5.0'||r.protocol!==supervisorProtocol||!fingerprint(r.from_fingerprint)||!fingerprint(r.to_fingerprint)||typeof r.migration_release_id!=='string'||!r.migration_release_id||typeof r.migration_cli!=='string'||!r.migration_cli||![0,1,2].includes(r.lifecycle_schema_version as number))throw Error('Missing or corrupt Pi 1.5 floor metadata');
   assertPi15Pair(r.from_fingerprint,r.to_fingerprint);
   validateLifecycle(db,Number(r.lifecycle_schema_version));
   const base:ControlFloor={kind:'pi15',minDurable:'1.5.0',protocol:supervisorProtocol,from:r.from_fingerprint,to:r.to_fingerprint,migrationReleaseId:r.migration_release_id,migrationCli:r.migration_cli,lifecycleSchemaVersion:Number(r.lifecycle_schema_version) as 0|1|2};
-  const patch=version===4?readPatchFloor(db,base):undefined;return historical?base:patch??base;
+  const patch=version>=4?readPatchFloor(db,base):undefined;
+  const pi110=version===5&&patch?readPi110Floor(db,patch):undefined;
+  return historical==='pi151'?(patch??base):historical?base:pi110??patch??base;
  }finally{db.close();}
 }
-function readPatchFloor(db:DatabaseSync,base:Exclude<ControlFloor,PatchControlFloor|{kind:'legacy'}>):PatchControlFloor{
+function readPatchFloor(db:DatabaseSync,base:Exclude<ControlFloor,Pi110ControlFloor|PatchControlFloor|{kind:'legacy'}>):PatchControlFloor{
  validateTable(db,'maintenance_pi151_floor',['singleton','min_durable','protocol','origin','from_fingerprint','to_fingerprint','migration_release_id','migration_cli']);
  const rows=db.prepare('SELECT * FROM maintenance_pi151_floor').all(),r=rows[0];
  if(rows.length!==1||r.singleton!==1||r.min_durable!=='1.5.1'||r.protocol!==patchSupervisorProtocol||!['fresh','migration'].includes(String(r.origin))||r.to_fingerprint!==pi151Fingerprint||!fingerprint(r.to_fingerprint)||typeof r.migration_release_id!=='string'||!r.migration_release_id||typeof r.migration_cli!=='string'||!r.migration_cli)throw Error('Missing or corrupt Pi 1.5.1 floor metadata');
@@ -85,6 +99,15 @@ function readPatchFloor(db:DatabaseSync,base:Exclude<ControlFloor,PatchControlFl
   if(r.from_fingerprint!==null||base.kind!=='pi15-fresh')throw Error('Mixed fresh Pi 1.5.1 floor metadata');
  }else assertPi151Pair(r.from_fingerprint,r.to_fingerprint);
  return {kind:'pi151',minDurable:'1.5.1',protocol:patchSupervisorProtocol,origin:r.origin as 'fresh'|'migration',...(r.origin==='migration'?{from:String(r.from_fingerprint)}:{}),to:r.to_fingerprint,migrationReleaseId:r.migration_release_id,migrationCli:r.migration_cli,lifecycleSchemaVersion:base.lifecycleSchemaVersion};
+}
+function readPi110Floor(db:DatabaseSync,base:PatchControlFloor):Pi110ControlFloor{
+ validateTable(db,'maintenance_pi110_floor',['singleton','min_durable','protocol','origin','from_fingerprint','to_fingerprint','migration_release_id','migration_cli']);
+ const rows=db.prepare('SELECT * FROM maintenance_pi110_floor').all(),r=rows[0];
+ if(rows.length!==1||r.singleton!==1||r.min_durable!=='1.10.0'||r.protocol!==pi110SupervisorProtocol||!['fresh','migration'].includes(String(r.origin))||r.to_fingerprint!==pi110Fingerprint||!fingerprint(r.to_fingerprint)||typeof r.migration_release_id!=='string'||!r.migration_release_id||typeof r.migration_cli!=='string'||!r.migration_cli)throw Error('Missing or corrupt Pi 1.10.0 floor metadata');
+ if(r.origin==='fresh'){
+  if(r.from_fingerprint!==null||base.origin!=='fresh')throw Error('Mixed fresh Pi 1.10.0 floor metadata');
+ }else assertPi110Pair(r.from_fingerprint,r.to_fingerprint);
+ return {kind:'pi110',minDurable:'1.10.0',protocol:pi110SupervisorProtocol,origin:r.origin as 'fresh'|'migration',...(r.origin==='migration'?{from:String(r.from_fingerprint)}:{}),to:r.to_fingerprint,migrationReleaseId:r.migration_release_id,migrationCli:r.migration_cli,lifecycleSchemaVersion:base.lifecycleSchemaVersion};
 }
 export function validatePatchIntent(value:PatchMigrationIntent):PatchMigrationIntent{
  if(!value||value.protocol!==patchSupervisorProtocol||!['intent','backed-up','floor-committed','complete'].includes(value.phase)||!value.previous?.id||!value.previous.cli||!value.candidate?.id||!value.candidate.cli||value.previous.id===value.candidate.id||value.previous.durableVersion!=='1.5.0'||value.candidate.durableVersion!=='1.5.1')throw Error('Missing or corrupt Pi 1.5.1 patch intent');
@@ -102,15 +125,33 @@ export function assertPatchFloorIntent(floor:PatchControlFloor,intent:PatchMigra
  validatePatchIntent(intent);
  if(intent.previous.compatibility!==floor.from||intent.candidate.compatibility!==floor.to||intent.candidate.id!==floor.migrationReleaseId||intent.candidate.cli!==floor.migrationCli)throw Error('Pi 1.5.1 floor/patch intent identity mismatch');
 }
+export function validatePi110Intent(value:Pi110MigrationIntent):Pi110MigrationIntent{
+ if(!value||value.protocol!==pi110SupervisorProtocol||!['intent','backed-up','floor-committed','complete'].includes(value.phase)||!value.previous?.id||!value.previous.cli||!value.candidate?.id||!value.candidate.cli||value.previous.id===value.candidate.id||value.previous.durableVersion!=='1.5.1'||value.candidate.durableVersion!=='1.10.0')throw Error('Missing or corrupt Pi 1.10.0 migration intent');
+ assertPi110Pair(value.previous.compatibility,value.candidate.compatibility);return value;
+}
+export function assertPrePi110Intent(value:Pi110MigrationIntent){
+ validatePi110Intent(value);
+ if(value.phase==='floor-committed'||value.phase==='complete')throw Error('Committed Pi 1.10.0 intent without Pi 1.10.0 floor; refusing old-code recovery');
+}
+export function assertPi110FloorIntent(floor:Pi110ControlFloor,intent:Pi110MigrationIntent|undefined){
+ if(floor.origin==='fresh'){
+  if(intent)throw Error('Fresh Pi 1.10.0 floor must not have a migration intent');return;
+ }
+ if(!intent)throw Error('Pi 1.10.0 floor without persistent migration intent');
+ validatePi110Intent(intent);
+ if(intent.previous.compatibility!==floor.from||intent.candidate.compatibility!==floor.to||intent.candidate.id!==floor.migrationReleaseId||intent.candidate.cli!==floor.migrationCli)throw Error('Pi 1.10.0 floor/migration intent identity mismatch');
+}
 /** Read only the installed native package identity, never a caller-supplied version. */
 export function installedDurableVersion(){
  const manifest=JSON.parse(readFileSync(new URL('../package.json',import.meta.resolve('@earendil-works/pi-durable')),'utf8'));
- if(manifest.name!=='@earendil-works/pi-durable'||!['1.5.0','1.5.1'].includes(manifest.version))throw Error('Unrecognized installed Durable runtime');
- return manifest.version as '1.5.0'|'1.5.1';
+ if(manifest.name!=='@earendil-works/pi-durable'||!['1.5.0','1.5.1','1.10.0'].includes(manifest.version))throw Error('Unrecognized installed Durable runtime');
+ return manifest.version as '1.5.0'|'1.5.1'|'1.10.0';
 }
-/** Runtime entry must fail before any native open; recognizing v4 in a bridge is NOT
- * permission for its installed 1.5.0 runtime to read compaction-aware state. */
+/** Runtime entry must fail before any native open; recognizing v4/v5 in an older bridge is NOT
+ * permission for its installed runtime to read newer state. */
 export function assertRuntimeFloor(floor:ControlFloor,version=installedDurableVersion()){
+ if(version==='1.10.0'&&floor.kind!=='pi110')throw Error('Pi 1.10.0 runtime requires explicit supervisor crossing and committed control-v5 floor');
+ if(version!=='1.10.0'&&floor.kind==='pi110')throw Error('Pi 1.10.0 control floor forbids older installed Durable runtime');
  if(version==='1.5.1'&&floor.kind!=='pi151')throw Error('Pi 1.5.1 runtime requires explicit supervisor crossing and committed control-v4 floor');
  if(version==='1.5.0'&&floor.kind==='pi151')throw Error('Pi 1.5.1 control floor forbids installed Pi 1.5.0 runtime');
 }
@@ -118,6 +159,32 @@ function writePatchFloor(db:DatabaseSync,release:Release,origin:'fresh'|'migrati
  db.exec(`CREATE TABLE maintenance_pi151_floor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),min_durable TEXT NOT NULL,protocol TEXT NOT NULL,origin TEXT NOT NULL,from_fingerprint TEXT,to_fingerprint TEXT NOT NULL,migration_release_id TEXT NOT NULL,migration_cli TEXT NOT NULL)`);
  db.prepare('INSERT INTO maintenance_pi151_floor VALUES(1,?,?,?,?,?,?,?)').run('1.5.1',patchSupervisorProtocol,origin,origin==='migration'?pi150Fingerprint:null,pi151Fingerprint,release.id,release.cli);
  db.exec('PRAGMA user_version=4');
+}
+function writePi110Floor(db:DatabaseSync,release:Release,origin:'fresh'|'migration'){
+ db.exec(`CREATE TABLE maintenance_pi110_floor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),min_durable TEXT NOT NULL,protocol TEXT NOT NULL,origin TEXT NOT NULL,from_fingerprint TEXT,to_fingerprint TEXT NOT NULL,migration_release_id TEXT NOT NULL,migration_cli TEXT NOT NULL)`);
+ db.prepare('INSERT INTO maintenance_pi110_floor VALUES(1,?,?,?,?,?,?,?)').run('1.10.0',pi110SupervisorProtocol,origin,origin==='migration'?pi151Fingerprint:null,pi110Fingerprint,release.id,release.cli);
+ db.exec('PRAGMA user_version=5');
+}
+export function prepareFreshPi110Floor(stateDir:string,release:Release){
+ if(release.durableVersion!=='1.10.0'||release.compatibility!==pi110Fingerprint||!fingerprint(pi110Fingerprint))throw Error('Fresh Pi 1.10.0 bootstrap requires exact compiled release identity');
+ const floor=readControlFloor(stateDir,true);
+ if(floor.kind!=='legacy'&&floor.kind!=='pi15-fresh'&&!(floor.kind==='pi151'&&floor.origin==='fresh'))throw Error('Fresh Pi 1.10.0 bootstrap requires fresh control floor');
+ if(['durable.sqlite','durable.sqlite-wal','durable.sqlite-shm'].some(name=>entryStat(join(stateDir,name))))throw Error('Existing Durable state requires explicit Pi 1.10.0 supervisor crossing');
+ const db=new DatabaseSync(join(stateDir,'control.sqlite'));
+ try{
+  db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE');
+  try{
+   if(floor.kind==='legacy'){
+    db.exec(`CREATE TABLE maintenance_runtime_floor(singleton INTEGER PRIMARY KEY CHECK(singleton=1),min_durable TEXT NOT NULL,protocol TEXT NOT NULL,origin TEXT NOT NULL CHECK(origin='fresh'),lifecycle_schema_version INTEGER NOT NULL)`);
+    db.prepare('INSERT INTO maintenance_runtime_floor VALUES(1,?,?,?,?)').run('1.5.0',supervisorProtocol,'fresh',floor.lifecycleSchemaVersion);
+   }
+   if(floor.kind==='legacy'||floor.kind==='pi15-fresh'){
+    writePatchFloor(db,release,'fresh');
+   }
+   writePi110Floor(db,release,'fresh');integrity(db);db.exec('COMMIT');
+  }catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
+ }finally{db.close();}
+ return readControlFloor(stateDir,true);
 }
 /** Fresh means native database ABSENT. An interrupted creation of the v3 fresh
  * marker is safe to finish only while native state is still absent. */
@@ -138,6 +205,36 @@ export function prepareFreshPi151Floor(stateDir:string,release:Release){
   }catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
  }finally{db.close();}
  return readControlFloor(stateDir,true);
+}
+export function prepareFreshPi110ReleaseFloor(stateDir:string,release:Release,intent?:MigrationIntent,patch?:PatchMigrationIntent,pi110?:Pi110MigrationIntent){
+ if(intent||patch||pi110)throw Error('Fresh Pi 1.10.0 bootstrap cannot erase migration intents');
+ assertPi110Package(release);return prepareFreshPi110Floor(stateDir,release);
+}
+export function preparePi110Floor(home:string,stateDir:string,journal:Journal,intent:Pi110MigrationIntent){
+ assertPrePi110Intent(intent);assertPi110Package(intent.candidate);
+ if(JSON.stringify(journal.get('pi110MigrationIntent'))!==JSON.stringify(intent))throw Error('Persistent Pi 1.10.0 migration intent required before floor migration');
+ const releaseOwner=acquireOwner(stateDir);
+ try{
+  const floor=readControlFloor(stateDir,true);
+  if(floor.kind!=='pi151')throw Error('Pi 1.10.0 crossing requires the committed Pi 1.5.1 control floor');
+  assertReleaseFloor(floor,intent.previous,journal.get<MigrationIntent>('migrationIntent'),journal.get<PatchMigrationIntent>('patchMigrationIntent'));
+  const preflight=new DatabaseSync(join(stateDir,'control.sqlite'),{readOnly:true});
+  try{
+   const row=preflight.prepare("SELECT value FROM config WHERE key='customModules'").get();
+   if(row){let modules:unknown;try{modules=JSON.parse(String(row.value));}catch{throw Error('Corrupt customModules; explicit Pi 1.10.0 custom-module migration required');}
+    if(!Array.isArray(modules)||modules.length!==0)throw Error('Existing customModules require explicit Pi 1.10.0 custom-module migration before floor commit');}
+  }finally{preflight.close();}
+  intent={...intent,phase:'backed-up',backup:verifiedBackup(home,stateDir,intent.candidate.id,true)};
+  journal.set('pi110MigrationIntent',intent);journal.set('lastBackup',intent.backup);
+  const db=new DatabaseSync(join(stateDir,'control.sqlite'));
+  try{
+   db.exec('PRAGMA synchronous=FULL; BEGIN IMMEDIATE');
+   try{writePi110Floor(db,intent.candidate,'migration');integrity(db);db.exec('COMMIT');}
+   catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
+  }finally{db.close();}
+  // COMMIT is authoritative even if this journal write fails.
+  journal.set('pi110MigrationIntent',{...intent,phase:'floor-committed'});
+ }finally{releaseOwner();}
 }
 export function prepareFreshPi151ReleaseFloor(stateDir:string,release:Release,intent?:MigrationIntent,patch?:PatchMigrationIntent){
  if(intent||patch)throw Error('Fresh Pi 1.5.1 bootstrap cannot erase migration intents');
@@ -206,6 +303,10 @@ export function assertFloorIntent(floor:Extract<ControlFloor,{kind:'pi15'}>,inte
  validateIntent(intent);
  if(intent.previous.compatibility!==floor.from||intent.candidate.compatibility!==floor.to||intent.candidate.id!==floor.migrationReleaseId||intent.candidate.cli!==floor.migrationCli)throw Error('Pi 1.5 floor/intent identity mismatch');
 }
+function assertPi110Package(release:Release){
+ const manifest=JSON.parse(readFileSync(join(dirname(dirname(release.cli)),'package.json'),'utf8'));
+ if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!=='1.10.0')throw Error('Recovery package does not prove exact Pi 1.10.0 runtime identity');
+}
 function assertPi151Package(release:Release){
  const manifest=JSON.parse(readFileSync(join(dirname(dirname(release.cli)),'package.json'),'utf8'));
  if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!=='1.5.1')throw Error('Recovery package does not prove exact Pi 1.5.1 runtime identity');
@@ -223,9 +324,16 @@ export function prepareFreshPi15ReleaseFloor(stateDir:string,release:Release,int
  prepareFreshPi15Floor(stateDir);
  return readControlFloor(stateDir,true);
 }
-export function assertReleaseFloor(floor:ControlFloor,release:Release,intent?:MigrationIntent,patch?:PatchMigrationIntent){
- if(floor.kind!=='pi151'&&patch)assertPrePatchIntent(patch);
- if(floor.kind==='pi151'){
+export function assertReleaseFloor(floor:ControlFloor,release:Release,intent?:MigrationIntent,patch?:PatchMigrationIntent,pi110?:Pi110MigrationIntent){
+ if(floor.kind!=='pi110'&&pi110)assertPrePi110Intent(pi110);
+ if(floor.kind!=='pi151'&&floor.kind!=='pi110'&&patch)assertPrePatchIntent(patch);
+ if(floor.kind==='pi110'){
+  assertPi110FloorIntent(floor,pi110);
+  if(release.durableVersion!=='1.10.0'||release.compatibility!==floor.to)throw Error('Pi 1.10.0 control floor forbids old or unrecognized recovery release');
+  if(intent)validateIntent(intent);
+  if(patch)validatePatchIntent(patch);
+  assertPi110Package(release);
+ }else if(floor.kind==='pi151'){
   assertPatchFloorIntent(floor,patch);
   if(release.durableVersion!=='1.5.1'||release.compatibility!==floor.to)throw Error('Pi 1.5.1 control floor forbids old or unrecognized recovery release');
   if(intent)validateIntent(intent);
@@ -243,12 +351,17 @@ export function assertReleaseFloor(floor:ControlFloor,release:Release,intent?:Mi
   if(release.durableVersion&&release.durableVersion!=='1.4.0')throw Error('Pi 1.5 candidate requires the committed control-v3 floor');
  }
 }
-export type SupervisorEvidence={supervisorProtocol:typeof supervisorProtocol;patchSupervisorProtocol?:typeof patchSupervisorProtocol;pid:number;release:Pick<Release,'id'|'cli'|'compatibility'|'sourceHash'>;at:number};
+export type SupervisorEvidence={supervisorProtocol:typeof supervisorProtocol;patchSupervisorProtocol?:typeof patchSupervisorProtocol;pi110SupervisorProtocol?:typeof pi110SupervisorProtocol;pid:number;release:Pick<Release,'id'|'cli'|'compatibility'|'sourceHash'>;at:number};
 export function runningBridge(evidence:SupervisorEvidence|undefined,active:Release|undefined,now=Date.now()){
  if(!evidence||evidence.supervisorProtocol!==supervisorProtocol||!Number.isInteger(evidence.pid)||evidence.pid<=0||!Number.isFinite(evidence.at)||evidence.at>now||now-evidence.at>=15000||!active||evidence.release?.id!==active.id||evidence.release.cli!==active.cli||evidence.release.compatibility!==active.compatibility||evidence.release.sourceHash!==active.sourceHash)return false;
  try{process.kill(evidence.pid,0);return true;}catch{return false;}
 }
 export function assertBridgeBuild(previous:Release,candidate:Pick<Release,'compatibility'|'durableVersion'>,evidence:SupervisorEvidence|undefined){
+ if(candidate.durableVersion==='1.10.0'){
+  assertPi110Pair(previous.compatibility,candidate.compatibility);
+  if(previous.durableVersion!=='1.5.1'||evidence?.pi110SupervisorProtocol!==pi110SupervisorProtocol||!runningBridge(evidence,previous))throw Error('Running bob-pi110-v1 bridge with exact Pi 1.5.1 identity required');
+  return;
+ }
  if(candidate.durableVersion==='1.5.1'){
   assertPi151Pair(previous.compatibility,candidate.compatibility);
   if(previous.durableVersion!=='1.5.0'||evidence?.patchSupervisorProtocol!==patchSupervisorProtocol||!runningBridge(evidence,previous))throw Error('Running bob-pi151-v1 bridge with exact Pi 1.5.0 identity required');
@@ -259,7 +372,7 @@ export function assertBridgeBuild(previous:Release,candidate:Pick<Release,'compa
  if(!runningBridge(evidence,previous))throw Error('Running bob-pi15-v1 supervisor proof required; ordinary heartbeat is insufficient');
 }
 export function assertBridgeActivation(previous:Release,candidate:Release,evidence:SupervisorEvidence|undefined){
- assertBridgeBuild(previous,candidate,evidence);if(candidate.durableVersion==='1.5.1')assertPi151Package(candidate);else assertPi15Package(candidate);
+ assertBridgeBuild(previous,candidate,evidence);if(candidate.durableVersion==='1.10.0')assertPi110Package(candidate);else if(candidate.durableVersion==='1.5.1')assertPi151Package(candidate);else assertPi15Package(candidate);
 }
 /** Caller has stopped the child and holds acquireOwner(stateDir). Never restores state.
  * Snapshot covers both SQLite databases/WAL, original artifacts, complete custom-module

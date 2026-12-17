@@ -20,7 +20,7 @@ export async function admitOwnerInput(tx:Tx,chat:Conversation,state:State,token:
  const device=state.authenticate(token);
  if(!device||String(device.id)!==deviceId)throw new HttpError(401,'Device authorization required');
  const receipts=await tx.doc(OwnerInputReceipts,chat.id);
- const id=await chat.submit(tx,draft);
+ const id=await chat.admit(tx,draft);
  // State is a separate SQLite database: this is a last synchronous check, not a
  // cross-database atomic revocation fence. Authorization checks it again at use.
  if(String(state.authenticate(token)?.id??'')!==deviceId)throw new HttpError(401,'Device authorization required');

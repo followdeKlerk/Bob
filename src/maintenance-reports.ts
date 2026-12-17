@@ -16,7 +16,7 @@ export function watchMaintenanceReports(state:State,harness:Harness,options:{int
  let stopped=false,running:Promise<void>|undefined;
  if(!state.get('maintenanceHome')&&!options.read)return {flush:async()=>{},close:async()=>{}};
  const manifest=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
- const checkpointPhase=manifest.bobUpgradeBridge==='durable-1.5.1'&&manifest.dependencies?.['@earendil-works/pi-durable']==='1.5.0'?'bridge':manifest.bobUpgradeTarget==='durable-1.5.1'&&manifest.dependencies?.['@earendil-works/pi-durable']==='1.5.1'?'target':undefined;
+ const checkpointPhase=(manifest.bobUpgradeBridge==='durable-1.5.1'&&manifest.dependencies?.['@earendil-works/pi-durable']==='1.5.0')||(manifest.bobUpgradeBridge==='durable-1.10.0'&&manifest.dependencies?.['@earendil-works/pi-durable']==='1.5.1')?'bridge':(manifest.bobUpgradeTarget==='durable-1.5.1'&&manifest.dependencies?.['@earendil-works/pi-durable']==='1.5.1')||(manifest.bobUpgradeTarget==='durable-1.10.0'&&manifest.dependencies?.['@earendil-works/pi-durable']==='1.10.0')?'target':undefined;
  const checkpoint=!options.read&&state.get('maintenanceHome')&&checkpointPhase&&process.env.BOB_RELEASE_ID
   ?watchUpgradeCheckpoint(state,harness,process.env.BOB_RELEASE_ID,{...options,phase:checkpointPhase}):undefined;
  const read=options.read??(()=>withMaintenance(state,store=>store.jobs()));

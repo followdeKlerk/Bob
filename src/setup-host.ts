@@ -106,7 +106,7 @@ export function saveSetupConnection(state:string,id:string,connection:SetupConne
 }
 export function nativeSetupPort(cliPath=resolve(process.argv[1])):SetupPort{
  const port:SetupPort={say:console.log,ask:terminalQuestion,confirm:terminalConfirm,inspect:async state=>inspectSetup(state),
-  configure:async(state,existing)=>{
+  configure:async(state)=>{
    await withOffline(state,async store=>{
     const currentCwd=store.get<string>('cwd');
     if(folder(currentCwd))port.say(`Keeping working folder: ${currentCwd}`);

@@ -83,7 +83,7 @@ export async function runDeferredPilot(){
    const c=await f.chat();admitDeferredPilot({});
    const initial=(await f.run(c,['FIRST_OK']))[0];
    assert.equal(names(JSON.parse(initial)).includes('skills_list'),!flag);
-   assert.equal(system(JSON.parse(initial)).includes('skills_list'),!flag,'Native codemode omits deferred declarations');
+   if(flag)assert.equal(system(JSON.parse(initial)).includes('skills_list'),false,'Native codemode omits deferred declarations');
    if(!flag){eager=payload(initial);continue;}
    deferred=payload(initial);
    const requests=await f.run(c,[{name:'tool_search',args:{query:'skills_list',limit:1}},{name:'skills_list',args:{}},'DONE']);

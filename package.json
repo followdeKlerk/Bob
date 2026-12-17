@@ -71,10 +71,10 @@
     "@bob-local/web": "0.1.0",
     "@bob-local/interactive": "0.1.0",
     "@bob-local/peers": "0.1.0",
-    "@earendil-works/chord": "1.5.1",
-    "@earendil-works/pi-ai": "1.5.1",
-    "@earendil-works/pi-codemode": "1.5.1",
-    "@earendil-works/pi-durable": "1.5.1",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-codemode": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/ext-apps": "2.0.3",
@@ -85,7 +85,7 @@
     "ws": "8.21.0",
     "zod": "4.6.7",
     "@bob-local/memory": "0.1.0",
-    "@earendil-works/pi-schema": "1.5.1"
+    "@earendil-works/pi-schema": "1.10.0"
   },
   "devDependencies": {
     "@types/node": "26.6.5",
@@ -94,5 +94,5 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   },
-  "bobUpgradeTarget": "durable-1.5.1"
+  "bobUpgradeTarget": "durable-1.10.0"
 }

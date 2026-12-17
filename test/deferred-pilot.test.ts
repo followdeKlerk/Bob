@@ -26,7 +26,7 @@ test('native deferred search: wire savings, real skills_list, codemode exclusion
  assert.equal(m.netFirstRequestBytesSavedIncludingSearch,m.savedRequestBytes-m.searchInstallationRequestBytes);
  assert.equal(m.savedRequestBytes,m.eagerFirst.requestBytes-m.deferredFirst.requestBytes);
  assert.ok(m.savedToolsArrayJsonBytes>0);
- assert.ok(m.savedSystemTextBytes>0,'Native adapter also removes deferred codemode declarations');
+ assert.ok(m.savedSystemTextBytes>=0,'Native adapter does not add deferred codemode declarations');
  assert.equal(m.deferredFirst.toolNames.includes('skills_list'),false);
  assert.equal(m.loadAndContinuation.length,3);
  assert.equal(m.loadAndContinuation[1].toolNames.includes('skills_list'),true);

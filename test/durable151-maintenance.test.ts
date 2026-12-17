@@ -68,9 +68,11 @@ function mutate(stateDir:string,sql:string){const db=new DatabaseSync(join(state
 
 test('compiled target is raw, distinct, exact and not a caller/environment-defined alias',()=>{
  const root=new URL('..',import.meta.url).pathname;
- const target=policy.installedDurableVersion()==='1.5.1';
- assert.equal(rawCompatibilityFingerprint(root),target?policy.pi151Fingerprint:'95750e8918ed663e0607933a0e3867674fec8098d32981b45008b15806a072f9');
- assert.equal(compatibilityFingerprint(root),target?policy.pi151Fingerprint:policy.pi150Fingerprint);
+ const target=policy.installedDurableVersion();
+ const expectedRaw=target==='1.10.0'?policy.pi110Fingerprint:target==='1.5.1'?policy.pi151Fingerprint:'95750e8918ed663e0607933a0e3867674fec8098d32981b45008b15806a072f9';
+ const expectedCompat=target==='1.10.0'?policy.pi110Fingerprint:target==='1.5.1'?policy.pi151Fingerprint:policy.pi150Fingerprint;
+ assert.equal(rawCompatibilityFingerprint(root),expectedRaw);
+ assert.equal(compatibilityFingerprint(root),expectedCompat);
  assert.notEqual(policy.pi150Fingerprint,policy.pi151Fingerprint);
  assert.doesNotThrow(()=>policy.assertPi151Pair(policy.pi150Fingerprint,policy.pi151Fingerprint));
  for(const [from,to] of [[policy.pi151Fingerprint,policy.pi150Fingerprint],[policy.pi150Fingerprint,'a'.repeat(64)],['a'.repeat(64),policy.pi151Fingerprint],[policy.pi150Fingerprint,policy.pi150Fingerprint]])assert.throws(()=>policy.assertPi151Pair(from,to),/compiled exact allowlist/);
@@ -177,8 +179,8 @@ test('empty customModules passes crossing; exclusive owner blocks it before back
 for(const lifecycle of [0,1,2])test(`lifecycle migration never lowers physical v4 (initial ${lifecycle})`,async()=>{
  const f=await fixture({historical:true,lifecycle});let state:State|undefined;try{
   f.persist();policy.preparePi151Floor(f.home,f.stateDir,f.store,f.intent);
-  if(policy.installedDurableVersion()==='1.5.0'){
-   const bytes=readFileSync(join(f.stateDir,'control.sqlite'));assert.throws(()=>new State(f.stateDir),/forbids installed/);assert.deepEqual(readFileSync(join(f.stateDir,'control.sqlite')),bytes);return;
+  if(policy.installedDurableVersion()!=='1.5.1'){
+   const bytes=readFileSync(join(f.stateDir,'control.sqlite'));assert.throws(()=>new State(f.stateDir),/forbids installed|requires explicit supervisor crossing/);assert.deepEqual(readFileSync(join(f.stateDir,'control.sqlite')),bytes);return;
   }
   state=new State(f.stateDir);migrateControl(state);assert.equal(state.db.prepare('PRAGMA user_version').get()?.user_version,4);assert.equal(state.lifecycleSchemaVersion,2);
   assert.equal(policy.readControlFloor(f.stateDir).kind,'pi151');assert.equal(policy.readControlFloor(f.stateDir,true,true).kind,'pi15');

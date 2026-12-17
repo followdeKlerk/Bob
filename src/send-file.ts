@@ -48,7 +48,7 @@ export async function sendFile(state:State,chat:Conversation,taskId:string,input
  if(guard){
   // The child proof and publication share one native mutation line. File bytes
   // are private until this submission; a revoked child cannot publish them.
-  await chat.commit(async tx=>{context.abortSignal?.throwIfAborted();await guard(tx);const existing=await tx.submissionByRequest(chat.id,requestId);if(!existing)await chat.submit(tx,{type:'write',requestId,entry:{kind:'bob.file',data:meta}});},context);
+  await chat.commit(async tx=>{context.abortSignal?.throwIfAborted();await guard(tx);const existing=await tx.submissionByRequest(chat.id,requestId);if(!existing)await chat.admit(tx,{type:'write',requestId,entry:{kind:'bob.file',data:meta}});},context);
  }else{
   const existing=await chat.commit(tx=>tx.submissionByRequest(chat.id,requestId),context);
   if(!existing)await chat.submit({type:'write',requestId,entry:{kind:'bob.file',data:meta}},context);

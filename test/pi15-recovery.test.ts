@@ -47,7 +47,11 @@ async function fixture(patchFloor=false) {
     mkdirSync(join(state.dir,'custom-modules')); writeFileSync(join(state.dir,'custom-modules/archive.tgz'),'original package archive bytes');
     return {dir,state,grant,conversationId:c.id,taskId};
   } catch(error) { state.close(); rmSync(dir,{recursive:true,force:true}); throw error; }
-  finally { await native.close(ctx); }
+  finally {
+    await native.close(ctx);
+    // Preserve historical Pi 1.5 native schema marker (v2) with valid v2 JSON-quoted indexed strings when running under 1.10.0.
+    if(existsSync(join(state.dir,'durable.sqlite'))){const ndb=new DatabaseSync(join(state.dir,'durable.sqlite'));try{ndb.exec('UPDATE tasks SET kind=json_quote(kind); UPDATE submissions SET request_id=json_quote(request_id) WHERE request_id IS NOT NULL; UPDATE documents SET kind=json_quote(kind), key_value=json_quote(key_value); UPDATE durable_schema SET version=2 WHERE singleton=1');}finally{ndb.close();}}
+  }
 }
 function changeControl(backup:string,sql:string) {
   const db=new DatabaseSync(join(backup,'control.sqlite'));
@@ -104,7 +108,7 @@ test('strict format-2 metadata refuses runtime, control, lifecycle, identity and
       ['native-as-pi14',{...original,durable:'1.4.0'},/1.5.0/],
       ['future-runtime',{...original,durable:'1.6.0'},/1.5.0/],
       ['future-format',{...original,format:3},/2/],
-      ['future-control',{...original,controlSchemaVersion:5},/Invalid/],
+      ['future-control',{...original,controlSchemaVersion:6},/Invalid/],
       ['control-disagreement',{...original,controlSchemaVersion:2},/control\/lifecycle metadata mismatch/],
       ['lifecycle-disagreement',{...original,lifecycleSchemaVersion:1},/control\/lifecycle metadata mismatch/],
       ['future-lifecycle',{...original,lifecycleSchemaVersion:3},/Invalid/],

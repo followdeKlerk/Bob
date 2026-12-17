@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {configure,type Cursor,type Extension,type Registry,type Conversation} from '@earendil-works/pi-durable';
+import {type Cursor,type Extension,type Registry,type Conversation} from '@earendil-works/pi-durable';
 import {z} from 'zod';
 import type {State} from './state.js';
 import type {Runtime} from './runtime.js';

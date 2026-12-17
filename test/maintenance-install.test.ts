@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {State} from '../src/state.js';
 import {MaintenanceStore,MaintenanceSupervisor,type Release} from '../src/maintenance.js';
 import {acquireOwner} from '../src/ownership.js';
-import {patchSupervisorProtocol,pi150Fingerprint,pi151Fingerprint,prepareFreshPi151Floor,preparePi15Floor,preparePi151Floor,readControlFloor,supervisorProtocol} from '../src/maintenance-migration.js';
+import {patchSupervisorProtocol,pi110SupervisorProtocol,pi150Fingerprint,pi151Fingerprint,pi110Fingerprint,prepareFreshPi110Floor,preparePi15Floor,preparePi151Floor,preparePi110Floor,readControlFloor,supervisorProtocol} from '../src/maintenance-migration.js';
 import {MaintenanceInstallError,installMaintenanceSupervisor,maintenanceHomeForBackend,planMaintenanceInstall,prepareMaintenanceInstall,renderMaintenanceService,rollbackMaintenanceInstall,type MaintenanceInstallOptions,type MaintenancePackageActions} from '../src/maintenance-install.js';
 
 const roots:string[]=[];
@@ -24,14 +24,14 @@ function fixture({v4=true,native=true}:{v4?:boolean;native?:boolean}={}){
  for(const name of ['cli.js','maintenance-loader.js','maintenance-runner.js','maintenance.js','maintenance-migration.js','ownership.js'])writeFileSync(join(runtimeRoot,'dist',name),'// current compiled fixture '+name+'\n');
  const currentCli=join(runtimeRoot,'dist/cli.js');
  const state=new State(stateDir);state.set('sentinel',{preserved:true});state.set('providerKey','owner-secret');state.pair(state.invite().token,'Existing phone');const backendId=state.id;state.close();
- if(v4){const owner=acquireOwner(stateDir);try{prepareFreshPi151Floor(stateDir,{id:'standalone',cli:currentCli,compatibility:pi151Fingerprint,durableVersion:'1.5.1'});}finally{owner();}}
- if(native){const db=new DatabaseSync(join(stateDir,'durable.sqlite'));db.exec("CREATE TABLE durable_schema(singleton INTEGER PRIMARY KEY,version INTEGER); INSERT INTO durable_schema VALUES(1,2); CREATE TABLE sentinel(value TEXT); INSERT INTO sentinel VALUES('official state stays here')");db.close();}
+ if(v4){const owner=acquireOwner(stateDir);try{prepareFreshPi110Floor(stateDir,{id:'standalone',cli:currentCli,compatibility:pi110Fingerprint,durableVersion:'1.10.0'});}finally{owner();}}
+ if(native){const db=new DatabaseSync(join(stateDir,'durable.sqlite'));db.exec("CREATE TABLE durable_schema(singleton INTEGER PRIMARY KEY,version INTEGER); INSERT INTO durable_schema VALUES(1,3); CREATE TABLE sentinel(value TEXT); INSERT INTO sentinel VALUES('official state stays here')");db.close();}
  const options:MaintenanceInstallOptions={sourceRoot,currentCli,node:process.execPath,stateDir,home:maintenanceHomeForBackend(backendId,join(root,'maintenance')),origin:'http://127.0.0.1:49999',serveArgs:['--state',stateDir,'serve','--host','127.0.0.1','--port','49999'],unitDirectory:join(root,'units')};
  let packaged=0,verified=0;
  const actions:MaintenancePackageActions={compileSource:async({directory})=>{const snapshot=join(directory,'source-verification');cpSync(sourceRoot,snapshot,{recursive:true});return snapshot;},packageRuntime:async({directory})=>{
   packaged++;const installation=join(directory,'installation'),pkg=join(installation,'node_modules/@bob-local/cli');mkdirSync(dirname(pkg),{recursive:true});cpSync(runtimeRoot,pkg,{recursive:true});
   for(const workspace of manifest.workspaces){const pkgManifest=JSON.parse(readFileSync(join(sourceRoot,workspace,'package.json'),'utf8'));cpSync(join(sourceRoot,workspace),join(installation,'node_modules',pkgManifest.name),{recursive:true});}
-  const durable=join(installation,'node_modules/@earendil-works/pi-durable');mkdirSync(durable,{recursive:true});writeFileSync(join(durable,'package.json'),JSON.stringify({name:'@earendil-works/pi-durable',version:'1.5.1'}));
+  const durable=join(installation,'node_modules/@earendil-works/pi-durable');mkdirSync(durable,{recursive:true});writeFileSync(join(durable,'package.json'),JSON.stringify({name:'@earendil-works/pi-durable',version:'1.10.0'}));
   return join(pkg,'dist/cli.js');
  },verifyPackage:async()=>{verified++;}};
  const original=configuration(stateDir),nativeBytes=native?readFileSync(join(stateDir,'durable.sqlite')):undefined,floor=readControlFloor(stateDir);
@@ -57,7 +57,7 @@ test('real standalone v4: package, install, idempotency and metadata-only rollba
  const preparedAgain=await prepareMaintenanceInstall(plan,f.actions);assert.deepEqual(preparedAgain,prepared);assert.deepEqual(f.counts(),{packaged:1,verified:1});
  const result=await installMaintenanceSupervisor(prepared);assert.equal(result.alreadyInstalled,false);assert.equal(managed(f.stateDir),plan.home);
  assert.ok(result.backup);assert.equal(statSync(result.backup).mode&0o777,0o700);assert.equal(statSync(join(result.backup,'control.sqlite')).mode&0o777,0o600);assert.equal(managed(result.backup),undefined,'snapshot must precede maintenanceHome mutation');
- assert.deepEqual(readFileSync(join(result.backup,'durable.sqlite')),readFileSync(join(f.stateDir,'durable.sqlite')));assert.equal(readControlFloor(result.backup).kind,'pi151');
+ assert.deepEqual(readFileSync(join(result.backup,'durable.sqlite')),readFileSync(join(f.stateDir,'durable.sqlite')));assert.equal(readControlFloor(result.backup).kind,'pi110');
  assert.equal(existsSync(plan.unitFile),false,'core must not orchestrate or write services');
  assert.deepEqual(JSON.parse(readFileSync(join(plan.home,'config.json'),'utf8')),plan.config);assert.equal(statSync(join(plan.home,'config.json')).mode&0o777,0o600);
  const store=new MaintenanceStore(plan.home);assert.deepEqual(store.get('active'),prepared.release);assert.equal(store.get('migrationIntent'),undefined);assert.equal(store.get('patchMigrationIntent'),undefined);
@@ -70,15 +70,15 @@ test('real standalone v4: package, install, idempotency and metadata-only rollba
 test('fresh State-created control DB is accepted without forging a runtime floor; supervisor performs genuine fresh bootstrap',async()=>{
  const f=fixture({v4:false,native:false}),p=await prepareMaintenanceInstall(planMaintenanceInstall(f.options),f.actions);
  await installMaintenanceSupervisor(p);assert.equal(readControlFloor(f.stateDir).kind,'legacy');f.preserved();
- const store=new MaintenanceStore(p.plan.home);try{const supervisor=new MaintenanceSupervisor(p.plan.home,p.plan.config,store);assert.equal(supervisor.recoveryRelease().id,p.release.id);assert.equal(readControlFloor(f.stateDir).kind,'pi151');}finally{store.close();}
- await rollbackMaintenanceInstall(p);assert.equal(managed(f.stateDir),undefined);assert.equal(readControlFloor(f.stateDir).kind,'pi151','rollback must never lower a committed floor');
+ const store=new MaintenanceStore(p.plan.home);try{const supervisor=new MaintenanceSupervisor(p.plan.home,p.plan.config,store);assert.equal(supervisor.recoveryRelease().id,p.release.id);assert.equal(readControlFloor(f.stateDir).kind,'pi110');}finally{store.close();}
+ await rollbackMaintenanceInstall(p);assert.equal(managed(f.stateDir),undefined);assert.equal(readControlFloor(f.stateDir).kind,'pi110','rollback must never lower a committed floor');
 });
 
 test('preflight rejects live owner, managed foreign state, incompatible source/runtime and old native floors without mutation',()=>{
  const f=fixture(),lock=acquireOwner(f.stateDir);try{assert.throws(()=>planMaintenanceInstall(f.options),/no active owner/);}finally{lock();}
  mutate(f.stateDir,"INSERT INTO config VALUES('maintenanceHome','\"/another/home\"')");assert.throws(()=>planMaintenanceInstall(f.options),/managed elsewhere/);mutate(f.stateDir,"DELETE FROM config WHERE key='maintenanceHome'");
  assert.throws(()=>planMaintenanceInstall({...f.options,currentCli:join(f.runtimeRoot,'src/cli.ts')}),/compiled current/);
- const manifest=join(f.runtimeRoot,'package.json'),old=readFileSync(manifest);writeFileSync(manifest,old.toString().replace('1.5.1','1.5.0'));assert.throws(()=>planMaintenanceInstall(f.options),/supported Durable/);writeFileSync(manifest,old);
+ const manifest=join(f.runtimeRoot,'package.json'),old=readFileSync(manifest);writeFileSync(manifest,old.toString().replace('1.10.0','1.5.0'));assert.throws(()=>planMaintenanceInstall(f.options),/supported Durable/);writeFileSync(manifest,old);
  const persistence=join(f.sourceRoot,'packages/core/src/documents.ts'),content=readFileSync(persistence);writeFileSync(persistence,content+'\n// incompatible\n');assert.throws(()=>planMaintenanceInstall(f.options),/persistence identity/);writeFileSync(persistence,content);f.preserved();
  const oldState=fixture({v4:false});assert.throws(()=>planMaintenanceInstall(oldState.options),/Existing native state/);oldState.preserved();
 });
@@ -126,26 +126,27 @@ test('explicit rollback refuses live owner, accepted update work, and foreign ma
 function migratedFixture(){
  const f=fixture({v4:false,native:false}),evidenceHome=join(f.root,'retained-journal'),store=new MaintenanceStore(evidenceHome);
  function release(id:string,version:string,compatibility:string):Release{const root=join(f.root,id);mkdirSync(join(root,'dist'),{recursive:true});writeFileSync(join(root,'dist/cli.js'),'// retained migration package\n');writeFileSync(join(root,'package.json'),JSON.stringify({name:'@bob-local/cli',dependencies:{'@earendil-works/pi-durable':version}}));return {id,cli:join(root,'dist/cli.js'),durableVersion:version,compatibility};}
- const original=release('pi14','1.4.0','328bbd2b3ec5505199382f781d7dc2dc5359e17b8356c92daef8be53155f8003'),bridge=release('bridge','1.5.0',pi150Fingerprint),candidate:Release={id:'standalone-migrated',cli:f.options.currentCli,durableVersion:'1.5.1',compatibility:pi151Fingerprint};
- // Genuine reviewed migration helpers create the actual v3/v4 floors.
- const native=new DatabaseSync(join(f.stateDir,'durable.sqlite'));native.exec('CREATE TABLE durable_schema(singleton INTEGER PRIMARY KEY,version INTEGER); INSERT INTO durable_schema VALUES(1,2); CREATE TABLE preserved(value TEXT); INSERT INTO preserved VALUES(42)');native.close();
+ const original=release('pi14','1.4.0','328bbd2b3ec5505199382f781d7dc2dc5359e17b8356c92daef8be53155f8003'),bridge=release('bridge','1.5.0',pi150Fingerprint),patch=release('patch151','1.5.1',pi151Fingerprint),candidate:Release={id:'standalone-migrated',cli:f.options.currentCli,durableVersion:'1.10.0',compatibility:pi110Fingerprint};
+ // Genuine reviewed migration helpers create the actual v3/v4/v5 floors.
+ const native=new DatabaseSync(join(f.stateDir,'durable.sqlite'));native.exec('CREATE TABLE durable_schema(singleton INTEGER PRIMARY KEY,version INTEGER); INSERT INTO durable_schema VALUES(1,3); CREATE TABLE preserved(value TEXT); INSERT INTO preserved VALUES(42)');native.close();
  store.set('migrationIntent',{protocol:supervisorProtocol,previous:original,candidate:bridge,phase:'intent'});preparePi15Floor(evidenceHome,f.stateDir,store,store.get('migrationIntent')!);store.set('migrationIntent',{...store.get<any>('migrationIntent'),phase:'complete'});
- store.set('patchMigrationIntent',{protocol:patchSupervisorProtocol,previous:bridge,candidate,phase:'intent'});preparePi151Floor(evidenceHome,f.stateDir,store,store.get('patchMigrationIntent')!);store.set('patchMigrationIntent',{...store.get<any>('patchMigrationIntent'),phase:'complete'});
- const intents={migrationIntent:store.get('migrationIntent'),patchMigrationIntent:store.get('patchMigrationIntent')};store.close();
- return {...f,evidenceHome,intents,bridge,candidate};
+ store.set('patchMigrationIntent',{protocol:patchSupervisorProtocol,previous:bridge,candidate:patch,phase:'intent'});preparePi151Floor(evidenceHome,f.stateDir,store,store.get('patchMigrationIntent')!);store.set('patchMigrationIntent',{...store.get<any>('patchMigrationIntent'),phase:'complete'});
+ store.set('pi110MigrationIntent',{protocol:pi110SupervisorProtocol,previous:patch,candidate,phase:'intent'});preparePi110Floor(evidenceHome,f.stateDir,store,store.get('pi110MigrationIntent')!);store.set('pi110MigrationIntent',{...store.get<any>('pi110MigrationIntent'),phase:'complete'});
+ const intents={migrationIntent:store.get('migrationIntent'),patchMigrationIntent:store.get('patchMigrationIntent'),pi110MigrationIntent:store.get('pi110MigrationIntent')};store.close();
+ return {...f,evidenceHome,intents,bridge,patch,candidate};
 }
 
-test('migration-origin v4 requires retained matching historical journal and preserves exact CLI identities',async()=>{
+test('migration-origin v5 requires retained matching historical journal and preserves exact CLI identities',async()=>{
  const f=migratedFixture(),floor=readControlFloor(f.stateDir),native=readFileSync(join(f.stateDir,'durable.sqlite')),control=configuration(f.stateDir);
- assert.equal(floor.kind,'pi151');assert.throws(()=>planMaintenanceInstall(f.options),/persistent patch migration intent/);
+ assert.equal(floor.kind,'pi110');assert.throws(()=>planMaintenanceInstall(f.options),/persistent migration intent/);
  const options={...f.options,retainedJournalHome:f.evidenceHome},p=await prepareMaintenanceInstall(planMaintenanceInstall(options),f.actions);await installMaintenanceSupervisor(p);
- const store=new MaintenanceStore(p.plan.home);try{assert.deepEqual(store.get('migrationIntent'),f.intents.migrationIntent);assert.deepEqual(store.get('patchMigrationIntent'),f.intents.patchMigrationIntent);const supervisor=new MaintenanceSupervisor(p.plan.home,p.plan.config,store);assert.equal(supervisor.recoveryRelease().id,p.release.id);}finally{store.close();}
+ const store=new MaintenanceStore(p.plan.home);try{assert.deepEqual(store.get('migrationIntent'),f.intents.migrationIntent);assert.deepEqual(store.get('patchMigrationIntent'),f.intents.patchMigrationIntent);assert.deepEqual(store.get('pi110MigrationIntent'),f.intents.pi110MigrationIntent);const supervisor=new MaintenanceSupervisor(p.plan.home,p.plan.config,store);assert.equal(supervisor.recoveryRelease().id,p.release.id);}finally{store.close();}
  assert.deepEqual(readControlFloor(f.stateDir),floor);assert.deepEqual(configuration(f.stateDir),control);assert.deepEqual(readFileSync(join(f.stateDir,'durable.sqlite')),native);
  await rollbackMaintenanceInstall(p);assert.deepEqual(readControlFloor(f.stateDir),floor);assert.deepEqual(readFileSync(join(f.stateDir,'durable.sqlite')),native);assert.ok(existsSync(f.candidate.cli));assert.ok(existsSync(f.bridge.cli));
 });
 
 test('mismatched or missing migration evidence fails closed without manufacturing journal history',()=>{
- const f=migratedFixture(),store=new MaintenanceStore(f.evidenceHome);store.set('patchMigrationIntent',{...store.get<any>('patchMigrationIntent'),candidate:{...f.candidate,id:'different-id'}});store.close();
+ const f=migratedFixture(),store=new MaintenanceStore(f.evidenceHome);store.set('pi110MigrationIntent',{...store.get<any>('pi110MigrationIntent'),candidate:{...f.candidate,id:'different-id'}});store.close();
  assert.throws(()=>planMaintenanceInstall({...f.options,retainedJournalHome:f.evidenceHome}),/identity mismatch/);assert.equal(managed(f.stateDir),undefined);assert.equal(existsSync(f.options.home!),false);
  const g=migratedFixture();rmSync(g.bridge.cli);assert.throws(()=>planMaintenanceInstall({...g.options,retainedJournalHome:g.evidenceHome}),/ENOENT/);assert.equal(managed(g.stateDir),undefined);
 });

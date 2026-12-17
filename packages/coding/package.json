@@ -12,12 +12,12 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@earendil-works/pi-durable": "1.5.1",
-    "@earendil-works/pi-ai": "1.5.1"
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0"
   },
   "bobExtension": {
     "api": 1,
-    "durable": "1.5.1",
+    "durable": "1.10.0",
     "name": "coding-tools",
     "requires": []
   }

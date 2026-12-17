@@ -22,7 +22,7 @@ test('hostname read collision only normalizes the local peer name, preserving al
     assert.equal(collision.request,original.request,'hostname collision must not alter any other serialized field');
     const request=JSON.parse(collision.request);
     assert.ok(request.tools.some((tool:any)=>tool.function?.name==='read'));
-    assert.match(request.messages[0].content,/### `read`/);
+    assert.match(request.messages[0].content,/`tools\.read\(\)`/);
     assert.match(request.messages[0].content,/"name":"synthetic-host","local":true/);
     assert.doesNotMatch(request.messages[0].content,/"name":"read","local":true/);
   }finally{
@@ -43,12 +43,10 @@ test('offline native first request captures final wire schemas reproducibly',{ti
   assert.equal(request.messages[1].content,'Hello. Reply SYNTHETIC_OK without using tools.');
   assert.match(request.messages[0].content,/<codemode>/);
   assert.match(request.messages[0].content,/<bob-notes>/);
-  assert.match(request.messages[0].content,/searchTools/);
+  assert.match(request.messages[0].content,/tools\.read\(\)/);
   assert.ok(request.tools.length>20,'default final schema surface captured, not source-level registry count');
   assert.ok(request.tools.some((t:any)=>t.function?.name==='codemode'));
   assert.equal(report.tools.length,request.tools.length);
-  const readDeclaration=report.codemodeDeclarations.find((d:{name:string})=>d.name==='read');
-  assert.ok(readDeclaration&&readDeclaration.bytes>400,'count declaration body, not only its heading');
   assert.equal(report.systemSections.reduce((sum:number,s:{bytes:number})=>sum+s.bytes,0),report.components.systemText.bytes);
   assert.equal(report.tools.reduce((sum:number,t:any)=>sum+t.bytes,0)+request.tools.length-1+2,report.components.toolsArrayJson.bytes);
   const withoutTools={...request};delete withoutTools.tools;

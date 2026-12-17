@@ -97,7 +97,7 @@ export async function importCustomModule(state:State,runtime:Runtime,id:string,d
    migrationDocuments=plan.documents;
   }
   const registry=createRegistry(),names=new Set<string>(),tools=new Set<string>();
-  for(const [moduleId,extension]of [...Object.entries(runtime.modules).filter(([moduleId])=>moduleId!==id),[id,loaded.extension] as const]){
+  for(const [,extension]of [...Object.entries(runtime.modules).filter(([moduleId])=>moduleId!==id),[id,loaded.extension] as const]){
    if(names.has(extension.name))throw Error('Extension name collision');names.add(extension.name);
    for(const tool of extension.tools??[]){if(tools.has(tool.name))throw Error('Module tool collision: '+tool.name);tools.add(tool.name);}registry.install(extension);
   }

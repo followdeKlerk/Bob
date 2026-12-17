@@ -30,7 +30,7 @@ export async function verifyMaintenanceReady(home:string,backendId:string,endpoi
    const db=new DatabaseSync(join(home,'journal.sqlite'),{readOnly:true});
    let active:any,evidence:any,heartbeat:number;
    try{const get=(key:string)=>{const row=db.prepare('SELECT value FROM settings WHERE key=?').get(key);return row?JSON.parse(String(row.value)):undefined;};active=get('active');evidence=get('supervisorEvidence');heartbeat=get('heartbeat');}finally{db.close();}
-   if(!active||evidence?.release?.id!==active.id||evidence?.release?.cli!==active.cli||evidence?.patchSupervisorProtocol!=='bob-pi151-v1'||!Number.isFinite(heartbeat)||Date.now()-heartbeat>=15000)throw Error('Waiting for the installed supervisor evidence');
+   if(!active||evidence?.release?.id!==active.id||evidence?.release?.cli!==active.cli||evidence?.pi110SupervisorProtocol!=='bob-pi110-v1'||!Number.isFinite(heartbeat)||Date.now()-heartbeat>=15000)throw Error('Waiting for the installed supervisor evidence');
    const response=await fetch(new URL('/v1/pair',endpoint),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({backendId,invitation:'!'.repeat(43),name:'Update-service readiness check'}),signal:AbortSignal.timeout(3000)});
    if(response.status!==401||(await response.json() as {error?:string}).error!=='Invalid or expired invitation')throw Error('Backend identity readiness probe failed');
    return;

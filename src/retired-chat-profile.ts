@@ -59,7 +59,7 @@ export function createRetiredChatFence(state:State,registry:Registry){
  const extension=defineExtension({name:extensionName,tools:[],hooks:[
   hook(ToolTask,{beforeTool:()=>({block:retiredMessage})}),
   hook(GenerationTask,{beforeRequest:()=>({messages:[]})}),
-  hook(CompactionTask,{beforeCompact:()=>({decline:true})}),
+  hook(CompactionTask,{beforeCompact:()=>({kind:'decline'})}),
  ]});
  registry.install(extension);
  async function apply(tx:Tx,id:ConversationId){

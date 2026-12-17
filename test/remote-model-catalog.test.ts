@@ -11,7 +11,7 @@ import {bobOpenAIProvider,terraModel} from '../src/openai-provider.js';
 import {createDelegationModels} from '../src/delegation-providers.js';
 import {excludeRetiredModels} from '../src/retired-chat-profile.js';
 
-const sol={...terraModel,id:'gpt-6.2-sol',name:'GPT-6.2 Sol',contextWindow:272000,
+const sol={...terraModel,id:'gpt-6.9-sol-synthetic',name:'GPT-6.9 Sol Synthetic',contextWindow:272000,
  thinkingLevelMap:{off:null,minimal:null,low:'low',medium:'medium',high:'high',xhigh:'xhigh',max:'max'}};
 const cacheKey='remoteModelCatalog.v1.openai';
 const response=(models:unknown=[sol])=>new Response(JSON.stringify(models),{headers:{etag:'"fixture"','last-modified':'Wed, 18 Nov 2026 13:22:55 GMT'}});

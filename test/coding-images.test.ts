@@ -39,10 +39,10 @@ test('registered read resizes extensionless tall screenshots on its first call a
  f.unchanged();assert.equal(f.writes.mock.callCount(),0);
 });
 test('read obeys selected model dimensions and byte budget, including no-vision diagnostics',async t=>{
- const f=fixture(t,png(500,700),{input:['text'],inputLimits:{images:{resize:{maxWidth:300,maxHeight:400,maxBytes:20000}}}});
+ const f=fixture(t,png(500,700),{id:'no-vision',input:['text'],inputLimits:{images:{resize:{maxWidth:300,maxHeight:400,maxBytes:20000}}}});
  const result=await f.run();assert.notEqual(result.isError,true);
  const blocks=result.output as Array<{type:string;data:string}>;assert.equal(blocks[0].type,'image');assert.ok(blocks[0].data.length<=20000);
- assert.match(JSON.stringify(result.diagnostics),/Resized from/);assert.match(JSON.stringify(result.diagnostics),/does not support images/);f.unchanged();
+ assert.match(JSON.stringify(result.diagnostics),/Resized from/);assert.equal((result.details as {imageUnsupportedByModel?:unknown}|undefined)?.imageUnsupportedByModel,'no-vision');f.unchanged();
 });
 test('small images and text pagination still use native read results',async t=>{
  const f=fixture(t,png(40,50));assert.notEqual((await f.run()).isError,true);f.unchanged();

@@ -22,7 +22,7 @@ export function createAgentRunReporter(prove:(tx:Tx,root:ConversationId)=>Promis
     await prove(tx,reporter.input.root);
     if(route.child!==child.id)throw Error('Agent child mismatch');
     if(await tx.submissionByRequest(child.id,`agent-run-child:${reporter.id}`))throw Error('Agent child request collision');
-    const submission=await child.submit(tx,{type:'input',content:reporter.input.message,whenBusy:'followUp',requestId:`agent-run-child:${reporter.id}`});
+    const submission=await child.admit(tx,{type:'input',content:reporter.input.message,whenBusy:'followUp',requestId:`agent-run-child:${reporter.id}`});
     return {status:'running',checkpoint:{phase:'wait',submission}};
    },context);
   },
@@ -39,7 +39,8 @@ export function createAgentRunReporter(prove:(tx:Tx,root:ConversationId)=>Promis
     if(await tx.submissionByRequest(parent.id,`agent-run-report:${reporter.id}`))throw Error('Agent report request collision');
     const result=await prepareAgentRunResult(tx,reporter.input.root,reporter.input.rootTask,reporter.input.edge,reporter.id,runtime.now());
     if(result.parent!==parent.id)throw Error('Agent parent mismatch');
-    await parent.submit(tx,{type:'input',content:`[agent ${result.profile} answered] ${result.text}`,whenBusy:'followUp',requestId:`agent-run-report:${reporter.id}`,entry:{kind:'bob.agent-run-report',data:{root:reporter.input.root,edge:reporter.input.edge,reporter:reporter.id,child:route.child,answer:result.answer}}});
+    const entry={kind:'bob.agent-run-report',data:{root:reporter.input.root,edge:reporter.input.edge,reporter:reporter.id,child:route.child,answer:result.answer,text:result.text},...(result.passive?{model:[{role:'user' as const,content:`[agent ${result.profile} answered] ${result.text}`,timestamp:runtime.now()}]}:{})};
+    await parent.admit(tx,result.passive?{type:'write',requestId:`agent-run-report:${reporter.id}`,entry}:{type:'input',content:`[agent ${result.profile} answered] ${result.text}`,whenBusy:'followUp',requestId:`agent-run-report:${reporter.id}`,entry});
     return {status:'terminal',outcome:{status:'completed',result:null}};
    },context);
   },

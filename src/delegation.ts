@@ -166,7 +166,7 @@ export function createDelegation(state:State,baseModels:Models,registry:Registry
   const names=args.name?[args.name]:args.action==='status'?Object.keys(agents?.agents??{}):[];
   const observations:Record<string,RouteObservation>={};
   for(const name of names){const id=agents?.agents[name]?.conversationId;if(id){const child=await api.snapshot(DelegationChild,id,context);if(child?.observation)observations[name]=child.observation;}}
-  if(!Object.keys(observations).length)return result;
+  if(!Object.keys(observations).length||('kind' in result&&result.kind!==undefined))return result;
   return {...result,output:[...result.output??[],{type:'text',text:Object.entries(observations).map(([name,route])=>`${name} — route ${formatDelegationRoute(route)}`).join('\n')}],details:{...(result.details as Record<string,any>??{}),routes:observations}};
  }};
  const extension=defineExtension({...SubagentTools,tools:[tool],sections:[section('bob-adaptive-delegation',async(input,context)=>{const behavior=readDelegationBehavior(state);if(!behavior.enabled)return;const budget=await input.read.snapshot(DelegationBudget,input.conversationId,context);if(!budget?.owner?.adaptive||!budget.owner.allow||budget.revoked||budget.owner.revision!==behaviorRevision(state)||budget.owner.fingerprint!==fingerprint(behavior))return 'Adaptive delegation is enabled globally, but this chat has no current authorized owner scope. Do not spawn or send helpers; status/stop remain available. A fresh authenticated owner instruction is required.';const session=await input.read.snapshot(DelegationSession,input.conversationId,context);return buildCoordinatorPrompt(session?.config??readDelegationConfig(state),behavior);})]});

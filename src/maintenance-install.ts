@@ -8,7 +8,7 @@ import {delimiter,dirname,isAbsolute,join,relative,resolve} from 'node:path';
 import {homedir} from 'node:os';
 import {acquireOwner,inspectOwner} from './ownership.js';
 import {MaintenanceStore,compatibilityFingerprint,sourceFingerprint,type MaintenanceConfig,type Release} from './maintenance.js';
-import {assertFloorIntent,assertPatchFloorIntent,assertReleaseFloor,pi151Fingerprint,readControlFloor,verifiedBackup,type MigrationIntent,type PatchMigrationIntent} from './maintenance-migration.js';
+import {assertFloorIntent,assertPatchFloorIntent,assertPi110FloorIntent,assertReleaseFloor,pi110Fingerprint,readControlFloor,verifiedBackup,type MigrationIntent,type PatchMigrationIntent,type Pi110MigrationIntent} from './maintenance-migration.js';
 import {setupUnitName,systemdQuote} from './setup-service.js';
 
 /** Installation is deliberately OFFLINE. An external caller stops the standalone
@@ -30,7 +30,7 @@ export type MaintenanceInstallOptions={
 export type MaintenanceInstallPlan={
  options:MaintenanceInstallOptions;home:string;backendId:string;unitName:string;unitFile:string;
  config:MaintenanceConfig;runtimeRoot:string;sourceHash:string;compatibility:string;
- migrationIntent?:MigrationIntent;patchMigrationIntent?:PatchMigrationIntent;
+ migrationIntent?:MigrationIntent;patchMigrationIntent?:PatchMigrationIntent;pi110MigrationIntent?:Pi110MigrationIntent;
 };
 export type PreparedMaintenanceInstall={plan:MaintenanceInstallPlan;release:Release;runtimeDigest:string};
 export type MaintenancePackageActions={
@@ -65,23 +65,26 @@ function journalEvidence(home:string|undefined){
  const file=join(home,'journal.sqlite');regular(file);const db=new DatabaseSync(file,{readOnly:true});
  try{const get=<T>(key:string)=>{const row=db.prepare('SELECT value FROM settings WHERE key=?').get(key);return row?JSON.parse(String(row.value)) as T:undefined;};
   if(get('transition')||get('draining'))throw Error('Retained journal has an unfinished transition');
-  const evidence={migrationIntent:get<MigrationIntent>('migrationIntent'),patchMigrationIntent:get<PatchMigrationIntent>('patchMigrationIntent')};
-  for(const intent of [evidence.migrationIntent,evidence.patchMigrationIntent])if(intent)for(const release of [intent.previous,intent.candidate]){regular(release.cli);const manifest=json<any>(join(dirname(dirname(release.cli)),'package.json'));if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!==release.durableVersion)throw Error('Retained migration package identity mismatch');}
+  const evidence={migrationIntent:get<MigrationIntent>('migrationIntent'),patchMigrationIntent:get<PatchMigrationIntent>('patchMigrationIntent'),pi110MigrationIntent:get<Pi110MigrationIntent>('pi110MigrationIntent')};
+  for(const intent of [evidence.migrationIntent,evidence.patchMigrationIntent,evidence.pi110MigrationIntent])if(intent)for(const release of [intent.previous,intent.candidate]){regular(release.cli);const manifest=json<any>(join(dirname(dirname(release.cli)),'package.json'));if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!==release.durableVersion)throw Error('Retained migration package identity mismatch');}
   return evidence;
  }finally{db.close();}
 }
 function validateFloor(plan:MaintenanceInstallPlan,release:Release){
  const floor=readControlFloor(plan.config.stateDir,true);
- if(floor.kind==='pi151'){
-  assertPatchFloorIntent(floor,plan.patchMigrationIntent);
-  const historical=readControlFloor(plan.config.stateDir,true,true);
+ if(floor.kind==='pi110'){
+  assertPi110FloorIntent(floor,plan.pi110MigrationIntent);
+  const patchFloor=readControlFloor(plan.config.stateDir,true,'pi151');
+  if(patchFloor.kind!=='pi151')throw Error('Historical patch floor/intent mismatch');
+  assertPatchFloorIntent(patchFloor,plan.patchMigrationIntent);
+  const historical=readControlFloor(plan.config.stateDir,true,'pi15');
   if(historical.kind==='pi15')assertFloorIntent(historical,plan.migrationIntent);
   else if(historical.kind!=='pi15-fresh'||plan.migrationIntent)throw Error('Historical floor/intent mismatch');
-  assertReleaseFloor(floor,release,plan.migrationIntent,plan.patchMigrationIntent);
+  assertReleaseFloor(floor,release,plan.migrationIntent,plan.patchMigrationIntent,plan.pi110MigrationIntent);
  }else{
   // A fresh setup control DB is allowed, but no native file may exist. The
   // ordinary supervisor bootstrap creates the real fresh floor, not this installer.
-  if(!['legacy','pi15-fresh'].includes(floor.kind)||plan.migrationIntent||plan.patchMigrationIntent||['durable.sqlite','durable.sqlite-wal','durable.sqlite-shm'].some(p=>existsSync(join(plan.config.stateDir,p))))throw Error('Existing native state requires its committed v4 floor and retained migration evidence');
+  if(!['legacy','pi15-fresh'].includes(floor.kind)&&!(floor.kind==='pi151'&&floor.origin==='fresh')||plan.migrationIntent||plan.patchMigrationIntent||plan.pi110MigrationIntent||['durable.sqlite','durable.sqlite-wal','durable.sqlite-shm'].some(p=>existsSync(join(plan.config.stateDir,p))))throw Error('Existing native state requires its committed v5 floor and retained migration evidence');
  }
 }
 /** Read-only preflight. No State constructor: even a failed plan must not rewrite
@@ -101,13 +104,13 @@ export function planMaintenanceInstall(input:MaintenanceInstallOptions):Maintena
  const runtimeRoot=dirname(dirname(options.currentCli));if(options.currentCli!==join(runtimeRoot,'dist/cli.js'))throw Error('Use the compiled current runtime CLI, not a source/tsx entry');
  if(runtimeRoot!==options.sourceRoot)throw Error('Current compiled runtime must belong to sourceRoot');
  regular(options.currentCli);const manifest=json<any>(join(runtimeRoot,'package.json'));
- if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!=='1.5.1')throw Error('Current runtime must be the supported Durable 1.5.1 package');
- const compatibility=compatibilityFingerprint(options.sourceRoot);if(compatibility!==pi151Fingerprint)throw Error('Source persistence identity is not the compiled supported Durable 1.5.1 identity');
+ if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!=='1.10.0')throw Error('Current runtime must be the supported Durable 1.10.0 package');
+ const compatibility=compatibilityFingerprint(options.sourceRoot);if(compatibility!==pi110Fingerprint)throw Error('Source persistence identity is not the compiled supported Durable 1.10.0 identity');
  const config:MaintenanceConfig={sourceRoot:options.sourceRoot,stateDir:options.stateDir,backendId,node:options.node,serveArgs:options.serveArgs,origin:origin.origin};
  for(const key of ['javaHome','androidHome','signingProperties','referenceApk'] as const)if(options[key])config[key]=safePath(options[key]!);
  const unitName=setupUnitName(backendId),unitFile=join(options.unitDirectory,unitName);
  const plan:MaintenanceInstallPlan={options,home,backendId,unitName,unitFile,config,runtimeRoot,sourceHash:sourceFingerprint(options.sourceRoot),compatibility,...journalEvidence(options.retainedJournalHome)};
- validateFloor(plan,{id:'preflight',cli:options.currentCli,compatibility,durableVersion:'1.5.1'});
+ validateFloor(plan,{id:'preflight',cli:options.currentCli,compatibility,durableVersion:'1.10.0'});
  if(existsSync(unitFile)){regular(unitFile);const bytes=readFileSync(unitFile,'utf8');if(bytes!==options.standaloneUnit&&bytes!==renderMaintenanceService(options.node,home,backendId))throw Error('Existing service differs from the explicitly approved standalone unit');}
  if(managed&&!completed(plan))throw Error('Supervisor-managed state cannot be adopted without this installer’s matching completed receipt');
  return plan;
@@ -161,6 +164,9 @@ async function compileSource({sourceRoot,directory,node}:{sourceRoot:string;dire
  const req=createRequire(join(sourceRoot,'package.json')),compiler=join(dirname(req.resolve('typescript/package.json')),'bin/tsc');
  for(const row of packages)await command(node,[compiler,'--project',join(snapshot,row.path,'tsconfig.json')],snapshot,node,120000);
  await command(node,[compiler,'--project',join(snapshot,'tsconfig.json')],snapshot,node,120000);
+ // Drop temporary external node_modules symlinks after compilation so npm pack
+ // only traverses bundled @bob-local workspaces inside this snapshot.
+ for(const name of readdirSync(modules))if(name!=='@bob-local')rmSync(join(modules,name),{recursive:true,force:true});
  return snapshot;
 }
 function emittedFilesMatch(emitted:string,runtime:string){return readdirSync(emitted).filter(name=>name.endsWith('.js')).every(name=>{const file=join(runtime,name);regular(file);return readFileSync(join(emitted,name)).equals(readFileSync(file));});}
@@ -231,15 +237,15 @@ export async function prepareMaintenanceInstall(plan:MaintenanceInstallPlan,acti
    const cli=await (actions.packageRuntime??packageRuntime)({runtimeRoot:compiled,directory,node:plan.config.node});
    const root=dirname(dirname(cli));if(!resolve(root).startsWith(directory+'/'))throw Error('Packager returned a runtime outside staging');
    const manifest=json<any>(join(root,'package.json'));
-   if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!=='1.5.1')throw Error('Packaged Durable identity mismatch');
+   if(manifest.name!=='@bob-local/cli'||manifest.dependencies?.['@earendil-works/pi-durable']!=='1.10.0')throw Error('Packaged Durable identity mismatch');
    regular(cli);for(const name of ['maintenance-loader.js','maintenance-runner.js','maintenance.js','maintenance-migration.js','ownership.js'])regular(join(root,'dist',name));
    if(digestCompiledRuntime(join(root,'dist'))!==digestCompiledRuntime(join(compiled,'dist')))throw Error('Packaged compiled runtime differs from the current runtime');
    assertCompiledProvenance(plan.config.sourceRoot,compiled,root);
    const req=createRequire(join(root,'package.json'));const native=json<any>(req.resolve('@earendil-works/pi-durable/package.json'));
-   if(native.name!=='@earendil-works/pi-durable'||native.version!=='1.5.1')throw Error('Installed native Durable package identity mismatch');
+   if(native.name!=='@earendil-works/pi-durable'||native.version!=='1.10.0')throw Error('Installed native Durable package identity mismatch');
    await (actions.verifyPackage??verifyPackage)({cli,node:plan.config.node,directory});
    if(sourceFingerprint(plan.config.sourceRoot)!==plan.sourceHash)throw Error('Source changed during preparation; no release published');
-   const release:Release={id:directory.split('/').at(-1)!,cli,sourceHash:plan.sourceHash,compatibility:plan.compatibility,durableVersion:'1.5.1'};
+   const release:Release={id:directory.split('/').at(-1)!,cli,sourceHash:plan.sourceHash,compatibility:plan.compatibility,durableVersion:'1.10.0'};
    if(plan.config.referenceApk){if(!plan.config.androidHome)throw Error('Android SDK build-tools are required to validate the reference APK');regular(plan.config.referenceApk);const apk=join(directory,'bob.apk');copyFileSync(plan.config.referenceApk,apk);chmodSync(apk,0o600);release.apk=referenceApkMetadata(apk,await (actions.inspectReferenceApk??inspectReferenceApk)({apk,androidHome:plan.config.androidHome,node:plan.config.node}));}
    validateFloor(plan,release);
    const current=identity(plan.config.stateDir);if(current.id!==plan.backendId||current.managed)throw Error('State identity or management changed during preparation');
@@ -274,6 +280,7 @@ export async function installMaintenanceSupervisor(prepared:PreparedMaintenanceI
   store.set('active',release);store.set('release:'+release.id,release);if(release.apk)store.set('latestApk',release);
   if(plan.migrationIntent)store.set('migrationIntent',plan.migrationIntent);
   if(plan.patchMigrationIntent)store.set('patchMigrationIntent',plan.patchMigrationIntent);
+  if(plan.pi110MigrationIntent)store.set('pi110MigrationIntent',plan.pi110MigrationIntent);
   store.set('draining',false);if(backup)store.set('lastBackup',backup);store.close();store=undefined;
   atomic(join(plan.home,'config.json'),JSON.stringify(plan.config,null,2)+'\n');
   copyFileSync(join(dirname(release.cli),'maintenance-loader.js'),join(plan.home,'maintenance-loader.js'));chmodSync(join(plan.home,'maintenance-loader.js'),0o600);

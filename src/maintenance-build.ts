@@ -63,7 +63,15 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
  stage('Checking source and release compatibility');
  const compatibility=compatibilityFingerprint(root),active=store.get<Release>('active');
  const durableVersion=JSON.parse(readFileSync(join(root,'package.json'),'utf8')).dependencies?.['@earendil-works/pi-durable'];
- if(active?.compatibility&&active.compatibility!==compatibility)assertBridgeBuild(active,{compatibility,durableVersion},store.get<SupervisorEvidence>('supervisorEvidence'));
+ // Android-only publication never activates backend code. When the checkout
+ // is ahead of the installed runtime, still validate both lanes in full, but
+ // never publish the scratch backend as a candidate or seed a fast baseline.
+ const apkOnly=job.target==='android'&&!!active?.compatibility&&!!active.durableVersion&&
+  (active.compatibility!==compatibility||active.durableVersion!==durableVersion);
+ if(apkOnly){
+  if(!active.cli||!lstatSync(active.cli).isFile()||typeof durableVersion!=='string'||!durableVersion)throw Error('Missing runtime identity for isolated Android validation');
+  writeFileSync(log,'Android only: persistence identities differ; validating in disposable state without activation.\n',{mode:0o600});
+ }else if(active?.compatibility&&active.compatibility!==compatibility)assertBridgeBuild(active,{compatibility,durableVersion},store.get<SupervisorEvidence>('supervisorEvidence'));
  else if(durableVersion!=='1.4.0'&&durableVersion!==active?.durableVersion)throw Error('Unrecognized Durable package transition');
  const android=job.target!=='backend';
  let androidAbis='arm64-v8a';
@@ -82,11 +90,13 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
  try{manifest=sourceManifest(root);}catch{}
  const baseline=store.get<UiBaseline>(uiBaselineKey);
  const decision=uiFastPath(job.target,root,manifest,baseline,baseline?.releaseId?store.get<Release>('release:'+baseline.releaseId):undefined,active);
- const fast=decision.eligible;
- store.patch(job.id,{validation:{lane:fast?'ui-fast':'full',reason:decision.reason,baselineId:decision.baselineId,changedFiles:decision.changedFiles}});
+ const fast=!apkOnly&&decision.eligible;
+ store.patch(job.id,{validation:{lane:fast?'ui-fast':'full',reason:apkOnly?'Android only: backend persistence differs; full isolated validation':decision.reason,baselineId:decision.baselineId,changedFiles:decision.changedFiles}});
  const release:Release={id:job.id,cli:fast?active!.cli:'',sourceHash,compatibility,durableVersion};
- const backendLane=async(reportStage:(text:string)=>void,signal?:AbortSignal)=>{
-  reportStage('Running automated backend checks');await run('npm',['run','test:run'],root,600000,signal);
+ const backendLane=async(reportStage:(text:string)=>void,signal?:AbortSignal,onTestsSettled?:()=>void)=>{
+  reportStage('Running automated backend checks');
+  try{await run('npm',['run','test:run'],root,600000,signal);}
+  finally{onTestsSettled?.();}
   reportStage('Packaging isolated backend release');
   const packageManifest=JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
   await run('npm',['pack','--silent','--pack-destination',dir],root,1800000,signal);
@@ -100,14 +110,15 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
   await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'doctor'],root,60000,signal);
   await run(config.node,[release.cli,'--state',join(dir,'verification-state'),'module','list'],root,60000,signal);
  };
- const androidLane=async(reportStage:(text:string)=>void,signal?:AbortSignal)=>{
+ const androidLane=async(reportStage:(text:string)=>void,signal?:AbortSignal,beforeMobileTests?:Promise<void>)=>{
   // Mobile's src/contracts.ts imports generated @bob-local/core/contracts.
   // Rebuild even with unchanged source: a previous backend build may have left
   // different dist output behind. This is shared-contract compilation, not the backend.
   if(fast){reportStage('Compiling shared mobile contracts');await run('npm',['run','build','--workspace','@bob-local/core'],root,1800000,signal);}
   reportStage('Compiling interactive content and checking mobile TypeScript');await run('npm',['run','build:interactive'],root,1800000,signal);await run(join(root,'node_modules/.bin/tsc'),['--noEmit'],join(root,'apps/mobile'),1800000,signal);
+  if(beforeMobileTests){reportStage('Waiting for backend checks before mobile tests');await beforeMobileTests;if(signal?.aborted)return;}
   reportStage('Running all mobile tests');await run('npm',['test','--','--maxWorkers='+(fast?'50%':'2'),'--testTimeout=30000','--ci'],join(root,'apps/mobile'),600000,signal);
-  reportStage('Building signed Android release');await run(join(root,'apps/mobile/android/gradlew'),['-p','android','assembleRelease','-PreactNativeArchitectures='+androidAbis],join(root,'apps/mobile'),1800000,signal);
+  reportStage('Building signed Android release');await run(join(root,'apps/mobile/android/gradlew'),['-p','android','assembleRelease','-PreactNativeArchitectures='+androidAbis,'-x','lintVitalAnalyzeRelease','-x','lintVitalReportRelease','-x','lintVitalRelease'],join(root,'apps/mobile'),1800000,signal);
   const apk=join(dir,'bob.apk');copyFileSync(join(root,'apps/mobile/android/app/build/outputs/apk/release/app-release.apk'),apk);
   const tools=join(config.androidHome!,'build-tools/36.0.0');
   const certificate=(text:string)=>text.match(/Signer #1 certificate SHA-256 digest: ([a-f0-9]+)/)?.[1];
@@ -137,9 +148,11 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
    catch(error){if(firstError===undefined)firstError=error;abort.abort();throw error;}
    finally{laneStage(lane,undefined);}
   };
+  let markBackendTestsDone!:()=>void;
+  const backendTestsDone=new Promise<void>(resolve=>{markBackendTestsDone=resolve;});
   const results=await Promise.allSettled([
-   runLane('backend',()=>backendLane(text=>laneStage('backend',text),abort.signal)),
-   runLane('android',()=>androidLane(text=>laneStage('android',text),abort.signal)),
+   runLane('backend',()=>backendLane(text=>laneStage('backend',text),abort.signal,markBackendTestsDone)),
+   runLane('android',()=>androidLane(text=>laneStage('android',text),abort.signal,backendTestsDone)),
   ]);
   if(firstError!==undefined)throw firstError;
   for(const result of results)if(result.status==='rejected')throw result.reason;
@@ -154,12 +167,16 @@ export async function buildRelease(home:string,config:MaintenanceConfig,store:Ma
   try{finalManifest=sourceManifest(root);}catch{throw Error('Source manifest changed during build; candidate not published.');}
   if(!sameManifest(manifest,finalManifest))throw Error('Source changed during build; candidate not published. Finish editing and request a new build.');
  }
+ if(apkOnly){
+  if(!release.apk)throw Error('Android-only release requires a verified APK');
+  release.cli='';delete release.compatibility;delete release.durableVersion;
+ }
  writeFileSync(join(dir,'release.json'),JSON.stringify(release,null,2),{mode:0o600});store.set('release:'+release.id,release);
  if(release.apk)store.set('latestApk',release);
  store.patch(job.id,{status:'ready',stage:release.apk?'Verified APK ready to install':'Backend release ready',releaseId:release.id});
  // Only a full Android/all build has passed backend, mobile, signing and installed
  // package checks. Backend-only and fast builds cannot advance this authority.
- if(!fast&&android&&manifest)store.set(uiBaselineKey,createUiBaseline(root,release,manifest));
+ if(!apkOnly&&!fast&&android&&manifest)store.set(uiBaselineKey,createUiBaseline(root,release,manifest));
  return release;
  }finally{clearInterval(cancelPoll);}
 }

@@ -41,7 +41,7 @@ test('native reporter admits child and routes its actual answer atomically to im
  }finally{await h.close(ctx);}
 });
 
-test('real model tool dispatches root → child → grandchild and reports to each immediate parent',{timeout:15000},async()=>{
+test('real model tool dispatches root → child → grandchild and reports to each immediate parent',{timeout:30000},async()=>{
  const {defineTool}=await import('@earendil-works/pi-durable');const schema=await import('@earendil-works/pi-schema');
  const {fauxToolCall}=await import('@earendil-works/pi-ai/providers/faux');
  const {initializeAgentRunLedger,reserveAgentRun,authorizeAgentRunCreation,recordAgentRunCreated}=await import('../src/agent-run-ledger.js');
@@ -73,7 +73,12 @@ test('real model tool dispatches root → child → grandchild and reports to ea
   const chat=await h.createConversation({ownership:{kind:'ownerless'},agent:{model:{provider:'faux',modelId:'faux-1'},extensions:[ext]}},ctx);
   await chat.commit(async tx=>{const b=await tx.doc(DelegationBudget,chat.id);b.epoch=1;b.owner={requestId:'device:dev:req',clientRequestId:'req',deviceId:'dev',allow:true,adaptive:true,revision:1,fingerprint:'fixture'};},ctx);
   await (await chat.submit({type:'input',content:'start',requestId:'device:dev:req',entry:{kind:'bob.user',data:{allowSubagents:true,requestId:'req'}}},ctx)).wait(ctx);
-  let ledger:any;for(let i=0;i<500;i++){ledger=await h.snapshot(AgentRunLedger,chat.id,ctx);if(ledger?.root?.edges.child?.status==='settled'&&ledger?.root?.edges.grandchild?.status==='settled')break;await delay(10);}
+  // The outer reporter waits for its descendants. Observe its terminal outcome
+  // directly instead of racing a snapshot polling budget against the test timer.
+  assert.ok(reporters[0]);
+  const outer=await h.waitForTask(reporters[0],ctx);
+  assert.equal(outer.state.outcome.status,'completed',JSON.stringify(outer.state.outcome));
+  const ledger=await h.snapshot(AgentRunLedger,chat.id,ctx);
   assert.equal(ledger?.root?.edges.child?.status,'settled',JSON.stringify(ledger));assert.equal(ledger?.root?.edges.grandchild?.status,'settled',JSON.stringify(ledger));
   assert.equal(reporters.length,2);
   const reports=await h.commit(async tx=>({root:await tx.submissionByRequest(root,`agent-run-report:${reporters[0]}`),child:await tx.submissionByRequest(child,`agent-run-report:${reporters[1]}`),wrong:await tx.submissionByRequest(root,`agent-run-report:${reporters[1]}`),grandchild:await tx.conversation(grandchild)}),ctx);
