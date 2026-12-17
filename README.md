@@ -21,7 +21,7 @@ There is no hosted Bob service. The backend runs on your machine, keeps your con
 | Area | What's in there |
 |---|---|
 | **Durable sessions** | Start work on a Linux machine, switch apps or lock your phone, and pick up the live stream later—across multiple machines without mixing up their chats. |
-| **Agents & delegation** | Switch between Bob and saved Agent profiles, follow subagent runs in real time, and optionally delegate to bounded helpers or a managed external AGY workstation agent. |
+| **Agents & delegation** | Switch between Bob and saved Agent profiles, message other local agents from Pi, OMP, or AGY chats, and delegate to bounded helpers or a managed external AGY agent. |
 | **Tools, MCP & code mode** | File, shell, web, and native Android phone tools (location, attachments, diagnostics), plus MCP servers with OAuth and codemode tool execution. |
 | **Voice on-device** | Push-to-talk dictation with live waveform and local Android TTS (including downloadable on-device Kokoro voice models). |
 | **Schedules & notes** | Recurring cron jobs that run on your backend and a shared notebook synced across chats and the app. |
@@ -77,6 +77,8 @@ Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob status`, `bob sta
 
 Install Tailscale on your phone and sign in to the same tailnet, then grab a signed APK from [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) or [build it yourself](INSTALL.md#android-installation). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
 
+For terminal chat, build and pair the optional [Rust TUI](apps/tui/README.md) to the same backend.
+
 ## Repository layout
 
 | Path | Contents |
@@ -84,6 +86,7 @@ Install Tailscale on your phone and sign in to the same tailnet, then grab a sig
 | `src/` | Backend CLI, HTTP/SSE server, Pi Durable runtime, delegation, MCP OAuth, schedules, and self-update builder. |
 | `packages/` | Workspace modules (`core`, `coding`, `resources`, `subagents`, `web`, `interactive`, `peers`, `memory`). |
 | `apps/mobile/` | React Native Android app, native Kotlin modules (voice/Kokoro TTS, speech, files, foreground service), and Jest tests. |
+| `apps/tui/` | Rust terminal client for Bob conversations. |
 | `test/` | Backend integration and unit tests (`npm test`). |
 
 ## Bugs, PRs & license

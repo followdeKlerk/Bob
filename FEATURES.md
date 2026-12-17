@@ -10,10 +10,12 @@ A fresh launch opens **Sessions**. Returning to Bob while it is still running ke
 
 - **Terminal** — an experimental Mosh terminal for the selected main conversation on a Linux workstation. It requires the native arm64 Android client and host Mosh/tmux prerequisites described below.
 - **Notes** — a notebook shared across conversations on the selected machine.
-- **Workstations** — your paired machines. Each keeps its own conversations and configuration.
-- **Agents and Sessions** — opens the compact **Sessions** screen on the selected workstation. Search loaded conversations and helpers above the list; one **Active ▾** selector in the bottom controls opens Active, Archived and Trash choices. Conversation titles come first, with Bob, session IDs and real status below. Main conversations are compact, unboxed rows; up to four helpers, including completed helpers, are shown underneath with indented branch lines. A chevron beside the fourth reveals the rest. A ring around the main conversation’s dot marks the current session. Tap a main row to open its chat or a helper to open its view-only transcript. Each main row’s **⋯** menu (also available by long press) provides rename, pin/unpin, archive/unarchive, move to Trash or restore. A single in-flow bottom toolbar keeps the filter selector, **Schedules**, the **+** New session action and **Menu** available without covering list content; soft, theme-matched fades ease the list into its header and footer.
-- **Tools** — **Extensions** for this conversation and **MCP** servers for the selected workstation. Compact cards keep versions and setup details behind a tap.
-- **Settings** — a short index with separate **Appearance**, **Notifications**, **Voice**, **Phone & location**, **Skills**, **Connection**, **Storage & cache** and **App & updates** pages, plus Schedules. Each submenu has Back; opening a category does not toggle its settings.
+- **Workstations** — your paired machines. Each keeps its own conversations and configuration. Workstations show truthful connection status for the selected machine (distinguishing saved pairing, live backend stream, and background Keep connected attention) without probing or claiming unselected workstations are reachable.
+- **Agents and Sessions** — opens the compact **Sessions** screen on the selected workstation. Search loaded conversations and helpers above the list; one **Active ▾** selector in the bottom controls opens Active, Archived and Trash choices. Conversation titles come first, with Bob, session IDs and real status below. Main conversations are compact, unboxed rows; up to four helpers, including completed helpers, are shown underneath with indented branch lines. A chevron beside the fourth reveals the rest. A ring around the main conversation’s dot marks the current session. Tap a main row to open its chat or a helper to open its view-only transcript. Each main row’s **⋯** menu (also available by long press) provides rename, pin/unpin, archive/unarchive, move to Trash or restore. A single in-flow bottom toolbar keeps the filter selector, **Schedules**, the **+** New session action and **Menu** available without covering list content; the list scrolls behind the floating controls without fades or full-width backdrops.
+- **Tools** — **Extensions** for this conversation, **MCP** servers for the selected workstation, and **Skills** (when the conversation is writable). Compact cards keep versions and setup details behind a tap.
+- **Settings** — a searchable index with separate **Appearance**, **Notifications**, **Voice**, **Phone & location**, **Connection**, **Storage & cache** and **App & updates** pages, plus **Schedules**. Each submenu has Back; opening a category does not toggle its settings.
+
+On **Sessions**, tap **Menu → Search destinations** to open the searchable command palette and jump directly to workspace screens, Tools tabs, Settings subpages, **Search loaded messages**, or **Work & queue**. Sessions search still filters loaded session titles, IDs and owners, and when you enter a query offers both a one-tap handoff to the command palette and an explicit **Search messages across sessions** action. Cross-session message search runs only when explicitly requested (never on every keystroke), scans visible user and assistant messages across already-listed main conversations in the current workstation and filter in small bounded round-robin batches with **Continue** and **Stop**, keeps no stored index, reports unloaded sessions, unscanned sessions, older unsearched history and per-session errors truthfully, and opens the matching conversation with **Open chat** without promising direct jumps to unloaded messages. Disabled or read-only destinations stay clearly marked and cannot be invoked.
 
 Select a session or choose **Back to chat** from the Sessions drawer to return to your conversation. The Skills page and model catalog briefly reuse recent reads in memory to avoid fetching the same lists every time. **Refresh library** reloads Skills; model configuration and tool/terminal permissions remain freshly checked.
 
@@ -23,7 +25,10 @@ The **Codex usage limits** button below the agent carousel in Sessions reads sub
 
 ## Conversation controls
 
-Write a message and send it as normal. While Bob is working, **Chat actions → More** offers ways to steer the current work or send a message after the reply.
+Write a message and send it as normal. While Bob is working and you have a draft, compact controls above the composer offer an explicit choice between **Steer now** (redirects Bob after the current step), **Queue after reply** (sends as a follow-up once this reply finishes), and **BTW · Side chat**. Tap the search icon in the chat header to search loaded messages, or the agent portrait for **Work & queue**.
+
+- **Search loaded messages** searches only the currently loaded messages in the active conversation, shows plain-text excerpts and honest loaded coverage, offers **Load older messages** when more stored history is available, and jumps straight to the selected message without touching your draft.
+- **Work & queue** (also opened from the compact status pill above the composer when work or queued messages are active) inspects authoritative run status, read-only conversation **Context usage**, active helpers, and per-message queue states (`Local · sending`, `Local · retrying`, `Local · not sent`, `Delivery unconfirmed`, and `Accepted · queued`). **Context usage** shows the **last recorded** completed model turn's prompt/context token footprint (and the model's context window when the recorded turn verifiably matches the conversation's current model), explicitly marked as last recorded rather than live and separate from workstation provider quota; after compaction or a model switch, stale pre-compaction numbers and mismatched window percentages are omitted until the next model turn completes. Accepted and uncertain messages cannot be edited or cancelled from the queue, and **Check delivery** only performs a read-only receipt check without resending.
 
 - **Stop Bob** stops the main agent.
 - **Stop Bob and subagents** also stops its helpers and other work included in that conversation's stop-all action.
@@ -36,7 +41,7 @@ Your messages appear on the right and Bob's replies on the left. Received text a
 
 ### BTW: ask without interrupting
 
-Type **`/btw <question>`** to ask a side question while the main task continues. Bare **`/btw`**, or **Chat actions → More → BTW · side chat**, opens the side workspace. Follow-up questions stay there; nothing is automatically sent back to the main conversation. Side questions are text-only.
+Type **`/btw <question>`** to ask a side question while the main task continues. Bare **`/btw`** opens the side workspace. Follow-up questions stay there; nothing is automatically sent back to the main conversation. Side questions are text-only.
 
 A new thread uses the current model and thinking level with a bounded snapshot of recent saved chat text. It does not include live output, tool payloads, attachments or private reasoning, and does not refresh itself as the main task progresses. **New side chat** discards the old thread and captures a fresh snapshot. The side model has no tools. Each question makes an additional provider request and incurs normal model usage.
 
@@ -44,7 +49,7 @@ Closing the workspace does not stop its answer. Use **Stop side response** to ca
 
 ## Models and conversation settings
 
-Open **Model & thinking** from the chat’s **+** menu. The current model is marked directly in the list; choose a model, swipe the single thinking-effort row sideways, then tap **Apply**. Star models to keep favourites handy. Availability and cost depend on your provider account.
+Tap the agent portrait or name in the chat header, then **Model** under **Model & thinking**. In Pi, favourites appear first; search across all providers (with live match counts and one-tap **Clear search** when empty) or filter with the compact provider selector showing available model counts, choose a model, adjust **Thinking effort** if supported, then tap **Apply**. Star models to keep favourites handy. Availability and cost depend on your provider account.
 
 The **Conversation settings** and **Instructions & templates** pages are no longer available in the app. Existing conversation instructions, working folders, default instructions and message templates remain stored; removing these pages does not delete that data or remove backend support.
 
@@ -106,7 +111,7 @@ App updates use **Build & install**, not ordinary file attachments.
 
 Open **Notes** to create, search, categorise, pin and edit notes. Swipe the category filters sideways; Trash and Categories are in the bottom toolbar beside Sync and Create. Edit Markdown directly; the eye-shaped Preview control is in the editor’s bottom toolbar. Markdown and checklists are supported. **Insert table** opens a native cell grid with a header row, editable plain-text cells, and row/column controls; swipe horizontally for wide tables. **Done table** applies it to the draft at a nearby complete Markdown block, while **Cancel table** (or Back) leaves the note unchanged. **Edit table** reopens supported tables from text or Preview mode; rich-formatted or uneven tables remain editable in Markdown without conversion. Tables stay interoperable Markdown and render as real grids in Preview. You can also ask Bob to manage notes in chat.
 
-Notes belong to the selected workstation and are shared across its conversations. They are your documents, not automatic instructions to the agent.
+Notes belong to the selected workstation and are shared across its conversations. They are your documents, not automatic instructions to the agent. While viewing a note, tap **Add to chat draft** (available when a writable main conversation on the same workstation is active and the note fits within the 16,000-character draft insertion limit) to copy its text into your current message draft without overwriting existing draft text or attached files and without auto-sending.
 
 Edits queue locally for syncing. Keep Bob open to finish synchronisation and check any pending/error indicator before assuming a note is saved on the backend. Conflicting edits preserve a separate copy rather than silently discarding your work. Trash is recoverable.
 
@@ -191,7 +196,7 @@ Usage measures managed cached-data bytes, not total app storage or space immedia
 
 ## Keep connected
 
-Enable **Settings → Connection → Keep connected** for a workstation to keep the selected chat's actual live stream running when you switch apps or lock the phone. Android shows a persistent notification with **Open** and **Turn off** controls. Returning to Bob reads the latest state already received by the native service: it does not deliberately disconnect, reload the chat or open another stream just because the app resumes. Other retained conversations use the ordinary foreground connection.
+Enable **Settings → Connection → Keep connected** for a workstation to keep the selected chat's actual live stream running when you switch apps or lock the phone. **Settings → Connection** also summarizes the selected workstation's live backend connection separately from Android Keep connected and Terminal Mosh UDP prerequisites, with opt-in safe diagnostic categories when attention is needed. Android shows a persistent notification with **Open** and **Turn off** controls. Returning to Bob reads the latest state already received by the native service: it does not deliberately disconnect, reload the chat or open another stream just because the app resumes. Other retained conversations use the ordinary foreground connection.
 
 This mode keeps the CPU awake with a screen-off wake lock and uses more battery. The screen can still turn off. The service keeps a bounded latest chat state in memory, not an ever-growing backlog, and uses incremental updates and small idle heartbeats. Turning it off releases the wake lock and restores ordinary foreground streaming; it does not stop backend work. Without Keep connected, the normal connection still pauses in the background.
 
@@ -201,7 +206,7 @@ Keep connected does not enable phone control or location access. The streaming s
 
 ## Phone tools
 
-Enable **Settings → Phone & location → Phone tools** for the workstation, grant the Android permissions you want, and keep Bob open on the conversation making the request.
+Enable **Settings → Phone & location → Phone tools** for the workstation, grant the Android permissions you want, and keep Bob open on the conversation making the request. The **Readiness** summary separates the phone toggle, workstation availability acknowledgement, and Calendar/Contacts/Camera Android permissions so partial permission setups remain clear.
 
 You can ask Bob to:
 
