@@ -80,7 +80,7 @@ bash bob-install.sh
 - Walks through provider login, Tailscale HTTPS, and a standalone background user service, then shows a single-use pairing QR code.
 - Preserves existing state and credentials; never silently replaces a running backend.
 
-Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob status`, `bob start`/`stop`/`restart`, `bob extras`, `bob update`, and `bob advanced` for power-user plumbing. If you'd rather have an agent handle setup, hand it [SETUP-AGENT.md](SETUP-AGENT.md).
+Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob runtimes`, `bob extras`, `bob status`, `bob start`/`stop`/`restart`, `bob doctor`, and `bob advanced` for power-user plumbing. If you'd rather have an agent handle setup, hand it [SETUP-AGENT.md](SETUP-AGENT.md).
 
 </details>
 

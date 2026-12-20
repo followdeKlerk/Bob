@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {inspectOwner} from './ownership.js';
 import {releaseVersion} from './update.js';
 import {readControlFloor,assertRuntimeFloor} from './maintenance-migration.js';
+import {detectAgyBinary,detectOmpBinary,readLocalHindsightConfig} from './cli-extras.js';
 
 type Check={id:string;status:'ok'|'warning'|'error';message:string};
 /** Local inspection only: never initialize state, migrate, launch a runtime or call a provider. */
@@ -49,7 +50,15 @@ export function diagnose(directory:string){
   add('browser',executablePresent?'ok':'warning','Optional web browser needs executable Chromium; no browser is launched.');
   const ownership=inspectOwner(directory);
   add('ownership',ownership==='available'||ownership==='owned'?'ok':'warning',ownership==='owned'?'State is owned, as expected for a running backend; this is not a readiness check.':ownership==='available'?'No runtime owns this state; this is normal for an offline backend.':'Owner status needs manual investigation; doctor never removes locks.');
-  return finish({backendId,controlSchema:schema,lifecycleSchema,ownership,model:modelValid?{provider:model!.provider,modelId:model!.modelId}:undefined,providerCredentialPresent:selected,providerCredentials:credentials,browser:{executable,present:existsSync(executable),executablePresent,note:'Presence is not a successful launch test.'},service:backendId?`bob-${backendId}.service`:undefined});
+  const omp=detectOmpBinary();
+  const agy=detectAgyBinary();
+  const hs=readLocalHindsightConfig(directory);
+  const mods=get<{installed?:string[];defaults?:string[]}>('modules');
+  const memoryModuleEnabled=!!mods?.installed?.includes('memory')&&!!mods?.defaults?.includes('memory');
+  const runtimeList=['Pi Durable',...(omp?['OMP']:[]),...(agy?['AGY']:[])].join(', ');
+  add('runtimes','ok',`Available chat runtimes: ${runtimeList}.`);
+  add('hindsight','ok',hs.enabled&&memoryModuleEnabled?`Local Hindsight memory enabled (${hs.baseUrl??'http://127.0.0.1:8888'}).`:'Optional Hindsight memory not enabled; run "bob extras install hindsight" to configure.');
+  return finish({backendId,controlSchema:schema,lifecycleSchema,ownership,model:modelValid?{provider:model!.provider,modelId:model!.modelId}:undefined,providerCredentialPresent:selected,providerCredentials:credentials,runtimes:{pi:{available:true},omp:{available:!!omp,...(omp?{executable:omp}:{})},agy:{available:!!agy,...(agy?{executable:agy}:{})}},hindsight:{configured:hs.configured,enabled:hs.enabled,...(hs.baseUrl?{baseUrl:hs.baseUrl}:{}),moduleEnabled:memoryModuleEnabled},browser:{executable,present:existsSync(executable),executablePresent,note:'Presence is not a successful launch test.'},service:backendId?`bob-${backendId}.service`:undefined});
  }catch{
   add('state','error','Cannot inspect control database/configuration. Check permissions, database format and the matching Bob release; no repair attempted.');return finish();
  }finally{db?.close();}

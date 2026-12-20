@@ -12,7 +12,13 @@ Add `#nomem` or `#skip` to a message to exclude that turn from automatic memory.
 
 ## Setup
 
-Run and secure your Hindsight service first. In Bob's backend state directory, create a private `hindsight.json`, for example:
+Run and secure your Hindsight service first, then run:
+
+```sh
+bob extras install hindsight
+```
+
+That probes your local Hindsight URL (default `http://127.0.0.1:8888`), writes a private `0600` `hindsight.json` in Bob's backend state directory, and enables the `memory` module automatically. You can also pass `--url https://...` or `--yes` for non-interactive setup, or create `hindsight.json` manually:
 
 ```json
 {

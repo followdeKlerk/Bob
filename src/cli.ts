@@ -305,8 +305,20 @@ cli.command("doctor")
   console.log(JSON.stringify(report,null,2));
   if(o.check&&report.status==='error')process.exitCode=1;
  });
+cli.command('runtimes')
+ .description('Show available chat runtimes (Pi Durable, OMP, AGY) and local Hindsight memory')
+ .option('--json','Output runtime status as JSON',false)
+ .option('--no-probe','Skip local Hindsight server reachability check')
+ .action(async o=>{
+  const {inspectLocalRuntimes,formatRuntimeSummary,probeHindsightReachable,DEFAULT_HINDSIGHT_URL}=await import('./cli-extras.js');
+  const dir=resolve(cli.opts().state);
+  const summary=inspectLocalRuntimes(dir);
+  const live=o.probe&&summary.hindsight.enabled?await probeHindsightReachable(summary.hindsight.baseUrl??DEFAULT_HINDSIGHT_URL):undefined;
+  if(o.json){console.log(JSON.stringify({...summary,...(live?{hindsightLive:live}:{})},null,2));return;}
+  console.log(formatRuntimeSummary(summary,live));
+ });
 const extras=cli.command('extras')
- .description('Get optional extras (Android APK QR/download, Tailscale, Mosh, browser, modules, AGY)')
+ .description('Get optional extras (Android APK, OMP/AGY ACP runtimes, local Hindsight, Mosh, browser, modules)')
  .option('--list','List extras and their status without prompting',false)
  .option('--json','Output extras status as JSON',false)
  .action(async o=>{
@@ -317,9 +329,10 @@ const extras=cli.command('extras')
   await extrasOnTerminal(dir);
  });
 extras.command('install <name>')
- .description('Install or download a specific extra (apk, tailscale, mosh, browser, agy, or a module)')
+ .description('Install or configure an extra (apk, omp, agy, hindsight, tailscale, mosh, browser, or a module)')
  .option('--download','For apk: also download the APK file locally',false)
  .option('--output <path>','For apk --download: destination file path')
+ .option('--url <url>','For hindsight: Hindsight server URL (default http://127.0.0.1:8888)')
  .option('-y, --yes','Skip confirmation prompt',false)
  .action(async (name,o)=>{
   const {installExtra}=await import('./cli-extras.js');

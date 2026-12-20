@@ -13,6 +13,7 @@ export async function interactiveMenu(state:string,port:MenuPort){
   const choices:MenuChoice<string>[]=page==='home'?[
    {value:'setup',label:'Guided setup',hint:'Inspect existing components, configure safely, then pair your phone'},
    {value:'phone',label:'Phone & pairing',hint:'Connect the Android app or inspect paired devices'},
+   {value:'extras',label:'Runtimes & extras',hint:'Check OMP/AGY ACP runtimes, set up local Hindsight memory, APK & add-ons'},
    {value:'health',label:'Health & service',hint:'Local checks and explicit background-service controls'},
    {value:'advanced',label:'Advanced tools',hint:'Discover models, integrations, backups and direct commands'},
    {value:'exit',label:'Exit'},
@@ -20,6 +21,12 @@ export async function interactiveMenu(state:string,port:MenuPort){
    {value:'pair',label:'Pair a phone',hint:'Creates a private, short-lived QR invitation using the saved endpoint'},
    {value:'devices',label:'List paired devices',hint:'Read-only device list; does not revoke access'},
    {value:'setup',label:'Connection setup',hint:'Use guided setup if no HTTPS endpoint has been saved'},
+   {value:'back',label:'Back'},
+  ]:page==='extras'?[
+   {value:'runtimes',label:'Check ACP runtimes & memory',hint:'Inspect Pi Durable, Oh My Pi (OMP), Antigravity (AGY), and Hindsight'},
+   {value:'hindsight',label:'Setup local Hindsight memory',hint:'Write 0600 hindsight.json and enable the memory module'},
+   {value:'apk',label:'Get Android APK (QR code)',hint:'Show a scannable QR code for the latest signed Bob APK'},
+   {value:'extras-menu',label:'Browse all extras & modules',hint:'Install Mosh, Chromium, Tailscale, or optional Bob modules'},
    {value:'back',label:'Back'},
   ]:page==='health'?[
    {value:'doctor',label:'Check local configuration',hint:'Read-only; no network calls, repairs or model charges'},
@@ -36,17 +43,17 @@ export async function interactiveMenu(state:string,port:MenuPort){
   ];
   let choosing=true;
   try{
-   const action=await port.select(page==='home'?'What would you like to do?':page==='phone'?'Phone & pairing':page==='health'?'Health & service':'Advanced tools',choices);
+   const action=await port.select(page==='home'?'What would you like to do?':page==='phone'?'Phone & pairing':page==='extras'?'Runtimes & extras':page==='health'?'Health & service':'Advanced tools',choices);
    choosing=false;
    if(action==='exit')return;
    if(action==='back'){page='home';continue;}
-   if(['phone','health','advanced'].includes(action)){page=action;continue;}
+   if(['phone','extras','health','advanced'].includes(action)){page=action;continue;}
    if(action==='setup'){await port.setup();continue;}
    if(action==='stop'){
     const answer=await port.select('Stop this backend? Active clients will disconnect.',[{value:'cancel',label:'Keep running'},{value:'confirm',label:'Stop service'}]);
     if(answer!=='confirm')continue;
    }
-   const commands:Record<string,string[]>={pair:['connect'],devices:['list'],doctor:['doctor'],status:['status'],start:['start'],stop:['stop'],help:['--help'],'auth-help':['login','--help'],'mcp-help':['mcp','--help'],'backup-help':['backup','--help']};
+   const commands:Record<string,string[]>={pair:['connect'],devices:['list'],runtimes:['runtimes'],hindsight:['extras','install','hindsight'],apk:['extras','install','apk'],'extras-menu':['extras'],doctor:['doctor'],status:['status'],start:['start'],stop:['stop'],help:['--help'],'auth-help':['login','--help'],'mcp-help':['mcp','--help'],'backup-help':['backup','--help']};
    if(action==='auth-help')port.say('Guided setup helps with OpenAI API keys, Bob-owned ChatGPT browser login, or Anthropic API keys. Direct API-key command: bob provider --help. Never pass secrets in command arguments.');
    if(commands[action])await port.run(commands[action]);
   }catch(error){

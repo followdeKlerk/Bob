@@ -1,4 +1,4 @@
-import {existsSync,mkdirSync,readdirSync,writeFileSync} from 'node:fs';
+import {accessSync,chmodSync,constants,existsSync,mkdirSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -18,20 +18,51 @@ function enableModuleInState(s:State,id:ModuleId){
 
 export const RELEASES_URL='https://github.com/followdeKlerk/Bob/releases';
 const LATEST_RELEASE_API='https://api.github.com/repos/followdeKlerk/Bob/releases/latest';
+export const DEFAULT_HINDSIGHT_URL='http://127.0.0.1:8888';
 export const OPTIONAL_MODULES=['subagents','web','interactive','memory','peers'] as const;
+
+export type ExtraCategory='app'|'runtime'|'system'|'module';
 
 export type ExtraStatus={
  id:string;
  name:string;
- category:'app'|'system'|'module';
+ category:ExtraCategory;
  installed:boolean;
  summary:string;
  detail:string;
 };
 
+export type LocalRuntimeSummary={
+ pi:{available:true;detail:string};
+ omp:{available:boolean;executable?:string;detail:string};
+ agy:{available:boolean;executable?:string;detail:string};
+ hindsight:{configured:boolean;enabled:boolean;baseUrl?:string;moduleEnabled:boolean;detail:string};
+};
+
+function commandPath(name:string):string|undefined{
+ const result=spawnSync('bash',['-lc',`command -v ${name}`],{encoding:'utf8',stdio:['ignore','pipe','ignore']});
+ if(result.status!==0)return undefined;
+ const found=result.stdout.trim();
+ return found||undefined;
+}
+
 function commandExists(name:string):boolean{
- const result=spawnSync('bash',['-lc',`command -v ${name}`],{stdio:'ignore'});
- return result.status===0;
+ return !!commandPath(name);
+}
+
+function isExecutable(path:string):boolean{
+ try{accessSync(path,constants.X_OK);return true;}catch{return false;}
+}
+
+export function detectOmpBinary():string|undefined{
+ if(isExecutable('/usr/bin/omp'))return '/usr/bin/omp';
+ return commandPath('omp');
+}
+
+export function detectAgyBinary():string|undefined{
+ const local=join(homedir(),'.local/bin/agy');
+ if(isExecutable(local))return local;
+ return commandPath('agy');
 }
 
 function detectPackageManager():{manager:'apt-get'|'dnf'|'pacman';install:(pkg:string)=>string[]}|undefined{
@@ -47,14 +78,95 @@ function hasPlaywrightChromium():boolean{
  try{return readdirSync(cache).some(entry=>entry.startsWith('chromium'));}catch{return false;}
 }
 
-function hasAgyBinary():boolean{
- return commandExists('agy')||existsSync(join(homedir(),'.local/bin/agy'));
-}
-
 function readInstalledModules(stateDir:string):{installed:string[];defaults:string[]}|undefined{
  if(!existsSync(join(resolve(stateDir),'control.sqlite')))return undefined;
  const s=new State(resolve(stateDir));
  try{return moduleState(s);}finally{s.close();}
+}
+
+export function readLocalHindsightConfig(stateDir:string):{configured:boolean;enabled:boolean;baseUrl?:string}{
+ const file=join(resolve(stateDir),'hindsight.json');
+ if(!existsSync(file))return {configured:false,enabled:false};
+ try{
+  const parsed=JSON.parse(readFileSync(file,'utf8')) as {enabled?:unknown;baseUrl?:unknown};
+  const enabled=parsed?.enabled===true;
+  const baseUrl=typeof parsed?.baseUrl==='string'&&parsed.baseUrl.trim()?parsed.baseUrl.trim():undefined;
+  return {configured:true,enabled,baseUrl};
+ }catch{
+  return {configured:true,enabled:false};
+ }
+}
+
+export function validateHindsightUrl(raw:string):string{
+ const trimmed=raw.trim().replace(/\/+$/,'');
+ let parsed:URL;
+ try{parsed=new URL(trimmed);}catch{throw Error(`Invalid Hindsight URL: ${raw}`);}
+ const loopback=parsed.hostname==='127.0.0.1'||parsed.hostname==='localhost'||parsed.hostname==='[::1]'||parsed.hostname==='::1';
+ if(parsed.protocol==='http:'&&!loopback){
+  throw Error('Non-loopback Hindsight URLs must use https:// (http:// is allowed only on 127.0.0.1 / localhost).');
+ }
+ if(parsed.protocol!=='http:'&&parsed.protocol!=='https:'){
+  throw Error('Hindsight URL must start with http:// (loopback) or https://.');
+ }
+ return parsed.origin+(parsed.pathname==='/'?'':parsed.pathname);
+}
+
+export function inspectLocalRuntimes(stateDir:string):LocalRuntimeSummary{
+ const omp=detectOmpBinary();
+ const agy=detectAgyBinary();
+ const mods=readInstalledModules(stateDir);
+ const hs=readLocalHindsightConfig(stateDir);
+ const moduleEnabled=!!mods?.installed.includes('memory')&&!!mods?.defaults.includes('memory');
+ const hindsightReady=hs.enabled&&moduleEnabled;
+ return {
+  pi:{available:true,detail:'Built-in durable runtime'},
+  omp:{
+   available:!!omp,
+   ...(omp?{executable:omp}:{}),
+   detail:omp?`Ready (${omp})`:'Not found at /usr/bin/omp or PATH',
+  },
+  agy:{
+   available:!!agy,
+   ...(agy?{executable:agy}:{}),
+   detail:agy?`Ready (${agy})`:'Not found on PATH or ~/.local/bin/agy',
+  },
+  hindsight:{
+   configured:hs.configured,
+   enabled:hs.enabled,
+   ...(hs.baseUrl?{baseUrl:hs.baseUrl}:{}),
+   moduleEnabled,
+   detail:hindsightReady
+    ?`Enabled (${hs.baseUrl??DEFAULT_HINDSIGHT_URL})`
+    :hs.configured
+     ?(hs.enabled?'hindsight.json enabled (run "bob extras install hindsight" to enable memory module)':'hindsight.json present (disabled)')
+     :'Not configured (run "bob extras install hindsight")',
+  },
+ };
+}
+
+export async function probeHindsightReachable(baseUrl:string):Promise<{reachable:boolean;status?:number}>{
+ for(const suffix of ['/health','/']){
+  try{
+   const res=await fetch(`${baseUrl.replace(/\/+$/,'')}${suffix}`,{signal:AbortSignal.timeout(2000)});
+   if(res.status<500)return {reachable:true,status:res.status};
+  }catch{/* Try next probe path or report offline. */}
+ }
+ return {reachable:false};
+}
+
+export function formatRuntimeSummary(summary:LocalRuntimeSummary,liveHindsight?:{reachable:boolean;status?:number}):string{
+ const lines=['Bob Runtimes & Local Memory',''];
+ lines.push(`  ✓ Pi Durable         [ready]      ${summary.pi.detail}`);
+ lines.push(`  ${summary.omp.available?'✓':'·'} Oh My Pi (OMP)     ${(summary.omp.available?'[ready]':'[not found]').padEnd(12,' ')} ${summary.omp.detail}`);
+ lines.push(`  ${summary.agy.available?'✓':'·'} Antigravity (AGY)  ${(summary.agy.available?'[ready]':'[not found]').padEnd(12,' ')} ${summary.agy.detail}`);
+ const hsReady=summary.hindsight.enabled&&summary.hindsight.moduleEnabled;
+ const liveTag=liveHindsight?(liveHindsight.reachable?' · server reachable':' · server offline'):'';
+ lines.push(`  ${hsReady?'✓':'·'} Hindsight Memory   ${(hsReady?'[ready]':'[available]').padEnd(12,' ')} ${summary.hindsight.detail}${liveTag}`);
+ lines.push('');
+ lines.push('Quick setup:');
+ lines.push('  bob extras install hindsight   Configure local Hindsight memory + enable memory module');
+ lines.push('  bob extras                     Browse Android APK, ACP runtimes, tools, and modules');
+ return lines.join('\n');
 }
 
 export function inspectExtras(stateDir:string):ExtraStatus[]{
@@ -62,14 +174,19 @@ export function inspectExtras(stateDir:string):ExtraStatus[]{
  const tailscale=commandExists('tailscale');
  const mosh=commandExists('mosh-server');
  const chromium=hasPlaywrightChromium();
- const agy=hasAgyBinary();
+ const omp=detectOmpBinary();
+ const agy=detectAgyBinary();
+ const hs=readLocalHindsightConfig(stateDir);
+ const hsReady=hs.enabled&&!!mods?.installed.includes('memory')&&!!mods?.defaults.includes('memory');
 
  const items:ExtraStatus[]=[
   {id:'apk',name:'Android App (APK)',category:'app',installed:false,summary:'Get the latest Bob Android APK (QR code or download)',detail:RELEASES_URL},
+  {id:'omp',name:'Oh My Pi (OMP ACP)',category:'runtime',installed:!!omp,summary:'Oh My Pi CLI runtime over ACP for multi-runtime chats',detail:omp?`Found at ${omp}`:'Install omp CLI at /usr/bin/omp or on PATH'},
+  {id:'agy',name:'Antigravity (AGY ACP)',category:'runtime',installed:!!agy,summary:'Antigravity CLI runtime over ACP and managed AGY',detail:agy?`Found at ${agy}`:'Install agy CLI on PATH or ~/.local/bin/agy'},
+  {id:'hindsight',name:'Local Hindsight Memory',category:'system',installed:hsReady,summary:'Configure local Hindsight (127.0.0.1:8888) & enable memory',detail:hsReady?`Enabled (${hs.baseUrl??DEFAULT_HINDSIGHT_URL})`:'Writes 0600 hindsight.json and enables memory module'},
   {id:'tailscale',name:'Tailscale',category:'system',installed:tailscale,summary:'Private HTTPS network between your phone and Linux box',detail:tailscale?'Installed':'Run: curl -fsSL https://tailscale.com/install.sh | sh'},
   {id:'mosh',name:'Mosh (Mobile Terminal)',category:'system',installed:mosh,summary:'Roaming-friendly terminal sessions inside the Bob app',detail:mosh?'mosh-server installed':'Install mosh via apt/dnf/pacman'},
   {id:'browser',name:'Web Browser (Chromium)',category:'system',installed:chromium&&!!mods?.installed.includes('web'),summary:'Playwright Chromium for the web browsing tool',detail:chromium?'Chromium cached':'Install web module + Chromium'},
-  {id:'agy',name:'AGY CLI (Managed AGY)',category:'system',installed:agy,summary:'External Antigravity coding/review workstation agent',detail:agy?'agy found':'Install agy CLI on PATH or ~/.local/bin'},
  ];
 
  const moduleDescriptions:Record<(typeof OPTIONAL_MODULES)[number],string>={
@@ -118,7 +235,65 @@ async function askYesNo(prompt:string):Promise<boolean>{
  }finally{rl.close();}
 }
 
-export async function installExtra(id:string,stateDir:string,options:{download?:boolean;output?:string;yes?:boolean}={}){
+async function askText(prompt:string,fallback:string):Promise<string>{
+ if(!process.stdin.isTTY||!process.stdout.isTTY)return fallback;
+ const rl=createInterface({input:process.stdin,output:process.stdout});
+ try{
+  const answer=(await rl.question(`${prompt} [${fallback}]: `)).trim();
+  return answer||fallback;
+ }finally{rl.close();}
+}
+
+export async function configureLocalHindsight(stateDir:string,options:{url?:string;yes?:boolean}={}){
+ const resolved=resolve(stateDir);
+ if(!existsSync(join(resolved,'control.sqlite'))){
+  throw Error('Bob is not set up yet. Run "bob setup" first.');
+ }
+ const existing=readLocalHindsightConfig(resolved);
+ const defaultUrl=options.url??existing.baseUrl??DEFAULT_HINDSIGHT_URL;
+ const chosenUrl=options.url||options.yes?defaultUrl:await askText('Local Hindsight server URL',defaultUrl);
+ const baseUrl=validateHindsightUrl(chosenUrl);
+
+ const probe=await probeHindsightReachable(baseUrl);
+ console.log(probe.reachable
+  ?`✓ Hindsight server responded at ${baseUrl} (HTTP ${probe.status}).`
+  :`! No Hindsight server responded at ${baseUrl} right now (you can still save the config and start Hindsight next).`);
+
+ const file=join(resolved,'hindsight.json');
+ let merged:Record<string,unknown>={};
+ if(existsSync(file)){
+  try{
+   const parsed=JSON.parse(readFileSync(file,'utf8'));
+   if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))merged=parsed as Record<string,unknown>;
+  }catch{/* Overwrite unreadable file cleanly. */}
+ }
+ const next={
+  writeBank:'bob',
+  recallBanks:['bob'],
+  recallTimeoutMs:10000,
+  requestTimeoutMs:20000,
+  maxTokens:1600,
+  budget:'mid',
+  ...merged,
+  enabled:true,
+  baseUrl,
+ };
+ writeFileSync(file,JSON.stringify(next,null,2)+'\n',{mode:0o600});
+ try{chmodSync(file,0o600);}catch{/* Best-effort permission hardening. */}
+
+ const s=new State(resolved);
+ try{enableModuleInState(s,'memory');}finally{s.close();}
+
+ console.log(`Saved ${file} (0600) and enabled Bob "memory" module.`);
+ if(!probe.reachable){
+  console.log('\nTo run a local Hindsight server on 127.0.0.1:8888, see:');
+  console.log('  https://github.com/vectorize-io/hindsight');
+  console.log('If your server requires an API key, set BOB_HINDSIGHT_API_KEY in the backend service environment.');
+ }
+ console.log('Restart Bob ("bob restart") if it is already running to apply memory settings.');
+}
+
+export async function installExtra(id:string,stateDir:string,options:{download?:boolean;output?:string;url?:string;yes?:boolean}={}){
  const key=id.trim().toLowerCase();
  if(key==='apk'){
   const latest=await resolveLatestApk();
@@ -139,6 +314,32 @@ export async function installExtra(id:string,stateDir:string,options:{download?:
    writeFileSync(dest,bytes);
    console.log(`Saved ${latest.fileName} (${(bytes.length/1048576).toFixed(1)} MB) -> ${dest}`);
   }
+  return;
+ }
+ if(key==='omp'){
+  const omp=detectOmpBinary();
+  if(omp){
+   console.log(`✓ Oh My Pi (OMP) is ready at ${omp}.`);
+   console.log('Bob automatically exposes OMP in the per-chat runtime picker.');
+  }else{
+   console.log('Oh My Pi (OMP) was not found at /usr/bin/omp or on PATH.');
+   console.log('Install the `omp` CLI (e.g. ensure `/usr/bin/omp` is executable), sign in, and Bob will detect it automatically.');
+  }
+  return;
+ }
+ if(key==='agy'){
+  const agy=detectAgyBinary();
+  if(agy){
+   console.log(`✓ Antigravity (AGY) CLI is ready at ${agy}.`);
+   console.log('Bob automatically exposes AGY in the per-chat runtime picker and managed_agy.');
+  }else{
+   console.log('Antigravity (AGY) CLI was not found on PATH or ~/.local/bin/agy.');
+   console.log('Install the `agy` CLI, sign in once in your terminal, and Bob will detect it automatically.');
+  }
+  return;
+ }
+ if(key==='hindsight'){
+  await configureLocalHindsight(stateDir,{url:options.url,yes:options.yes});
   return;
  }
  if(key==='mosh'){
@@ -177,11 +378,6 @@ export async function installExtra(id:string,stateDir:string,options:{download?:
   console.log('Chromium installed.');
   return;
  }
- if(key==='agy'){
-  if(hasAgyBinary())console.log('AGY CLI is already installed on this machine.');
-  else console.log('AGY CLI was not found on PATH or ~/.local/bin/agy.\nInstall Antigravity CLI, sign in, and Bob will detect it automatically.');
-  return;
- }
  if((OPTIONAL_MODULES as readonly string[]).includes(key)){
   const resolved=resolve(stateDir);
   if(!existsSync(join(resolved,'control.sqlite')))throw Error('Bob is not set up yet. Run "bob setup" first.');
@@ -194,14 +390,26 @@ export async function installExtra(id:string,stateDir:string,options:{download?:
 }
 
 export function formatExtrasList(items:ExtraStatus[]):string{
- const lines=['Bob Extras — optional add-ons & downloads',''];
- for(let i=0;i<items.length;i++){
-  const item=items[i]!;
-  const badge=item.category==='app'?'[download]':item.installed?'[installed]':'[available]';
-  lines.push(`  ${String(i+1).padStart(2,' ')}. ${item.id.padEnd(12,' ')} ${badge.padEnd(11,' ')} ${item.summary}`);
+ const sections:{category:ExtraCategory;title:string}[]=[
+  {category:'app',title:'Android App'},
+  {category:'runtime',title:'ACP Runtimes (auto-detected per chat)'},
+  {category:'system',title:'Local Memory & System Tools'},
+  {category:'module',title:'Optional Bob Modules'},
+ ];
+ const lines=['Bob Extras — runtimes, local memory, app & add-ons',''];
+ let idx=1;
+ for(const section of sections){
+  const group=items.filter(i=>i.category===section.category);
+  if(!group.length)continue;
+  lines.push(`  ${section.title}`);
+  for(const item of group){
+   const badge=item.category==='app'?'[download]':item.installed?'[ready]':'[available]';
+   lines.push(`  ${String(idx++).padStart(2,' ')}. ${item.id.padEnd(12,' ')} ${badge.padEnd(11,' ')} ${item.summary}`);
+  }
+  lines.push('');
  }
- lines.push('');
  lines.push('Install one directly:  bob extras install <name>');
+ lines.push('Setup local Hindsight: bob extras install hindsight');
  lines.push('Download Android APK:  bob extras install apk --download');
  return lines.join('\n');
 }

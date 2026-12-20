@@ -10,13 +10,13 @@ function fixture(answers:string[]){
  return {port,commands,messages,get setups(){return setups;}};
 }
 test('opening menus and going Back performs no effects',async()=>{
- const f=fixture(['phone','back','health','back','advanced','back','exit']);
+ const f=fixture(['phone','back','extras','back','health','back','advanced','back','exit']);
  await interactiveMenu('/state',f.port);assert.deepEqual(f.commands,[]);assert.equal(f.setups,0);
 });
-test('setup, pairing and read-only actions route to explicit existing commands',async()=>{
- const f=fixture(['setup','phone','devices','pair','back','health','doctor','status','back','advanced','mcp-help','back','exit']);
+test('setup, pairing, runtimes/extras and read-only actions route to explicit existing commands',async()=>{
+ const f=fixture(['setup','phone','devices','pair','back','extras','runtimes','hindsight','apk','back','health','doctor','status','back','advanced','mcp-help','back','exit']);
  await interactiveMenu('/state',f.port);assert.equal(f.setups,1);
- assert.deepEqual(f.commands,[['list'],['connect'],['doctor'],['status'],['mcp','--help']]);
+ assert.deepEqual(f.commands,[['list'],['connect'],['runtimes'],['extras','install','hindsight'],['extras','install','apk'],['doctor'],['status'],['mcp','--help']]);
 });
 test('stop requires explicit approval and defaults to keeping service running',async()=>{
  const f=fixture(['health','stop','cancel','stop','confirm','back','exit']);

@@ -47,6 +47,6 @@ export async function guidedSetup(defaultState:string,port:SetupPort){
  port.step?.(3,3,'Pair your Android phone');
  if(!await port.confirm('Show a QR code to pair the Bob Android app now?'))return {state,endpoint,status:'ready-unpaired' as const};
  await port.pair(state,endpoint);
- port.say('Scan the QR code in the Bob Android app (with Tailscale signed in on your phone).\nDisplaying the QR code does not confirm pairing—send a quick message in the app to test it.\nTip: run "bob extras" anytime for the Android APK, Mosh terminal, browser tools, and optional modules.');
+ port.say('Scan the QR code in the Bob Android app (with Tailscale signed in on your phone).\nDisplaying the QR code does not confirm pairing—send a quick message in the app to test it.\nTip: run "bob runtimes" to see detected ACP runtimes (OMP, AGY) or "bob extras" for local Hindsight memory, Android APK, Mosh, and modules.');
  return {state,endpoint,status:'invitation-issued' as const};
 }

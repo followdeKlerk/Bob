@@ -60,7 +60,8 @@ Running `bob --help` shows the everyday commands:
 - `bob start` / `bob stop` / `bob restart` / `bob status` — control the systemd user service.
 - `bob login` — sign in with your OpenAI ChatGPT subscription.
 - `bob doctor` — read-only health & configuration check.
-- `bob extras` — interactive picker (or `bob extras --list` / `bob extras install <name>`) for the Android APK QR/download, Tailscale, Mosh, Chromium browser tool, AGY, and optional Bob modules (`subagents`, `web`, `interactive`, `memory`, `peers`).
+- `bob runtimes` — inspect detected chat runtimes (`Pi Durable`, `OMP`, `AGY`) and local Hindsight memory.
+- `bob extras` — interactive picker (or `bob extras --list` / `bob extras install <name>`) for the Android APK QR/download, ACP runtimes (`omp`, `agy`), one-step local Hindsight memory setup (`hindsight`), Tailscale, Mosh, Chromium browser tool, and optional Bob modules (`subagents`, `web`, `interactive`, `memory`, `peers`).
 - `bob advanced` — lists all power-user and plumbing commands (`serve`, `updates`, `provider`, `mcp`, `module`, `delegation`, `peer`, `backup`/`restore`, `export`, `migrate`, `list`, `revoke`).
 
 Select a backend with `bob --state /absolute/path/to/state`. All direct commands and JSON output remain available for scripts. Without an interactive terminal, bare `bob` prints help instead of prompting. API keys are still entered without echo.
