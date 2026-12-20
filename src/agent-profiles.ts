@@ -5,6 +5,7 @@ import {getSupportedThinkingLevels,type Models} from '@earendil-works/pi-ai/mode
 import {ctx} from './runtime.js';
 import {HttpError} from './errors.js';
 import {AgentPhoto} from './agent-photo.js';
+import {AgentMascot,safeAgentMascot} from './agent-mascot.js';
 
 // These are stable storage values, not UI assets. Extend additively when the UI supports more.
 export const WISP_VARIANTS=['classic','spark','orbit'] as const;
@@ -20,11 +21,13 @@ export const AgentProfileValue=z.object({
  // Omitted means the workstation default. No credentials or endpoints are stored here.
  route:Route.optional(),
  photo:AgentPhoto.nullable().optional(),
+ mascot:AgentMascot.nullable().optional(),
 }).strict();
 export type AgentProfileValue=z.infer<typeof AgentProfileValue>;
 export type AgentProfile=AgentProfileValue & {id:string;revision:number;archived:boolean;updatedAt:number};
 export type AgentCatalogueEntry=Pick<AgentProfile,'id'|'name'|'purpose'>;
-type Book={profiles:Record<string,AgentProfile>;bobPhoto?:{revision:number;photo:string|null}};
+export type BobPhoto={revision:number;photo:string|null;mascot?:AgentMascot|null};
+type Book={profiles:Record<string,AgentProfile>;bobPhoto?:BobPhoto};
 export const AgentProfiles=defineDoc<Book>({kind:'bob.agent-profiles',version:1,scope:'conversation',history:'latest',fork:'initial',initial:()=>({profiles:{}}),checkpointWhen:()=>true});
 export const MAX_AGENT_PROFILES=200; // Includes archived profiles.
 const clone=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
@@ -69,11 +72,13 @@ export async function readAgentForLaunch(library:Conversation,id:unknown):Promis
 }
 export async function createAgentProfile(library:Conversation,input:unknown,models?:Models,fence:MutationFence=noFence):Promise<AgentProfile>{
  const value=validateAgentProfile(input),proof=await validateAgentProfileRoute(value,models);
- return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id);if(Object.keys(book.profiles).length>=MAX_AGENT_PROFILES)throw new HttpError(409,'Agent profile limit reached');const id=randomUUID();const profile:AgentProfile={...value,id,revision:1,archived:false,updatedAt:Date.now()};checkAgentRouteProof(value,models,proof);book.profiles[id]=profile;fence();return clone(profile);},ctx);
+ const {mascot,...rest}=value;
+ return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id);if(Object.keys(book.profiles).length>=MAX_AGENT_PROFILES)throw new HttpError(409,'Agent profile limit reached');const id=randomUUID();const profile:AgentProfile={...rest,...(mascot?{mascot}:{}),id,revision:1,archived:false,updatedAt:Date.now()};checkAgentRouteProof(value,models,proof);book.profiles[id]=profile;fence();return clone(profile);},ctx);
 }
 export async function updateAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown,input:unknown,models?:Models,fence:MutationFence=noFence):Promise<AgentProfile>{
  const key=Id.parse(id),revision=Revision.parse(expectedRevision),value=validateAgentProfile(input),proof=await validateAgentProfileRoute(value,models);
- return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.profiles[key];if(!old)throw new HttpError(404,'Agent profile not found');if(old.revision!==revision)throw new HttpError(409,'Agent profile revision conflict');const profile:AgentProfile={...value,...(value.photo===undefined&&old.photo!==undefined?{photo:old.photo}:{}),id:key,revision:old.revision+1,archived:old.archived,updatedAt:Date.now()};checkAgentRouteProof(value,models,proof);book.profiles[key]=profile;fence();return clone(profile);},ctx);
+ const {mascot:nextMascot,...rest}=value;
+ return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.profiles[key];if(!old)throw new HttpError(404,'Agent profile not found');if(old.revision!==revision)throw new HttpError(409,'Agent profile revision conflict');const resolvedMascot=nextMascot===undefined?old.mascot??undefined:nextMascot??undefined;const profile:AgentProfile={...rest,...(value.photo===undefined&&old.photo!==undefined?{photo:old.photo}:{}),...(resolvedMascot?{mascot:resolvedMascot}:{}),id:key,revision:old.revision+1,archived:old.archived,updatedAt:Date.now()};checkAgentRouteProof(value,models,proof);book.profiles[key]=profile;fence();return clone(profile);},ctx);
 }
 export async function archiveAgentProfile(library:Conversation,id:unknown,expectedRevision:unknown,archived:unknown,fence:MutationFence=noFence):Promise<AgentProfile>{
  const key=Id.parse(id),revision=Revision.parse(expectedRevision),flag=z.boolean().parse(archived);
@@ -85,10 +90,28 @@ export async function deleteAgentProfile(library:Conversation,id:unknown,expecte
 }
 
 /** Additive library preference: old books need no migration; old clients leave it untouched. */
-export async function readBobPhoto(library:Conversation):Promise<{revision:number;photo:string|null}>{
- return library.commit(async tx=>clone((await tx.doc(AgentProfiles,library.id)).bobPhoto??{revision:0,photo:null}),ctx);
+export async function readBobPhoto(library:Conversation):Promise<BobPhoto>{
+ return library.commit(async tx=>{
+  const saved=(await tx.doc(AgentProfiles,library.id)).bobPhoto;
+  if(!saved)return {revision:0,photo:null};
+  const mascot=safeAgentMascot(saved.mascot);
+  return clone({revision:saved.revision,photo:saved.photo,...(mascot?{mascot}:{})});
+ },ctx);
 }
-export async function updateBobPhoto(library:Conversation,expectedRevision:unknown,photo:unknown,fence:MutationFence=noFence):Promise<{revision:number;photo:string|null}>{
- const revision=z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1).parse(expectedRevision),value=AgentPhoto.nullable().parse(photo);
- return library.commit(async tx=>{const book=await tx.doc(AgentProfiles,library.id),old=book.bobPhoto??{revision:0,photo:null};if(old.revision!==revision)throw new HttpError(409,'Bob picture revision conflict');book.bobPhoto={revision:revision+1,photo:value};fence();return clone(book.bobPhoto);},ctx);
+export async function updateBobPhoto(library:Conversation,expectedRevision:unknown,photo:unknown,fenceOrMascot?:MutationFence|unknown,maybeFence?:MutationFence):Promise<BobPhoto>{
+ const revision=z.number().int().min(0).max(Number.MAX_SAFE_INTEGER-1).parse(expectedRevision);
+ const fence=typeof fenceOrMascot==='function'?fenceOrMascot as MutationFence:maybeFence??noFence;
+ const mascotInput=typeof fenceOrMascot==='function'?undefined:fenceOrMascot;
+ if(photo===undefined&&mascotInput===undefined)AgentPhoto.nullable().parse(photo);
+ const photoValue=photo===undefined?undefined:AgentPhoto.nullable().parse(photo);
+ const mascotValue=mascotInput===undefined?undefined:AgentMascot.nullable().parse(mascotInput);
+ return library.commit(async tx=>{
+  const book=await tx.doc(AgentProfiles,library.id),old=book.bobPhoto??{revision:0,photo:null};
+  if(old.revision!==revision)throw new HttpError(409,'Bob picture revision conflict');
+  const nextPhoto=photoValue===undefined?old.photo:photoValue;
+  const nextMascot=mascotValue===undefined?safeAgentMascot(old.mascot):mascotValue??undefined;
+  book.bobPhoto={revision:revision+1,photo:nextPhoto,...(nextMascot?{mascot:nextMascot}:{})};
+  fence();
+  return clone(book.bobPhoto);
+ },ctx);
 }

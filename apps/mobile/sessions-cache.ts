@@ -1,4 +1,5 @@
 import {safeAgentPhoto} from './agent-photo';
+import {safeAgentMascot,sameAgentMascot,type AgentMascot} from './agent-mascot';
 import type {AgentWispValue} from './components/agent-wisp';
 import {cacheGeneration,readChatListCache,removeChatListCachePrefix,writeChatListCache} from './download-cache';
 import type {AgentSession,AgentStatus,OverviewAgent,SessionFilter,SessionPresentation} from './use-agent-overview';
@@ -33,6 +34,7 @@ export type CachedCarouselProfile={
  purpose?:string;
  archived:boolean;
  photo?:string|null;
+ mascot?:AgentMascot|null;
  wisp?:AgentWispValue;
  revision?:number;
  updatedAt?:number;
@@ -41,6 +43,7 @@ export type CachedCarouselProfile={
 export type CachedProfilesResult={
  profiles:CachedCarouselProfile[];
  bobPhoto:string|null|undefined;
+ bobMascot?:AgentMascot|null;
  bobEditable:boolean;
  etag?:string;
  savedAt:number;
@@ -60,6 +63,7 @@ type CachedSessionRecord={
   profileId?:string;
   builtin?:boolean;
   photoRef?:number;
+  mascot?:AgentMascot;
   updatedAt?:number;
  };
 };
@@ -86,6 +90,7 @@ type CachedProfilesEnvelope={
  savedAt:number;
  etag?:string;
  bobPhoto:string|null;
+ bobMascot?:AgentMascot|null;
  bobEditable:boolean;
  profiles:CachedCarouselProfile[];
 };
@@ -132,6 +137,7 @@ const isValidEtag=(value:unknown):value is string=>typeof value==='string'&&VALI
 /** Sanitize a session for cached/offline display: never present stale activity
  * as live and never persist transcript previews. */
 export function sanitizeCachedSession(session:AgentSession):AgentSession{
+ const validMascot=session.presentation?safeAgentMascot(session.presentation.mascot):undefined;
  const presentation:SessionPresentation|undefined=session.presentation
   ?{
    agentName:session.presentation.agentName,
@@ -139,6 +145,7 @@ export function sanitizeCachedSession(session:AgentSession):AgentSession{
    ...(session.presentation.builtin===true?{builtin:true}:{}),
    ...(typeof session.presentation.profileId==='string'?{profileId:session.presentation.profileId}:{}),
    ...(safeAgentPhoto(session.presentation.photo)?{photo:session.presentation.photo}:{}),
+   ...(validMascot?{mascot:validMascot}:{}),
    ...(isValidTimestamp(session.presentation.updatedAt)?{updatedAt:session.presentation.updatedAt}:{}),
   }
   :undefined;
@@ -187,12 +194,14 @@ function serializeOverview(
      else if(photos.length<photoLimit){photoRef=photos.length;photoIndex.set(p.photo,photoRef);photos.push(p.photo);}
      else complete=false;
     }
+    const validMascot=safeAgentMascot(p.mascot);
     presentation={
      agentName:p.agentName,
      wisp:{variant:p.wisp.variant,palette:p.wisp.palette},
      ...(p.builtin===true?{builtin:true}:{}),
      ...(typeof p.profileId==='string'?{profileId:p.profileId}:{}),
      ...(photoRef!==undefined?{photoRef}:{}),
+     ...(validMascot?{mascot:validMascot}:{}),
      ...(isValidTimestamp(p.updatedAt)?{updatedAt:p.updatedAt}:{}),
     };
    }
@@ -273,12 +282,18 @@ function parseOverviewEnvelope(raw:unknown,scope:SessionsCacheScope):CachedOverv
     if(typeof item.presentation.photoRef!=='number'||!Number.isInteger(item.presentation.photoRef)||item.presentation.photoRef<0||item.presentation.photoRef>=photos.length)return undefined;
     photo=photos[item.presentation.photoRef];
    }
+   let mascot:AgentMascot|undefined;
+   if(item.presentation.mascot!==undefined){
+    mascot=safeAgentMascot(item.presentation.mascot);
+    if(!mascot)return undefined;
+   }
    presentation={
     agentName:item.presentation.agentName,
     wisp:{variant:item.presentation.wisp.variant,palette:item.presentation.wisp.palette},
     ...(item.presentation.builtin===true?{builtin:true}:{}),
     ...(typeof item.presentation.profileId==='string'?{profileId:item.presentation.profileId}:{}),
     ...(photo?{photo}:{}),
+    ...(mascot?{mascot}:{}),
     ...(isValidTimestamp(item.presentation.updatedAt)?{updatedAt:item.presentation.updatedAt}:{}),
    };
   }
@@ -307,11 +322,13 @@ function serializeProfiles(
  scope:ProfilesCacheScope,
  profiles:CachedCarouselProfile[],
  bobPhoto:string|null|undefined,
+ bobMascot:AgentMascot|null|undefined,
  bobEditable:boolean,
  etag:string|undefined,
  now:number,
 ):{serialized:string;fingerprint:string;cached:CachedProfilesResult}|undefined{
  const safeBobPhoto=safeAgentPhoto(bobPhoto)?bobPhoto:null;
+ const safeBobMascot=safeAgentMascot(bobMascot)??(bobMascot===null?null:undefined);
  const safeEtag=isValidEtag(etag)?etag:undefined;
  const cleaned:CachedCarouselProfile[]=[];
  const seen=new Set<string>();
@@ -319,12 +336,14 @@ function serializeProfiles(
   if(cleaned.length>=MAX_CACHED_PROFILES)break;
   if(!p||typeof p.id!=='string'||!p.id||p.id.length>128||seen.has(p.id)||typeof p.name!=='string'||!p.name.trim()||p.name.length>120||typeof p.archived!=='boolean')continue;
   seen.add(p.id);
+  const validMascot=safeAgentMascot(p.mascot);
   cleaned.push({
    id:p.id,
    name:p.name,
    ...(typeof p.purpose==='string'&&p.purpose.trim()&&p.purpose.length<=300?{purpose:p.purpose}:{}),
    archived:p.archived,
    ...(safeAgentPhoto(p.photo)?{photo:p.photo}:p.photo===null?{photo:null}:{}),
+   ...(validMascot?{mascot:validMascot}:p.mascot===null?{mascot:null}:{}),
    ...(isValidWisp(p.wisp)?{wisp:{variant:p.wisp.variant,palette:p.wisp.palette}}:{}),
    ...(Number.isSafeInteger(p.revision)&&Number(p.revision)>0?{revision:p.revision}:{}),
    ...(isValidTimestamp(p.updatedAt)?{updatedAt:p.updatedAt}:{}),
@@ -338,6 +357,7 @@ function serializeProfiles(
    pairedIdentity:scope.pairedIdentity??'',
    ...(safeEtag&&includePhotos&&cleaned.length===profiles.length?{etag:safeEtag}:{}),
    bobPhoto:includePhotos?safeBobPhoto:null,
+   ...(safeBobMascot!==undefined?{bobMascot:safeBobMascot}:{}),
    bobEditable:!!bobEditable,
    profiles:includePhotos?cleaned:cleaned.map(({photo:_photo,...rest})=>rest),
   };
@@ -361,6 +381,15 @@ function parseProfilesEnvelope(raw:unknown,scope:ProfilesCacheScope):CachedProfi
  if(!isValidTimestamp(raw.savedAt))return undefined;
  if(typeof raw.bobEditable!=='boolean')return undefined;
  if(raw.bobPhoto!==null&&!safeAgentPhoto(raw.bobPhoto))return undefined;
+ let bobMascot:AgentMascot|null|undefined;
+ if(raw.bobMascot!==undefined){
+  if(raw.bobMascot===null)bobMascot=null;
+  else{
+   const valid=safeAgentMascot(raw.bobMascot);
+   if(!valid)return undefined;
+   bobMascot=valid;
+  }
+ }
  if(raw.etag!==undefined&&!isValidEtag(raw.etag))return undefined;
  if(!Array.isArray(raw.profiles)||raw.profiles.length>MAX_CACHED_PROFILES)return undefined;
  const profiles:CachedCarouselProfile[]=[];
@@ -369,6 +398,15 @@ function parseProfilesEnvelope(raw:unknown,scope:ProfilesCacheScope):CachedProfi
   if(!isRecord(item)||typeof item.id!=='string'||!item.id||item.id.length>128||seen.has(item.id)||typeof item.name!=='string'||!item.name.trim()||item.name.length>120||typeof item.archived!=='boolean')return undefined;
   if(item.purpose!==undefined&&(typeof item.purpose!=='string'||item.purpose.length>300))return undefined;
   if(item.photo!==undefined&&item.photo!==null&&!safeAgentPhoto(item.photo))return undefined;
+  let itemMascot:AgentMascot|null|undefined;
+  if(item.mascot!==undefined){
+   if(item.mascot===null)itemMascot=null;
+   else{
+    const valid=safeAgentMascot(item.mascot);
+    if(!valid)return undefined;
+    itemMascot=valid;
+   }
+  }
   if(item.wisp!==undefined&&!isValidWisp(item.wisp))return undefined;
   if(item.revision!==undefined&&!(Number.isSafeInteger(item.revision)&&Number(item.revision)>0))return undefined;
   if(item.updatedAt!==undefined&&!isValidTimestamp(item.updatedAt))return undefined;
@@ -379,6 +417,7 @@ function parseProfilesEnvelope(raw:unknown,scope:ProfilesCacheScope):CachedProfi
    ...(typeof item.purpose==='string'&&item.purpose.trim()?{purpose:item.purpose}:{}),
    archived:item.archived,
    ...(item.photo!==undefined?{photo:item.photo}:{}),
+   ...(itemMascot!==undefined?{mascot:itemMascot}:{}),
    ...(item.wisp!==undefined?{wisp:{variant:item.wisp.variant,palette:item.wisp.palette}}:{}),
    ...(typeof item.revision==='number'?{revision:item.revision}:{}),
    ...(item.updatedAt!==undefined?{updatedAt:item.updatedAt}:{}),
@@ -387,6 +426,7 @@ function parseProfilesEnvelope(raw:unknown,scope:ProfilesCacheScope):CachedProfi
  return {
   profiles,
   bobPhoto:raw.bobPhoto,
+  ...(bobMascot!==undefined?{bobMascot}:{}),
   bobEditable:raw.bobEditable,
   ...(raw.etag!==undefined?{etag:raw.etag}:{}),
   savedAt:raw.savedAt,
@@ -483,13 +523,13 @@ export async function readProfilesCache(scope:ProfilesCacheScope):Promise<Cached
 
 export async function writeProfilesCache(
  scope:ProfilesCacheScope,
- input:{profiles:CachedCarouselProfile[];bobPhoto:string|null|undefined;bobEditable:boolean;etag?:string},
+ input:{profiles:CachedCarouselProfile[];bobPhoto:string|null|undefined;bobMascot?:AgentMascot|null;bobEditable:boolean;etag?:string},
  generation=cacheGeneration(),
 ):Promise<void>{
  if(generation!==cacheGeneration())return;
  syncMemoryGeneration();
  const key=profilesCacheKey(scope);
- const built=serializeProfiles(scope,input.profiles,input.bobPhoto,input.bobEditable,input.etag,Date.now());
+ const built=serializeProfiles(scope,input.profiles,input.bobPhoto,input.bobMascot,input.bobEditable,input.etag,Date.now());
  if(!built)return;
  const existing=profilesMemory.get(key);
  putMemory(profilesMemory,key,{backendId:scope.backendId,data:built.cached,fingerprint:built.fingerprint});
@@ -515,6 +555,7 @@ export function samePresentation(a?:SessionPresentation,b?:SessionPresentation):
   &&a.profileId===b.profileId
   &&a.builtin===b.builtin
   &&a.photo===b.photo
+  &&sameAgentMascot(a.mascot,b.mascot)
   &&a.updatedAt===b.updatedAt
   &&a.preview===b.preview;
 }
@@ -553,6 +594,7 @@ export function sameCarouselProfile(a:CachedCarouselProfile,b:CachedCarouselProf
   &&a.purpose===b.purpose
   &&a.archived===b.archived
   &&a.photo===b.photo
+  &&sameAgentMascot(a.mascot,b.mascot)
   &&a.revision===b.revision
   &&a.updatedAt===b.updatedAt
   &&a.wisp?.variant===b.wisp?.variant

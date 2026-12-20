@@ -2,6 +2,7 @@ import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {v4 as uuid} from 'uuid';
 import {cacheGeneration} from './download-cache';
+import {safeAgentMascot,type AgentMascot} from './agent-mascot';
 import {
  clearBackendSessionsCache,
  peekProfilesCache,
@@ -25,6 +26,7 @@ export type AgentProfilesSource={
 export type UseAgentProfilesResult={
  profiles:CachedCarouselProfile[];
  bobPhoto:string|null|undefined;
+ bobMascot:AgentMascot|null|undefined;
  bobEditable:boolean;
  error:string;
  busy:boolean;
@@ -49,6 +51,7 @@ export function useAgentProfiles(
 
  const [profiles,setProfiles]=useState<CachedCarouselProfile[]>(()=>initialCache?.profiles??[]);
  const [bobPhoto,setBobPhoto]=useState<string|null|undefined>(()=>initialCache?.bobPhoto);
+ const [bobMascot,setBobMascot]=useState<AgentMascot|null|undefined>(()=>initialCache?.bobMascot);
  const [bobEditable,setBobEditable]=useState(()=>initialCache?.bobEditable??false);
  const [error,setError]=useState('');
  const [busy,setBusy]=useState(false);
@@ -97,17 +100,20 @@ export function useAgentProfiles(
    if(!Array.isArray(result?.profiles))throw Error('Agents are unavailable on this workstation.');
    const nextEtag=typeof result.etag==='string'&&VALID_ETAG.test(result.etag)?result.etag:undefined;
    const nextBobPhoto=result.bobPhoto?.photo;
+   const nextBobMascot=safeAgentMascot(result.bobPhoto?.mascot)??(result.bobPhoto?.mascot===null?null:undefined);
    const nextBobEditable=!!result.bobPhoto;
    loadedScope.current=activeScopeKey;
    etagRef.current=nextEtag;
    setProfiles(prev=>reconcileProfiles(prev,result.profiles));
    setBobPhoto(nextBobPhoto);
+   setBobMascot(nextBobMascot);
    setBobEditable(nextBobEditable);
    setError('');
    if(activeCacheScope){
     void writeProfilesCache(activeCacheScope,{
      profiles:result.profiles,
      bobPhoto:nextBobPhoto,
+     bobMascot:nextBobMascot,
      bobEditable:nextBobEditable,
      etag:nextEtag,
     },cacheEpoch);
@@ -120,6 +126,7 @@ export function useAgentProfiles(
     etagRef.current=undefined;
     setProfiles([]);
     setBobPhoto(undefined);
+    setBobMascot(undefined);
     setBobEditable(false);
     void clearBackendSessionsCache(activeCacheScope.backendId);
     setError(String((e as Error).message??e));
@@ -150,6 +157,7 @@ export function useAgentProfiles(
    etagRef.current=hot.etag;
    setProfiles(prev=>reconcileProfiles(prev,hot.profiles));
    setBobPhoto(hot.bobPhoto);
+   setBobMascot(hot.bobMascot);
    setBobEditable(hot.bobEditable);
    setError('');
    void load(true);
@@ -164,6 +172,7 @@ export function useAgentProfiles(
     etagRef.current=cached.etag;
     setProfiles(prev=>reconcileProfiles(prev,cached.profiles));
     setBobPhoto(cached.bobPhoto);
+    setBobMascot(cached.bobMascot);
     setBobEditable(cached.bobEditable);
     setError('');
     void load(true);
@@ -224,5 +233,5 @@ export function useAgentProfiles(
   await load(background);
  },[load]);
 
- return {profiles,bobPhoto,bobEditable,error,busy,startingId,reload,startProfile,startBob};
+ return {profiles,bobPhoto,bobMascot,bobEditable,error,busy,startingId,reload,startProfile,startBob};
 }

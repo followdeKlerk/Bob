@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {v4 as uuid} from 'uuid';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {AgentAvatar} from './agent-avatar';
+import {safeAgentMascot,type AgentMascot} from '../agent-mascot';
 import {AgentProfilesScreen,type AgentProfile} from './agent-profiles-screen';
 import {Text} from './app-text';
 import {useTheme} from '../theme';
@@ -18,7 +19,7 @@ export type AgentCarouselProps={scopeKey:string;cacheScope?:ProfilesCacheScope;r
 export function AgentCarousel({scopeKey,cacheScope,request,onStart,onNewBob,newBusy=false,bottomInset=0,visible,floating=false,showUtilityControls=true,openPanelRef}:AgentCarouselProps){
  const {colors}=useTheme();
  const initialCache=visible&&cacheScope?peekProfilesCache(cacheScope):undefined;
- const [profiles,setProfiles]=useState<CachedCarouselProfile[]>(()=>initialCache?.profiles??[]),[bobPhoto,setBobPhoto]=useState<string|null|undefined>(()=>initialCache?.bobPhoto),[bobEditable,setBobEditable]=useState(()=>initialCache?.bobEditable??false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[panel,setPanel]=useState<string>();
+ const [profiles,setProfiles]=useState<CachedCarouselProfile[]>(()=>initialCache?.profiles??[]),[bobPhoto,setBobPhoto]=useState<string|null|undefined>(()=>initialCache?.bobPhoto),[bobMascot,setBobMascot]=useState<AgentMascot|null|undefined>(()=>initialCache?.bobMascot),[bobEditable,setBobEditable]=useState(()=>initialCache?.bobEditable??false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[panel,setPanel]=useState<string>();
  const requestClose=useRef<(()=>void)|undefined>(undefined);
  const alive=useRef(false),visit=useRef(0),locked=useRef(false),readVersion=useRef(0),loadedScope=useRef(initialCache?scopeKey:''),etagRef=useRef<string|undefined>(initialCache?.etag),requestRef=useRef(request);
  requestRef.current=request;
@@ -40,17 +41,20 @@ export function AgentCarousel({scopeKey,cacheScope,request,onStart,onNewBob,newB
    if(!Array.isArray(result?.profiles))throw Error('Agents are unavailable on this workstation.');
    const nextEtag=typeof result.etag==='string'&&VALID_ETAG.test(result.etag)?result.etag:undefined;
    const nextBobPhoto=result.bobPhoto?.photo;
+   const nextBobMascot=safeAgentMascot(result.bobPhoto?.mascot)??(result.bobPhoto?.mascot===null?null:undefined);
    const nextBobEditable=!!result.bobPhoto;
    loadedScope.current=scopeKey;
    etagRef.current=nextEtag;
    setProfiles(prev=>reconcileProfiles(prev,result.profiles));
    setBobPhoto(nextBobPhoto);
+   setBobMascot(nextBobMascot);
    setBobEditable(nextBobEditable);
    setError('');
    if(activeCacheScope){
     void writeProfilesCache(activeCacheScope,{
      profiles:result.profiles,
      bobPhoto:nextBobPhoto,
+     bobMascot:nextBobMascot,
      bobEditable:nextBobEditable,
      etag:nextEtag,
     },cacheEpoch);
@@ -63,6 +67,7 @@ export function AgentCarousel({scopeKey,cacheScope,request,onStart,onNewBob,newB
     etagRef.current=undefined;
     setProfiles([]);
     setBobPhoto(undefined);
+    setBobMascot(undefined);
     setBobEditable(false);
     void clearBackendSessionsCache(activeCacheScope.backendId);
     setError(String((e as Error).message??e));
@@ -90,6 +95,7 @@ export function AgentCarousel({scopeKey,cacheScope,request,onStart,onNewBob,newB
    etagRef.current=hot.etag;
    setProfiles(prev=>reconcileProfiles(prev,hot.profiles));
    setBobPhoto(hot.bobPhoto);
+   setBobMascot(hot.bobMascot);
    setBobEditable(hot.bobEditable);
    setError('');
    void load(true);
@@ -103,6 +109,7 @@ export function AgentCarousel({scopeKey,cacheScope,request,onStart,onNewBob,newB
     etagRef.current=cached.etag;
     setProfiles(prev=>reconcileProfiles(prev,cached.profiles));
     setBobPhoto(cached.bobPhoto);
+    setBobMascot(cached.bobMascot);
     setBobEditable(cached.bobEditable);
     setError('');
     void load(true);
@@ -134,13 +141,13 @@ export function AgentCarousel({scopeKey,cacheScope,request,onStart,onNewBob,newB
   finally{locked.current=false;if(alive.current)setBusy(false);}
  };
  const disabled=busy||newBusy;
- const portrait=(id:string,name:string,photo:string|null|undefined,bob:boolean,onPress:()=>void,onEdit:()=>void,editable=true)=><Pressable key={id} accessibilityRole="button" accessibilityLabel={`Start new session with ${name}`} accessibilityHint={editable?'Tap to start a new conversation. Long press to edit agent.':'Tap to start a new conversation.'} accessibilityState={{disabled,busy}} accessibilityActions={editable?[{name:'longpress',label:`Edit ${name}`}]:undefined} onAccessibilityAction={event=>{if(event.nativeEvent.actionName==='longpress'&&!disabled)onEdit();}} disabled={disabled} onPress={onPress} onLongPress={editable?onEdit:undefined} style={[styles.portrait,{opacity:disabled?.5:1}]}><AgentAvatar photo={photo} bob={bob} size={48}/><Text typography="ui" numberOfLines={1} style={[styles.name,{color:colors.foreground}]}>{name}</Text></Pressable>;
+ const portrait=(id:string,name:string,photo:string|null|undefined,mascot:AgentMascot|null|undefined,bob:boolean,onPress:()=>void,onEdit:()=>void,editable=true)=><Pressable key={id} accessibilityRole="button" accessibilityLabel={`Start new session with ${name}`} accessibilityHint={editable?'Tap to start a new conversation. Long press to edit agent.':'Tap to start a new conversation.'} accessibilityState={{disabled,busy}} accessibilityActions={editable?[{name:'longpress',label:`Edit ${name}`}]:undefined} onAccessibilityAction={event=>{if(event.nativeEvent.actionName==='longpress'&&!disabled)onEdit();}} disabled={disabled} onPress={onPress} onLongPress={editable?onEdit:undefined} style={[styles.portrait,{opacity:disabled?.5:1}]}><AgentAvatar photo={photo} mascot={mascot} bob={bob} size={48}/><Text typography="ui" numberOfLines={1} style={[styles.name,{color:colors.foreground}]}>{name}</Text></Pressable>;
  return <View testID="session-agent-carousel" pointerEvents={floating?'box-none':'auto'} style={styles.container}>
   {!!error&&<View style={styles.error}><Text typography="ui" numberOfLines={2} accessibilityLiveRegion="polite" style={{flex:1,color:colors.muted}}>{error}</Text><Pressable accessibilityRole="button" accessibilityLabel="Reload agents" onPress={()=>void load()} style={styles.control}><Text typography="ui" style={{color:colors.foreground}}>Retry</Text></Pressable></View>}
   <View testID="session-agent-rail" style={[styles.rail,{backgroundColor:colors.surface,borderColor:colors.border}]}>
    <ScrollView horizontal showsHorizontalScrollIndicator keyboardShouldPersistTaps="handled" testID="session-agent-scroll" contentContainerStyle={styles.items} style={{flex:1}}>
-    {portrait('bob','Bob',bobPhoto,true,()=>{if(alive.current&&!locked.current)onNewBob();},()=>open('bob'),bobEditable)}
-    {profiles.filter(p=>!p.archived).map(p=>portrait(p.id,p.name,p.photo,false,()=>void start(p),()=>open(p.id)))}
+    {portrait('bob','Bob',bobPhoto,bobMascot,true,()=>{if(alive.current&&!locked.current)onNewBob();},()=>open('bob'),bobEditable)}
+    {profiles.filter(p=>!p.archived).map(p=>portrait(p.id,p.name,p.photo,p.mascot,false,()=>void start(p),()=>open(p.id)))}
    </ScrollView>
   </View>
   {showUtilityControls&&<View testID="session-agent-utility-strip" style={styles.utilityStrip}>

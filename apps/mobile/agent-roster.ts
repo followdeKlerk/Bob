@@ -1,3 +1,4 @@
+import {safeAgentMascot,type AgentMascot} from './agent-mascot';
 import type {CachedCarouselProfile} from './sessions-cache';
 import type {AgentSession,AgentStatus} from './use-agent-overview';
 
@@ -9,6 +10,7 @@ export type AgentRosterEntry={
  editable:boolean;
  archivedProfile?:boolean;
  photo?:string|null;
+ mascot?:AgentMascot|null;
  purpose?:string;
  subtitle?:string;
  status:AgentStatus;
@@ -58,6 +60,7 @@ export function buildAgentRoster(
  profiles:readonly CachedCarouselProfile[],
  bobPhoto:string|null|undefined,
  bobEditable:boolean,
+ bobMascot?:AgentMascot|null,
 ):AgentRosterEntry[]{
  const bobSessions:AgentSession[]=[];
  const byProfile=new Map<string,AgentSession[]>();
@@ -85,6 +88,7 @@ export function buildAgentRoster(
   builtin:true,
   editable:bobEditable,
   photo:bobPhoto!==undefined?bobPhoto:bobPrimary?.presentation?.photo,
+  mascot:bobMascot!==undefined?safeAgentMascot(bobMascot)??null:safeAgentMascot(bobPrimary?.presentation?.mascot),
   purpose:'Default agent',
   subtitle:resolveSubtitle('Bob',bobPrimary,'Default agent',true),
   status:bobPrimary?.status??'idle',
@@ -111,6 +115,7 @@ export function buildAgentRoster(
    profileId:profile.id,
    editable:true,
    photo:profile.photo!==undefined?profile.photo:primary?.presentation?.photo,
+   mascot:profile.mascot!==undefined?safeAgentMascot(profile.mascot)??null:safeAgentMascot(primary?.presentation?.mascot),
    purpose:profile.purpose,
    subtitle:resolveSubtitle(profile.name,primary,profile.purpose,false),
    status:primary?.status??'idle',
@@ -140,6 +145,7 @@ export function buildAgentRoster(
    editable:false,
    archivedProfile:true,
    photo:archivedProfile?.photo!==undefined?archivedProfile.photo:primary.presentation?.photo,
+   mascot:archivedProfile?.mascot!==undefined?safeAgentMascot(archivedProfile.mascot)??null:safeAgentMascot(primary.presentation?.mascot),
    purpose:archivedProfile?.purpose,
    subtitle:resolveSubtitle(name,primary,archivedProfile?.purpose,false),
    status:primary.status,

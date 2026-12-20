@@ -84,7 +84,7 @@ export function useTurnTimeline(scope:string,visible:boolean,entries:readonly Re
  const projectedLive=projectTimelineLive(live);
  const liveKey=projectedLive?JSON.stringify(projectedLive):'';
  const stableLive=useMemo(()=>liveKey?JSON.parse(liveKey):undefined,[liveKey]);
- const runtimeKey=runtime?.status==='running'?JSON.stringify({id:runtime.id,status:runtime.status,startedAt:runtime.startedAt,activity:runtime.activity,progress:runtime.progress}):'';
+ const runtimeKey=runtime?.status==='running'?JSON.stringify({id:runtime.id,status:runtime.status,startedAt:runtime.startedAt,activity:runtime.activity,plan:runtime.plan,progress:runtime.progress,stopReason:runtime.stopReason,context:runtime.context,sessionOrigin:runtime.sessionOrigin,rolloverReason:runtime.rolloverReason,nativeCompaction:runtime.nativeCompaction}):'';
  const stableRuntime=useMemo(()=>runtimeKey?JSON.parse(runtimeKey):undefined,[runtimeKey]);
  const timeline=useMemo(()=>buildTurnActivities(entries,results,stableLive,stableRuntime),[entries,results,stableLive,stableRuntime]);
  const timelineRef=useRef(timeline);

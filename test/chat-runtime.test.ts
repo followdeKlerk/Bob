@@ -126,13 +126,24 @@ for(const runtime of ['agy','omp'] as const)test(`${runtime} publishes ACP tool 
   if(method!=='session/prompt')throw Error('Unexpected '+method);
   const send=(update:object,sessionId=params.sessionId)=>receive({jsonrpc:'2.0',method:'session/update',params:{sessionId,update}});
   const thought=(text:string)=>send({sessionUpdate:'agent_thought_chunk',content:{type:'text',text}});
-  if(runtime==='agy')thought(`Inspecting the fixture. ${secret.slice(0,split)}`);
+  if(runtime==='agy'){
+   thought(`Inspecting the fixture. ${secret.slice(0,split)}`);
+   thought(secret.slice(split)+' ');
+  }
+  if(runtime==='omp'){
+   send({sessionUpdate:'plan',entries:[{content:'Read index',priority:'high',status:'in_progress'},{content:'Old task',priority:'low',status:'pending'}]});
+   send({sessionUpdate:'plan',entries:[{content:'Wrong session',priority:'high',status:'pending'}]},'stale-session');
+  }
   send({sessionUpdate:'tool_call',toolCallId:'other',title:'Other session'},'stale-session');
   send({sessionUpdate:'tool_call',toolCallId:'read-1',title:'Read index.ts',status:'pending',rawInput:{private:'RAW_INPUT'}});
   send({sessionUpdate:'tool_call_update',toolCallId:'read-1',status:'in_progress'});
   updates.resolve(()=>{
+   if(runtime==='agy')thought('Checking the failed read before replying.');
+   if(runtime==='omp'){
+    send({sessionUpdate:'plan',entries:[{content:'Read index',priority:'high',status:'completed'},{content:'Review result',priority:'medium',status:'pending'}]});
+    send({sessionUpdate:'plan',entries:[{content:'Invalid overwrite',status:'surprise'}]});
+   }
    send({sessionUpdate:'tool_call_update',toolCallId:'read-1',status:'failed',rawOutput:'RAW_OUTPUT'});
-   if(runtime==='agy')thought(secret.slice(split));
   });
   await finish.promise;
   send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Checked.'}});
@@ -175,17 +186,24 @@ for(const runtime of ['agy','omp'] as const)test(`${runtime} publishes ACP tool 
   const tool=running.activity.find((step:{kind:string})=>step.kind==='tool');
   assert.equal(tool.text,'Read index.ts');
   assert.deepEqual(running.activity.map((step:{kind:string})=>step.kind),runtime==='agy'?['reasoning','tool']:['tool']);
+  if(runtime==='omp')assert.deepEqual(running.plan?.entries,[{text:'Read index',status:'in_progress'},{text:'Old task',status:'pending'}]);
   update();
   const failed=await activeWith('failed');
-  assert.equal(failed.activity.find((step:{kind:string})=>step.kind==='tool').id,tool.id);
+  assert.equal(failed.activity.find((step:{kind:string;status:string})=>step.kind==='tool').id,tool.id);
+  if(runtime==='agy')assert.deepEqual(failed.activity.map((step:{kind:string;status:string})=>[step.kind,step.status]),[['reasoning','completed'],['tool','failed'],['reasoning','running']]);
+  if(runtime==='omp')assert.deepEqual(failed.plan?.entries,[{text:'Read index',status:'completed'},{text:'Review result',status:'pending'}]);
   for(const snapshot of [running,failed])assert.doesNotMatch(JSON.stringify(snapshot.activity),/Inspecting|sk-ant|RAW_|Other session/);
   finish.resolve();
   let entry;
   while(!entry)entry=(await nextView()).entries.find((e:{kind:string})=>e.kind==='bob.runtime-assistant');
   const data=entry.data as {runId:string;activity:typeof failed.activity};
+  if(runtime==='omp')assert.deepEqual(entry.data.plan,failed.plan);
   assert.equal(data.runId,running.id);
   assert.deepEqual(data.activity.find((step:{kind:string})=>step.kind==='tool'),{...tool,status:'failed'});
-  if(runtime==='agy')assert.match(data.activity[0].detail,/Inspecting the fixture/);
+  if(runtime==='agy'){
+   assert.match(data.activity[0].detail,/Inspecting the fixture/);
+   assert.equal(data.activity[2].detail,'Checking the failed read before replying.');
+  }
   assert.doesNotMatch(JSON.stringify(entry.data),/sk-ant|RAW_/);
   assert.doesNotMatch(JSON.stringify(entry.model),/Inspecting/);
   assert.match(JSON.stringify(entry.model),/Checked\./);
@@ -709,7 +727,8 @@ test('POST /v1/chats/:id/reset inserts inline pi.reset, retires external session
   const afterSecond=(await chat!.context(ctx)).entries;
   assert.equal(afterSecond.length,1);
 
-  // Manual compact endpoint returns 202 with taskId.
+  // Pi compact still admits a Pi task. ACP-selected compact is covered separately.
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'pi'})).status,200);
   const compactRes=await t.req('POST',path+'/compact',{});
   assert.equal(compactRes.status,202);
   assert.equal(compactRes.json.ok,true);
@@ -1210,4 +1229,326 @@ for(const runtime of ['agy','omp'] as const)test(`${runtime} accepts only exact 
   assert.equal((await s.runtime.harness.snapshot(Questions,s.chat.id,ctx))?.pending?.id,piQuestion.id);
   assert.equal(s.faux.state.callCount,calls);assert.equal(turns,2);
  }finally{await s.close();}
+});
+
+test('ACP usage_update keeps validated context counts for the current session and ignores malformed, foreign, and cost updates',{timeout:8000},async()=>{
+ const seen=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ let prompts=0;
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:true},loadSession:true}};
+  if(method==='session/new')return {sessionId:'ctx-session'};
+  if(method==='session/resume'||method==='session/load')return {sessionId:params.sessionId};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  prompts++;
+  const send=(update:object,sessionId=params.sessionId)=>receive({jsonrpc:'2.0',method:'session/update',params:{sessionId,update}});
+  if(prompts===1){
+   send({sessionUpdate:'usage_update',used:1200,size:200_000,cost:{amount:9,currency:'USD'}});
+   send({sessionUpdate:'usage_update',used:1.5,size:200_000});
+   send({sessionUpdate:'usage_update',used:-1,size:200_000});
+   send({sessionUpdate:'usage_update',used:'1500',size:200_000});
+   send({sessionUpdate:'usage_update',used:50,size:0});
+   send({sessionUpdate:'usage_update',used:Number.MAX_SAFE_INTEGER+1,size:200_000});
+   send({sessionUpdate:'usage_update',used:9_999,size:10_000},'other-session');
+   send({sessionUpdate:'usage_update',cost:{amount:1,currency:'USD'}});
+   send({sessionUpdate:'usage_update',used:1_500,size:200_000});
+   seen.resolve();
+   await release.promise;
+  }
+  send({sessionUpdate:'agent_message_chunk',content:{type:'text',text:prompts===1?'Noted.':'Next.'}});
+  return {stopReason:'end_turn'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'How full is context?',mode:'followUp'})).status,202);
+  await seen.promise;
+  let active;
+  for(let i=0;i<200&&!active?.context;i++){
+   active=(await t.runtime.chatRuntime.view(t.chatId as any)).activeRun;
+   if(!active?.context)await new Promise(r=>setTimeout(r,20));
+  }
+  assert.deepEqual(active?.context,{used:1500,size:200_000,sessionId:'ctx-session',runtime:'omp'});
+  assert.equal(JSON.stringify(active).includes('USD'),false);
+  assert.equal(JSON.stringify(active).includes('9999'),false);
+  release.resolve();
+  const done=await t.waitForIdleRuntime();
+  assert.equal(done.lastRun?.status,'completed');
+  assert.deepEqual(done.lastRun?.context,{used:1500,size:200_000,sessionId:'ctx-session',runtime:'omp'});
+  const entry=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant');
+  assert.deepEqual((entry?.data as {context?:unknown}).context,done.lastRun?.context);
+  assert.equal(JSON.stringify((entry?.data as {context?:unknown}).context).includes('USD'),false);
+  assert.equal(JSON.stringify((entry?.data as {context?:unknown}).context).includes('cost'),false);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'No new report',mode:'followUp'})).status,202);
+  const next=await t.waitForIdleRuntime();
+  assert.equal(next.lastRun?.status,'completed',next.lastRun?.error);
+  assert.equal(next.lastRun?.context,undefined);
+  const items=(await t.chat.entries({},20,undefined,ctx)).items.filter(e=>e.kind==='bob.runtime-assistant');
+  assert.equal(items.length,2);
+  const reported=items.filter(e=>(e.data as {context?:unknown}).context);
+  const unreported=items.filter(e=>!(e.data as {context?:unknown}).context);
+  assert.deepEqual(reported.map(e=>(e.data as {context?:unknown}).context),[{used:1500,size:200_000,sessionId:'ctx-session',runtime:'omp'}]);
+  assert.equal(unreported.length,1);
+ }finally{
+  release.resolve();
+  await t.close();
+ }
+});
+
+test('cancel and restart keep the last observed context counts and do not invent missing ones',{timeout:8000},async()=>{
+ const seen=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1};
+  if(method==='session/new')return {sessionId:'cancel-session'};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'usage_update',used:40,size:80_000,cost:{amount:3,currency:'USD'}}}});
+  seen.resolve();
+  await release.promise;
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Partial before stop.'}}}});
+  return {stopReason:'cancelled'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'agy'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Stop after the report',mode:'followUp'})).status,202);
+  await seen.promise;
+  let active;
+  for(let i=0;i<200&&!active?.context;i++){
+   active=(await t.runtime.chatRuntime.view(t.chatId as any)).activeRun;
+   if(!active?.context)await new Promise(r=>setTimeout(r,20));
+  }
+  assert.deepEqual(active?.context,{used:40,size:80_000,sessionId:'cancel-session',runtime:'agy'});
+  assert.equal((await t.req('POST',path+'/stop',{scope:'root'})).status,200);
+  release.resolve();
+  const stopped=await t.waitForIdleRuntime();
+  assert.equal(stopped.lastRun?.status,'cancelled');
+  assert.deepEqual(stopped.lastRun?.context,{used:40,size:80_000,sessionId:'cancel-session',runtime:'agy'});
+  const cancelledEntry=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant');
+  assert.deepEqual((cancelledEntry?.data as {context?:unknown;status?:string}).context,stopped.lastRun?.context);
+  assert.equal((cancelledEntry?.data as {status?:string}).status,'cancelled');
+  assert.equal((await t.runtime.harness.snapshot(ChatRuntime,t.chat.id,ctx))?.sessions.agy,undefined);
+
+  await t.chat.commit(async tx=>{
+   const doc=await tx.doc(ChatRuntime,t.chatId as any);
+   doc.runtime='omp';
+   doc.activeRun={
+    id:randomUUID(),instance:'previous',runtime:'omp',requestId:'req-restart',clientRequestId:'client-restart',deviceId:t.device.deviceId,cwd:t.dir,
+    status:'running',progress:'OMP thinking…',output:'',startedAt:Date.now()-1000,updatedAt:Date.now()-1000,
+    context:{used:7,size:90,sessionId:'restart-session',runtime:'omp'},
+   };
+  },ctx);
+  await t.runtime.chatRuntime.recover();
+  const recovered=await t.runtime.chatRuntime.view(t.chatId as any);
+  assert.equal(recovered.activeRun,undefined);
+  assert.equal(recovered.lastRun?.status,'interrupted');
+  assert.deepEqual(recovered.lastRun?.context,{used:7,size:90,sessionId:'restart-session',runtime:'omp'});
+  const restarted=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant'&&(e.data as {status?:string}).status==='interrupted');
+  assert.deepEqual((restarted?.data as {context?:unknown}).context,recovered.lastRun?.context);
+  assert.match(JSON.stringify(restarted?.model),/no automatic replay/i);
+
+  await t.chat.commit(async tx=>{
+   const doc=await tx.doc(ChatRuntime,t.chatId as any);
+   doc.activeRun={
+    id:randomUUID(),instance:'previous',runtime:'omp',requestId:'req-unknown',clientRequestId:'client-unknown',deviceId:t.device.deviceId,cwd:t.dir,
+    status:'running',progress:'OMP thinking…',output:'',startedAt:Date.now()-1000,updatedAt:Date.now()-1000,
+   };
+  },ctx);
+  await t.runtime.chatRuntime.recover();
+  const unknown=await t.runtime.chatRuntime.view(t.chatId as any);
+  assert.equal(unknown.lastRun?.context,undefined);
+  const blank=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant'&&(e.data as {requestId?:string;runId?:string}).runId===unknown.lastRun?.id);
+  assert.equal((blank?.data as {context?:unknown}).context,undefined);
+  assert.equal(t.fake.records.length,1);
+ }finally{
+  release.resolve();
+  await t.close();
+ }
+});
+
+test('max_tokens keeps partial text and the raw reason without a success watermark',{timeout:8000},async()=>{
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:true}}};
+  if(method==='session/new')return {sessionId:'limit-session'};
+  if(method==='session/resume')return {sessionId:params.sessionId};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Hello partial'}}}});
+  return {stopReason:'max_tokens'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Write a long answer',mode:'followUp'})).status,202);
+  const done=await t.waitForIdleRuntime();
+  assert.equal(done.lastRun?.status,'partial');
+  assert.equal(done.lastRun?.stopReason,'max_tokens');
+  assert.notEqual(done.lastRun?.progress,'Finished');
+  const entry=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant');
+  const data=entry?.data as {status?:string;stopReason?:string};
+  assert.equal(data.status,'partial');
+  assert.equal(data.stopReason,'max_tokens');
+  const message=entry?.model?.find(m=>m.role==='assistant') as {stopReason?:string;rawStopReason?:string;content?:{text?:string}[]}|undefined;
+  assert.equal(message?.content?.map(block=>block.text).join(''),'Hello partial');
+  assert.notEqual(message?.stopReason,'stop');
+  assert.equal(message?.rawStopReason,'max_tokens');
+  assert.equal((await t.runtime.harness.snapshot(ChatRuntime,t.chat.id,ctx))?.sessions.omp,undefined);
+  assert.equal(t.fake.records[0].rpcs.filter(r=>r.method==='session/prompt').length,1);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Do not replay',mode:'followUp'})).status,202);
+  const next=await t.waitForIdleRuntime();
+  assert.equal(next.lastRun?.status,'partial');
+  assert.equal(t.fake.records.filter(r=>r.rpcs.some(call=>call.method==='session/prompt')).length,2);
+  assert.ok(t.fake.records[1].rpcs.some(r=>r.method==='session/new'));
+  assert.equal(t.fake.records[1].rpcs.some(r=>r.method==='session/resume'),false);
+ }finally{await t.close();}
+});
+
+test('max_turn_requests is partial, keeps the raw reason, and does not claim a completed answer',{timeout:8000},async()=>{
+ const t=await setupServer(async({method,params})=>{
+  if(method==='initialize')return {protocolVersion:1};
+  if(method==='session/new')return {sessionId:'turn-limit'};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  assert.equal(params.sessionId,'turn-limit');
+  return {stopReason:'max_turn_requests'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'agy'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Keep going',mode:'followUp'})).status,202);
+  const done=await t.waitForIdleRuntime();
+  assert.equal(done.lastRun?.status,'partial');
+  assert.equal(done.lastRun?.stopReason,'max_turn_requests');
+  assert.notEqual(done.lastRun?.progress,'Finished');
+  const entry=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant');
+  const data=entry?.data as {status?:string;stopReason?:string};
+  assert.equal(data.status,'partial');
+  assert.equal(data.stopReason,'max_turn_requests');
+  const message=entry?.model?.find(m=>m.role==='assistant') as {stopReason?:string;rawStopReason?:string;content?:{text?:string}[]}|undefined;
+  assert.equal(message?.rawStopReason,'max_turn_requests');
+  assert.notEqual(message?.stopReason,'stop');
+  assert.doesNotMatch(JSON.stringify(message?.content??[]),/completed/i);
+  assert.equal((await t.runtime.harness.snapshot(ChatRuntime,t.chat.id,ctx))?.sessions.agy,undefined);
+  assert.equal(t.fake.records[0].rpcs.filter(r=>r.method==='session/prompt').length,1);
+ }finally{await t.close();}
+});
+
+test('refusal stays explicit, preserves any text, and is not a completed turn',{timeout:8000},async()=>{
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1};
+  if(method==='session/new')return {sessionId:'refusal-session'};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'I will not do that.'}}}});
+  return {stopReason:'refusal'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Do the disallowed thing',mode:'followUp'})).status,202);
+  const done=await t.waitForIdleRuntime();
+  assert.equal(done.lastRun?.status,'refused');
+  assert.equal(done.lastRun?.stopReason,'refusal');
+  assert.match(done.lastRun?.progress??'',/refus/i);
+  const entry=(await t.chat.entries({order:'descending'},5,undefined,ctx)).items.find(e=>e.kind==='bob.runtime-assistant');
+  const data=entry?.data as {status?:string;stopReason?:string};
+  assert.equal(data.status,'refused');
+  assert.equal(data.stopReason,'refusal');
+  const message=entry?.model?.find(m=>m.role==='assistant') as {stopReason?:string;rawStopReason?:string;errorMessage?:string;content?:{text?:string}[]}|undefined;
+  assert.equal(message?.content?.map(block=>block.text).join(''),'I will not do that.');
+  assert.equal(message?.rawStopReason,'refusal');
+  assert.notEqual(message?.stopReason,'stop');
+  assert.match(`${message?.errorMessage??''} ${done.lastRun?.progress}`,/refus/i);
+  assert.equal((await t.runtime.harness.snapshot(ChatRuntime,t.chat.id,ctx))?.sessions.omp,undefined);
+  assert.equal(t.fake.records[0].rpcs.filter(r=>r.method==='session/prompt').length,1);
+ }finally{await t.close();}
+});
+
+test('ACP activity records new, resumed, or recovered-from-handoff without inventing why',{timeout:8000},async()=>{
+ let resume=true;
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:true}}};
+  if(method==='session/new')return {sessionId:'origin-session'};
+  if(method==='session/resume'){
+   if(!resume)throw Error('session is gone');
+   return {sessionId:params.sessionId};
+  }
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Origin reply'}}}});
+  return {stopReason:'end_turn'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'First',mode:'followUp'})).status,202);
+  const first=await t.waitForIdleRuntime();
+  assert.equal(first.lastRun?.status,'completed');
+  assert.equal(first.lastRun?.sessionOrigin,'new');
+  const firstPrompt=t.fake.records[0].rpcs.find(r=>r.method==='session/prompt')!.params.prompt[0].text as string;
+  assert.equal(firstPrompt.includes('Conversation Handoff'),false);
+  await t.chat.commit(async tx=>{
+   await tx.appendEntry(t.chat.id,{kind:'bob.memory-status',data:{phase:'save-queued',text:'Hindsight — save queued'}});
+   await tx.appendEntry(t.chat.id,{kind:'bob.memory-status',data:{phase:'recall',count:1}});
+  },ctx);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Second',mode:'followUp'})).status,202);
+  const second=await t.waitForIdleRuntime();
+  assert.equal(second.lastRun?.sessionOrigin,'resumed');
+  assert.ok(t.fake.records.at(-1)!.rpcs.some(r=>r.method==='session/resume'));
+  const resumedPrompt=t.fake.records.at(-1)!.rpcs.find(r=>r.method==='session/prompt')!.params.prompt[0].text as string;
+  assert.equal(resumedPrompt.includes('Conversation Handoff'),false);
+  resume=false;
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Third',mode:'followUp'})).status,202);
+  const third=await t.waitForIdleRuntime();
+  assert.equal(third.lastRun?.status,'completed',third.lastRun?.error);
+  assert.equal(third.lastRun?.sessionOrigin,'recovered-from-handoff');
+  assert.ok(t.fake.records.at(-1)!.rpcs.some(r=>r.method==='session/resume'));
+  const recoveredPrompt=t.fake.records.at(-1)!.rpcs.find(r=>r.method==='session/prompt')!.params.prompt[0].text as string;
+  assert.match(recoveredPrompt,/User \[#\d+\]: First/);
+  assert.equal(recoveredPrompt.includes('session is gone'),false);
+  resume=true;
+  await t.chat.commit(async tx=>{
+   await tx.appendEntry(t.chat.id,{kind:'bob.user',data:{text:'Intervening chat message'},model:[{role:'user',content:'Intervening chat message',timestamp:Date.now()}]});
+   await tx.appendEntry(t.chat.id,{kind:'bob.memory-status',data:{phase:'recall',count:1}});
+  },ctx);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Fourth',mode:'followUp'})).status,202);
+  const fourth=await t.waitForIdleRuntime();
+  assert.equal(fourth.lastRun?.sessionOrigin,'recovered-from-handoff');
+  const fourthRpcs=t.fake.records.at(-1)!.rpcs;
+  assert.equal(fourthRpcs.some(r=>r.method==='session/resume'),false);
+  assert.match(fourthRpcs.find(r=>r.method==='session/prompt')!.params.prompt[0].text,/User \[#\d+\]: Intervening chat message/);
+  const origins=(await t.chat.entries({},20,undefined,ctx)).items.filter(e=>e.kind==='bob.runtime-assistant').map(e=>(e.data as {sessionOrigin?:string}).sessionOrigin);
+  assert.deepEqual(origins,['recovered-from-handoff','recovered-from-handoff','resumed','new']);
+  assert.equal(JSON.stringify(origins).includes('watermark'),false);
+  assert.equal(JSON.stringify(third.lastRun).includes('session is gone'),false);
+ }finally{await t.close();}
+});
+
+test('context counts stay bound to the verified model and are not reused after a model change',{timeout:15000},async()=>{
+ const options=[{value:'luna',name:'Luna'},{value:'astra',name:'Astra'}];
+ let current='luna';
+ let prompts=0;
+ const config=()=>[{id:'model',name:'Model',category:'model',type:'select',currentValue:current,options}];
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:true}}};
+  if(method==='session/new')return {sessionId:'model-session',configOptions:config()};
+  if(method==='session/resume')return {sessionId:params.sessionId,configOptions:config()};
+  if(method==='session/set_config_option'){current=params.value;return {configOptions:config()};}
+  if(method==='session/close')return {};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  prompts++;
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'usage_update',used:prompts*10,size:1000,cost:{amount:1,currency:'USD'}}}});
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ok'}}}});
+  return {stopReason:'end_turn'};
+ });
+ try{
+  assert.equal((await t.req('GET','/runtimes/omp/models')).status,200);
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp',modelId:'luna'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'First model',mode:'followUp'})).status,202);
+  const first=await t.waitForIdleRuntime();
+  assert.deepEqual(first.lastRun?.context,{used:10,size:1000,sessionId:'model-session',runtime:'omp',modelId:'luna'});
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp',modelId:'astra'})).status,200);
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Second model',mode:'followUp'})).status,202);
+  const second=await t.waitForIdleRuntime();
+  assert.equal(second.lastRun?.status,'completed',second.lastRun?.error);
+  assert.deepEqual(second.lastRun?.context,{used:20,size:1000,sessionId:'model-session',runtime:'omp',modelId:'astra'});
+  const stored=(await t.chat.entries({},20,undefined,ctx)).items.filter(e=>e.kind==='bob.runtime-assistant').map(e=>(e.data as {context?:{modelId?:string;used?:number}}).context);
+  assert.deepEqual(stored.map(item=>[item?.modelId,item?.used]),[['astra',20],['luna',10]]);
+  assert.equal(JSON.stringify(stored).includes('USD'),false);
+ }finally{await t.close();}
 });

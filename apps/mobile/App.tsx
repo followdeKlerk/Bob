@@ -1,5 +1,5 @@
 import {TurnActivityRow,TurnActivitySheet} from './components/turn-activity';
-import type {TurnActivity} from './turn-activity';
+import {cleanRuntimeProgress,type TurnActivity} from './turn-activity';
 import {useTurnTimeline} from './use-turn-timeline';
 import {MenuTheme,useMenuTheme} from './menu-theme';
 import {useSessionShell,type SessionShell,type SessionDestination} from './use-session-shell';
@@ -37,6 +37,7 @@ import {ChatMotionProvider} from './chat-motion';
 import {useTranscriptLayout,TranscriptGaps,TranscriptSeparator,entryTimestamp} from './transcript-layout';
 import {AppMotionProvider} from './app-motion';
 import {composerActivity} from './composer-activity';
+import {mascotStateFromPhase} from './agent-mascot';
 import {MotionSurface,PersistentMotionSurface} from './components/motion-surface';
 import {OverlayHost,useOverlayHost,useOverlayScope} from './components/overlay-host';
 import {MessageEntrance,MessageEntrances} from './components/message-entrance';
@@ -111,7 +112,7 @@ import {ModelPicker,type ModelChoice,type ModelOption} from './components/model-
 import {RuntimePicker,DEFAULT_CHAT_RUNTIMES,compactRuntimeLabel,type ChatRuntimeId,type ChatRuntimeOption,type ExternalRuntimeId,type ExternalRuntimeModelChoice,type RuntimeModelCatalog,type RuntimeThinkingOption} from './components/runtime-picker';
 import {linkToolResults} from './tool-results';
 import {useTranscriptLiveTools} from './transcript-live-tools';
-import {hasInlineChatContent,inputAttribution,isActiveSubagent,isContextResetEntry,memoryStatusText,learningStatusText,compactMemoryStatuses,isCompactActivityEntry,parseAgentExchange} from './chat-presentation';
+import {hasAcpOutcome,hasInlineChatContent,inputAttribution,isActiveSubagent,isContextResetEntry,memoryStatusText,learningStatusText,compactMemoryStatuses,isCompactActivityEntry,parseAgentExchange} from './chat-presentation';
 import {ChatExchangeMarker} from './components/chat-exchange-marker';
 import {AwaitingRepliesPill,type AwaitingReplyItem} from './components/awaiting-replies-pill';
 import {ToolContent} from './components/tool-content';
@@ -324,7 +325,7 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
     const optimistic=item.id<0?optimisticByLocalId?.get(item.id):undefined;
     const remoteArtifactIds=optimistic?(remoteArtifactIdsByChat?.get(optimistic.chat)??EMPTY_STRING_ARRAY):EMPTY_STRING_ARRAY;
     const turn=!item.liveResponse?byAnswer.get(item.id):undefined;
-    return <TranscriptRow item={item} turn={turn?.steps.length?turn:undefined} inActivity={ownedEntryIds.has(item.id)} onTurn={openTurn} dateLabel={display.dates.get(item.id)} isChild={isChild} backend={backend} backends={backends} active={active} screen={screen} navigationOpen={navigationOpen} actions={actions} drawingEditor={drawingEditor} ordinaryChat={ordinaryChat} inlineSurface={inlineSurface} scheduleJob={scheduleId?schedules?.[scheduleId]:undefined} optimistic={optimistic} remoteArtifactIds={remoteArtifactIds} results={recorded.results} messageEntrances={messageEntrances} actionsRef={actionsRef}/>;
+    return <TranscriptRow item={item} turn={turn&&(turn.steps.length||turn.plan||hasAcpOutcome(item))?turn:undefined} inActivity={ownedEntryIds.has(item.id)} onTurn={openTurn} dateLabel={display.dates.get(item.id)} isChild={isChild} backend={backend} backends={backends} active={active} screen={screen} navigationOpen={navigationOpen} actions={actions} drawingEditor={drawingEditor} ordinaryChat={ordinaryChat} inlineSurface={inlineSurface} scheduleJob={scheduleId?schedules?.[scheduleId]:undefined} optimistic={optimistic} remoteArtifactIds={remoteArtifactIds} results={recorded.results} messageEntrances={messageEntrances} actionsRef={actionsRef}/>;
   },[byAnswer,ownedEntryIds,openTurn,display.dates,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurfaceById,schedules,optimisticByLocalId,remoteArtifactIdsByChat,recorded.results,messageEntrances,actionsRef]);
   const contentContainerStyle=useMemo(()=>[styles.messages,{gap:0},!isChild?{paddingTop:16,paddingBottom:topClearance+12}:{paddingTop:footerClearance+16}],[styles.messages,isChild,footerClearance,topClearance]);
   const scrollIndicatorInsets=useMemo(()=>({top:isChild?0:topClearance,bottom:isChild?footerClearance:0}),[isChild,footerClearance,topClearance]);
@@ -1382,7 +1383,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const activeRuntime:ChatRuntimeId=runtimeChoice??chatRuntimeDoc?.runtime??'pi';
   const effectiveRuntimeModels:Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>={...(chatRuntimeDoc?.models??{}),...runtimeModels};
   const externalRuntimeRunning=chatRuntimeDoc?.activeRun?.status==='running';
-  const externalRuntimeProgress=externalRuntimeRunning?chatRuntimeDoc?.activeRun?.progress:undefined;
+  const externalRuntimeProgress=externalRuntimeRunning?cleanRuntimeProgress(chatRuntimeDoc?.activeRun?.progress):undefined;
   const busy = !!view?.docs['pi.live']?.run || externalRuntimeRunning || !!view?.work?.some(t=>t.kind==='bob.mcp-ui-action'&&!t.background);
   const showStop=busy&&!hasDraft;
   const waitingForAnswer=!!view?.docs['bob.questions']?.pending&&!outgoing.some(item=>item.scope===scope&&item.message.questionId===view.docs['bob.questions'].pending.id&&(!item.rejected||item.admitted));
@@ -1391,7 +1392,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const linkedTranscript=(snapshot:Snapshot|undefined,page:typeof parentHistory.page,liveTools:ReturnType<typeof useTranscriptLiveTools>)=>{
     const entries=page?Array.from(new Map([...(page.items as Entry[]),...(snapshot?.entries??[])].map(entry=>[entry.id,entry])).values()).sort((a,b)=>a.id-b.id):snapshot?.entries??[];
     const linked=linkToolResults(entries,liveTools),anchors=surfaceAnchors(entries,liveTools),placement=replyOutputPlacement(entries,anchors),surfaceEntries=new Set(placement.surfaces.values());
-    return {...linked,rawEntries:entries,historyWindows:[page?.items??[],snapshot?.entries??[]],entries:compactMemoryStatuses((linked.entries as Entry[]).filter(entry=>entry.kind!=='pi.system'&&(hasInlineChatContent(entry)||surfaceEntries.has(entry.id)))).reverse(),surfaceAnchors:placement.surfaces,originalSurfaceAnchors:anchors,replyFiles:placement.files};
+    return {...linked,rawEntries:entries,historyWindows:[page?.items??[],snapshot?.entries??[]],entries:compactMemoryStatuses((linked.entries as Entry[]).filter(entry=>entry.kind!=='pi.system'&&(hasInlineChatContent(entry)||hasAcpOutcome(entry)||surfaceEntries.has(entry.id)))).reverse(),surfaceAnchors:placement.surfaces,originalSurfaceAnchors:anchors,replyFiles:placement.files};
   };
   const parentLinked=useMemo(()=>{
     const linked=linkedTranscript(view,parentHistory.page,parentLiveTools);
@@ -1563,7 +1564,11 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       if(!latest.admitted&&!latest.uncertain)return undefined;
       return latest;
     };
-    const applyConfirmedAdmission=async(latest:OutgoingMessage,admission:{status:string;entry?:number},source='workstation')=>{
+    const applyConfirmedAdmission=async(latest:OutgoingMessage,admission:{status:string;entry?:number;reason?:string},source='workstation')=>{
+      if(admission.status==='unanswered'&&admission.reason==='aborted'&&admission.entry===undefined){
+        await outbox.remove(latest.id);await backgroundOutbox?.remove(latest.id);
+        finish('The queued message was cancelled. Nothing was resent.');return;
+      }
       await outbox.update(latest.id,{
         admitted:true,
         uncertain:false,
@@ -1718,6 +1723,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               agentName={chatAgentName}
               contextLabel={chatContextLabel}
               photo={chatIdentity?.photo}
+              mascot={chatIdentity?.mascot}
+              mascotState={mascotStateFromPhase(pebbleActivity.phase)}
               bob={chatIdentity?chatIdentity.builtin===true:true}
               visible={screen==='Chat'}
               accessibilityHidden={composerRecoveryVisible}
@@ -1815,7 +1822,11 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       {<AgentsScreen topInset={Platform.OS==='android'?insets.top:0} updateIndicator={updateIndicator} scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} agy={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('agy-usage','GET',undefined,backend,signal)}:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} messageSearch={backend?{backendId:backend.backendId,scope:backend.backendId+'\0'+backend.endpoint,requestHistory:(path,signal)=>requestBackend(path,'GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} agentProfiles={backend?{scopeKey:backend.backendId+'\0'+backend.endpoint+(backend.deviceId?'\0'+backend.deviceId:''),cacheScope:{backendId:backend.backendId,endpoint:backend.endpoint,pairedIdentity:backend.deviceId},request:(path,method,body)=>requestBackend(path,method,body,backend),onStart:(id,receipt)=>{shell.registerNewSession(backend,id,receipt);setChat(id);showChat();},onNewBob:()=>run(newChat)}:undefined} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} onOpenPalette={openPalette} status={childStatus} loading={agentOverview.loading} hydrating={agentOverview.hydrating} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
       <CommandPalette open={active&&paletteOpen} initialQuery={paletteQuery} context={{hasBackend:!!backend,hasChat:!!chat,readOnly,ordinaryChat,terminalSupported,terminalDisabledReason,skillsAllowed,currentScreen:screen==='Tools'?(toolsPage==='connections'?'MCP':toolsPage==='skills'?'Skills':'Tools'):screen}} onClose={()=>setPaletteOpen(false)} onSelect={selectPaletteAction}/>
       <MessageSearchSheet open={messageSearchOpen} scope={scope} conversationTitle={listedChat?.meta?.title} entries={parentDisplay.entries} hasOlder={!!parentHistory.page?.next} loadingOlder={parentHistory.loading} historyError={parentHistory.error} onLoadOlder={()=>run(parentHistory.load)} onJump={match=>{showChat();parentFollow.jumpTo(()=>resolveMessageSearchMatchIndex(parentDisplayEntriesRef.current,match));}} onClose={()=>setMessageSearchScope(undefined)}/>
-      <WorkQueueSheet open={workQueueOpen} workstation={backend?workstationLabel(backend,backends):undefined} conversationTitle={listedChat?.meta?.title} snapshot={workSnapshot} contextUsage={contextUsage} ordinaryChat={ordinaryChat} deliveryChecks={deliveryChecks} onCheckDelivery={item=>{void checkDeliveryFromQueue(item);}} onRetryOutgoing={retryOutgoingFromQueue} onStop={tree=>run(()=>stop(tree))} onInspectHelper={ordinaryChat?inspectHelperFromQueue:undefined} onClose={()=>setWorkQueueScope(undefined)}/>
+      <WorkQueueSheet open={workQueueOpen} workstation={backend?workstationLabel(backend,backends):undefined} conversationTitle={listedChat?.meta?.title} snapshot={workSnapshot} contextUsage={contextUsage} ordinaryChat={ordinaryChat} deliveryChecks={deliveryChecks} onCheckDelivery={item=>{void checkDeliveryFromQueue(item);}} onRetryOutgoing={retryOutgoingFromQueue} onStop={tree=>run(()=>stop(tree))} onInspectHelper={ordinaryChat?inspectHelperFromQueue:undefined} onClose={()=>setWorkQueueScope(undefined)} followUpAccess={backend?.deviceId&&chat&&scope&&!listedChat?.meta?.trashed&&!listedChat?.owner?{
+        scope:JSON.stringify([scope,backend.endpoint,backend.deviceId]),backendId:backend.backendId,conversationId:chat,
+        request:(method,id)=>requestBackend(`chats/${chat}/follow-up-queue${id?`/${id}`:''}`,method,undefined,backend,undefined,backend.deviceId),
+        onCancelled:id=>{const item=outbox.items.find(item=>item.scope===scope&&item.id===id&&item.message.mode==='followUp');if(item)void (async()=>{await outbox.remove(id);await backgroundOutbox?.remove(id);})().catch(()=>{});},
+      }:undefined}/>
       <TerminalScreen key={'terminal:'+scope} visible={active&&screen==='Terminal'} bottomInset={Math.max(0,keyboardInset-insets.bottom)} target={backend&&chat?{backendId:backend.backendId,conversationId:chat,title:listedChat?.meta?.title??'Current conversation'}:undefined} workstation={backend?workstationLabel(backend,backends):undefined} allowed={ordinaryChat&&!listedChat?.meta?.trashed&&!listedChat?.owner} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)}/>
       {composerRecoveryVisible&&<ComposerStatusRecovery notices={composerNotices} top={insets.top} bottom={Math.max(0,keyboardInset-insets.bottom)} onClose={()=>{if(composerRecoveryOwner.current===composerRecovery)closeComposerRecovery();}} retry={draftError?{label:draftError==='load'?'Retry loading draft':'Retry saving draft',onPress:()=>{
         if(!recoveryVisible.current||composerRecoveryOwner.current!==composerRecovery||composerRecovery?.visit!==draftVisit.current||!isVisible())return;
@@ -2045,6 +2056,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
                 current={activeRuntime}
                 agentName={optionsAgentName}
                 agentPhoto={chatIdentity?.photo}
+                agentMascot={chatIdentity?.mascot}
                 agentBob={chatIdentity?chatIdentity.builtin===true:true}
                 subtitle={optionsSubtitle}
                 modelLabel={optionsModelLabel}

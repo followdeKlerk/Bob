@@ -20,12 +20,26 @@ function duration(activity:TurnActivity,now?:number){
 }
 const countLabel=(count:number)=>count>0?`${count} ${count===1?'step':'steps'}`:undefined;
 
+const isMetadataStep=(step:TurnStep):boolean=>/:status:(?:session|context|rollover)$/.test(step.id);
+
+function formatStepHeadline(step:TurnStep):string{
+ if(step.kind==='reasoning')return step.subtitle?`Thinking · ${step.subtitle}`:'Thinking…';
+ if(step.subtitle&&!step.text.endsWith(step.subtitle))return `${step.text} · ${step.subtitle}`;
+ return step.text;
+}
+
 function liveHeadline(activity:TurnActivity):string{
  if(activity.label)return activity.label;
- const activeStep=[...activity.steps].reverse().find(s=>s.status==='running')??activity.steps.at(-1);
- if(!activeStep)return 'Working…';
- if(activeStep.subtitle&&!activeStep.text.endsWith(activeStep.subtitle))return `${activeStep.text} · ${activeStep.subtitle}`;
- return activeStep.text;
+ const steps=activity.steps.filter(step=>!isMetadataStep(step));
+ const activeAction=[...steps].reverse().find(s=>s.kind!=='reasoning'&&s.status==='running');
+ if(activeAction)return formatStepHeadline(activeAction);
+ const activePlan=activity.plan?.entries.find(item=>item.status==='in_progress');
+ if(activePlan)return activePlan.text;
+ const activeReasoning=[...steps].reverse().find(s=>s.kind==='reasoning'&&s.status==='running');
+ if(activeReasoning)return formatStepHeadline(activeReasoning);
+ const last=steps.at(-1);
+ if(last)return formatStepHeadline(last);
+ return 'Working…';
 }
 
 /** No clock in transcript rows: only the open timeline owns a live timer. */
@@ -71,6 +85,7 @@ const Step=memo(function Step({step,last,onExpand}:{step:TurnStep;last:boolean;o
 function Timeline({activity}:{activity:TurnActivity}){
  const {colors,scheme}=useMenuTheme(),motion=useAppMotion();
  const [now,setNow]=useState(Date.now),[foreground,setForeground]=useState(AppState.currentState==='active');
+ const [planExpanded,setPlanExpanded]=useState(false);
  const list=useRef<FlatList<TurnStep>>(null),following=useRef(activity.running),dragging=useRef(false),[behind,setBehind]=useState(false);
  const metrics=useRef({height:0,viewport:0,offset:0});
  const updateBehind=()=>{const {height,viewport,offset}=metrics.current;if(viewport>0)setBehind(height-offset-viewport>48);};
@@ -92,14 +107,29 @@ function Timeline({activity}:{activity:TurnActivity}){
   updateBehind();
  };
  const pause=()=>{following.current=false;};
+ const plan=activity.plan;
+ const planDone=plan?.entries.filter(item=>item.status==='completed').length;
  return <View style={styles.timeline}>
   <View style={styles.meta}>
    {activity.running&&<View testID="turn-activity-live" style={[styles.liveDot,{backgroundColor:activityTones[scheme].done.ink}]}/>}
-   <Text typography="ui" testID="turn-activity-meta" style={[styles.caption,{color:colors.muted}]}>{[activity.running?'In progress':activity.label||'Finished',elapsed,countLabel(actionStepCount(activity.steps)),activity.partial?'Partial activity':undefined].filter(Boolean).join(' · ')}</Text>
+   <Text typography="ui" testID="turn-activity-meta" style={[styles.caption,{color:colors.muted}]}>{[activity.running?'In progress':activity.label||'Finished',activity.sessionOrigin==='new'?'New session':activity.sessionOrigin==='recovered-from-handoff'?'Recovered from handoff':undefined,activity.contextCaption,elapsed,countLabel(actionStepCount(activity.steps)),activity.partial?'Partial activity':undefined].filter(Boolean).join(' · ')}</Text>
   </View>
+  {plan&&<Pressable accessibilityRole="button" accessibilityLabel={planExpanded?'Hide agent plan':'Show agent plan'} accessibilityState={{expanded:planExpanded}}
+   onPress={()=>{if(!planExpanded){pause();list.current?.scrollToOffset({offset:0,animated:false});}setPlanExpanded(v=>!v);}} style={styles.planToggle}>
+   <Text typography="ui" style={[styles.toolText,{color:colors.foreground}]}>{`Agent plan · ${planDone}/${plan.entries.length} done${plan.truncated?' (shown)':''}`}</Text>
+   {planExpanded?<ChevronDown size={16} color={colors.muted}/>:<ChevronRight size={16} color={colors.muted}/>}
+  </Pressable>}
   <FlatList ref={list} testID="turn-activity-list" data={activity.steps} keyExtractor={step=>step.id} initialNumToRender={20} maxToRenderPerBatch={20} style={styles.list} contentContainerStyle={styles.listContent}
    renderItem={({item,index})=><Step step={item} last={index===activity.steps.length-1} onExpand={pause}/>}
-   ListEmptyComponent={<Text style={[styles.toolText,{color:colors.muted}]}>No public activity steps available.</Text>}
+   ListHeaderComponent={plan&&planExpanded?<View style={styles.planRows}>
+    {!activity.running&&<Text typography="ui" style={[styles.caption,{color:colors.muted}]}>Last reported plan</Text>}
+    {plan.entries.map((item,index)=><View key={index} style={styles.planItem}>
+     <Text style={[styles.toolText,{color:colors.foreground}]}>{item.text}</Text>
+     <Text typography="ui" style={[styles.caption,{color:colors.muted}]}>{item.status==='completed'?'Done':item.status==='in_progress'?'In progress':'Pending'}</Text>
+    </View>)}
+    {plan.truncated&&<Text typography="ui" style={[styles.caption,{color:colors.muted}]}>Showing the first 20 items.</Text>}
+   </View>:undefined}
+   ListEmptyComponent={!planExpanded||!plan?<Text style={[styles.toolText,{color:colors.muted}]}>No public activity steps available.</Text>:undefined}
    onScrollBeginDrag={()=>{dragging.current=true;following.current=false;}}
    onScrollEndDrag={()=>{dragging.current=false;}} onMomentumScrollBegin={()=>{dragging.current=true;}} onMomentumScrollEnd={event=>{scroll(event);dragging.current=false;}}
    onScroll={scroll} scrollEventThrottle={100}
@@ -142,6 +172,7 @@ const styles=StyleSheet.create({
  close:{minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},
  timeline:{flex:1,minHeight:0},meta:{flexDirection:'row',alignItems:'center',gap:8,paddingHorizontal:20,paddingTop:4,paddingBottom:16},
  caption:{fontSize:13,flexShrink:1},list:{flex:1},listContent:{paddingHorizontal:20,paddingBottom:24},
+ planToggle:{minHeight:48,paddingHorizontal:20,flexDirection:'row',alignItems:'center',gap:8},planRows:{paddingBottom:16,gap:8},planItem:{gap:3},
  step:{flexDirection:'row',gap:12},rail:{width:20,alignItems:'center',paddingTop:5},
  ring:{width:10,height:10,borderRadius:5,borderWidth:2,marginTop:2},connector:{width:1,flex:1,marginTop:6,marginBottom:5},
  stepBody:{flex:1,minWidth:0,paddingBottom:20,gap:4},updateText:{fontSize:16},toolText:{fontSize:14,fontWeight:'500',flexShrink:1},subtitle:{fontSize:13,flexShrink:1},

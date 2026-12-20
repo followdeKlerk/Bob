@@ -124,6 +124,12 @@ export function hasInlineChatContent(entry:ToolEntry):boolean {
  return hasVisibleChatContent(entry)||!!entry.model?.some(message=>message.role==='toolResult'||
   Array.isArray(message.content)&&message.content.some(block=>block?.type==='toolCall'));
 }
+// Some terminal ACP outcomes have no assistant prose to put in a bubble.
+export function hasAcpOutcome(entry:ToolEntry):boolean {
+ if(entry.kind!=='bob.runtime-assistant'||!entry.data||typeof entry.data!=='object')return false;
+ const {runId,status}=entry.data as {runId?:unknown;status?:unknown};
+ return typeof runId==='string'&&(status==='partial'||status==='refused');
+}
 /** Avoid briefly painting the same pre-tool reply in both the live header and
  * its recorded row. Match real call IDs, never text or tool names. */
 export function isRecordedToolGeneration(entries:ToolEntry[],content:unknown):boolean {

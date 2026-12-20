@@ -15,7 +15,8 @@ import {DelegationChild} from '../src/delegation.js';
 import {Subagents} from '../src/subagents.js';
 import {SessionUI} from '../src/session-controls.js';
 import {RetiredChat} from '../src/retired-chat-profile.js';
-import {helperPortraits,uniqueRoleAvatar,MAX_HELPER_PHOTO_CHARS} from '../src/helper-portraits.js';
+import {helperPortraits,uniqueRoleAvatar,uniqueRoleMascot,MAX_HELPER_PHOTO_CHARS} from '../src/helper-portraits.js';
+import type {AgentMascot} from '../src/agent-mascot.js';
 import {serve} from '../src/server.js';
 
 // Generated test pixels only; no owner picture is read, logged or embedded.
@@ -25,7 +26,9 @@ function picture(pixel:number){
  return 'data:image/png;base64,'+Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',deflateSync(Buffer.from([0,pixel,80,120,255]))),chunk('IEND',Buffer.alloc(0))]).toString('base64');
 }
 const photo=picture(30),otherPhoto=picture(90);
-function profile(id:string,name:string,photo?:string):AgentProfile{return {id,name,...(photo?{photo}:{}),purpose:'private purpose',instructions:'PRIVATE INSTRUCTIONS',route:{provider:'private',model:'private-model'},wisp:{variant:'classic',palette:'neutral'},revision:1,archived:false,updatedAt:1};}
+const mascotA:AgentMascot={body:'bot',eyes:'visor',hat:'antenna',palette:'cobalt'};
+const mascotB:AgentMascot={body:'ghost',eyes:'sleepy',hat:'crown',palette:'plum'};
+function profile(id:string,name:string,photo?:string,mascot?:AgentMascot):AgentProfile{return {id,name,...(photo?{photo}:{}),...(mascot?{mascot}:{}),purpose:'private purpose',instructions:'PRIVATE INSTRUCTIONS',route:{provider:'private',model:'private-model'},wisp:{variant:'classic',palette:'neutral'},revision:1,archived:false,updatedAt:1};}
 const held=defineTask<null,{phase:'hold'},null>({name:'test.helper-portraits',version:1,initial:()=>({phase:'hold'}),phases:{hold:async()=>{throw Error('Projection must not schedule');}}});
 async function fixture(){
  const dir=mkdtempSync(join(tmpdir(),'bob-helper-portraits-')),state=new State(dir),runtime=await openRuntime(state,undefined,undefined,{resume:false}),h=runtime.harness;
@@ -51,6 +54,11 @@ test('canonical role matching is deliberately narrow and duplicates fail closed'
  assert.equal(uniqueRoleAvatar('worker',[p,{...p,id:'b',name:'WORKER',photo:undefined}]),undefined);
  assert.equal(uniqueRoleAvatar('worker',[p,{...p,id:'b',archived:true}]),photo);
  assert.equal(uniqueRoleAvatar('worker',[{...p,archived:true}]),undefined);
+ const pm=profile('m','Worker',undefined,mascotA);
+ assert.deepEqual(uniqueRoleMascot('worker',[pm]),mascotA);
+ assert.deepEqual(uniqueRoleMascot('WORKER',[pm]),mascotA);
+ assert.equal(uniqueRoleMascot('worker',[pm,{...pm,id:'b',name:'WORKER',mascot:undefined}]),undefined);
+ assert.deepEqual(uniqueRoleMascot('worker',[pm,{...pm,id:'b',archived:true}]),mascotA);
  assert.equal(MAX_HELPER_PHOTO_CHARS,853432);
 });
 
@@ -126,4 +134,30 @@ test('verified saved dispatch uses immutable start photo and never borrows a rol
    assert.deepEqual(final.view.docs['bob.helper-portraits'],[]);
   }finally{clearTimeout(timeout);controller.abort();}
  }finally{if(app)await app.close();else await f.runtime.close();f.state.close();rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('helperPortraits propagates mascot from AgentStartSnapshot and uniqueRoleMascot fallback',{timeout:30000},async()=>{
+ const f=await fixture();try{
+  await f.h.commit(async tx=>{
+   const book=await tx.doc(AgentProfiles,f.runtime.library.id);
+   book.profiles.worker=profile('worker','Worker',undefined,mascotA);
+  },ctx);
+  // Role-based helper picks up mascot via uniqueRoleMascot fallback.
+  const roleChild=await f.child('delegate-1','worker');
+  assert.deepEqual(await f.read(),[{name:'delegate-1',conversationId:roleChild.id,status:'working',mascot:mascotA}]);
+  // Saved dispatch uses immutable AgentStartSnapshot mascot (not live catalogue).
+  const anchor=await f.root.commit(tx=>tx.createTask(AgentRunAnchor,null,{ownership:{kind:'conversation'},background:true}),ctx);
+  const savedChild=await f.h.createConversation({ownership:{kind:'task',taskId:anchor}},ctx);
+  await savedChild.commit(async tx=>{
+   (await tx.doc(AgentStartSnapshot,savedChild.id)).profile=profile('saved-1','Worker',undefined,mascotB);
+   const taskId=await tx.createTask(held,null,{ownership:{kind:'conversation'},background:true});
+   (await tx.doc(LiveDoc,savedChild.id)).run={taskId,inputs:[],turns:0};
+  },ctx);
+  await f.h.commit(async tx=>{
+   (await tx.doc(AgentRunLedger,f.root.id)).root={conversation:f.root.id,task:anchor,epoch:1,request:'fixture',expires:Date.now()+10000,maxActive:4,maxDispatches:4,revoked:false,edges:{one:{parent:f.root.id,parentTask:anchor,profile:'saved-1',depth:1,ancestry:[],status:'attached',child:savedChild.id,anchor}}};
+  },ctx);
+  const portraits=await f.read();
+  assert.deepEqual(portraits.find(p=>p.conversationId===savedChild.id)?.mascot,mascotB);
+  assert.deepEqual(portraits.find(p=>p.conversationId===roleChild.id)?.mascot,mascotA);
+ }finally{await f.close();}
 });

@@ -97,6 +97,14 @@ test('queued server admissions without an entry are polled conservatively, never
  jest.advanceTimersByTime(4000);await delivery.drain();expect(io.request).toHaveBeenCalledTimes(3);expect(io.watch).toHaveBeenCalledTimes(1);
  expect(io.request.mock.calls.filter(call=>call[1]==='POST')).toHaveLength(1);expect(outgoingLabel(box.items[0])).toBe('Queued');
 });
+test('a withdrawn native submission clears the pending bubble without reposting',async()=>{
+ const box=new MessageOutbox();await box.ready;await box.add({...item(),foregroundDeviceId:'old',admitted:true});
+ const io=port();io.request.mockResolvedValue({admission:{status:'unanswered',reason:'aborted'}});
+ await new OutboxDelivery(box,io).drain();
+ expect(box.items).toEqual([]);
+ expect(io.request.mock.calls.map(call=>call[1])).toEqual(['GET']);
+ expect(io.watch).not.toHaveBeenCalled();
+});
 test('a later receipt authorization error cannot relabel an already admitted message as Not sent',async()=>{
  const box=new MessageOutbox();await box.ready;await box.add({...item(),foregroundDeviceId:'old',admitted:true});const io=port();io.request.mockRejectedValue(Object.assign(Error('Pair again'),{httpStatus:401}));
  await new OutboxDelivery(box,io).drain();expect(outgoingLabel(box.items[0])).toBe('Queued');expect(box.items[0].lastError).toBe('Pair again');expect(io.request.mock.calls.some(call=>call[1]==='POST')).toBe(false);

@@ -123,3 +123,17 @@ test('session teardown aborts work without shutting down the shared listener',{t
   assert.equal((await post(replacement,{id:2,method:'tools/list'})).status,200);
  }finally{await bridge.close();}
 });
+
+test('slow resume that still lists tools after limit is treated as attached, not dropped',{timeout:5000},async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
+ const bridge=createLocalMcpBridge({tools,callTool:async()=>'ok'});
+ try{
+  const session=await bridge.registerChat(1);
+  const [server]=session.servers;
+  const startedAt=Date.now();
+  t.mock.timers.tick(6000);
+  assert.equal((await post(server,{id:1,method:'tools/list'})).status,200);
+  assert.equal(session.listedWithin(startedAt,5000),true);
+  assert.equal(session.dropped(startedAt,5000),false);
+ }finally{await bridge.close();}
+});

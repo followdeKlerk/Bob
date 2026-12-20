@@ -24,3 +24,18 @@ export function historyPage(entries:readonly EntryRecord[],query=''){
  }
  return {items,consumed};
 }
+
+/** One stored entry from the active context only. Ids at or before the latest reset are absent, with no body. */
+export function currentContextEntry(entries:readonly EntryRecord[],entryId:number){
+ if(!Number.isSafeInteger(entryId)||entryId<1)return undefined;
+ let resetId:number|undefined;
+ for(const entry of entries){
+  if(entry.kind!=='pi.reset')continue;
+  const id=Number(entry.id);
+  if(Number.isSafeInteger(id)&&(resetId===undefined||id>resetId))resetId=id;
+ }
+ if(resetId!==undefined&&entryId<=resetId)return undefined;
+ const match=entries.find(entry=>Number(entry.id)===entryId);
+ if(!match||match.kind==='pi.reset')return undefined;
+ return historyPage([match]).items[0];
+}

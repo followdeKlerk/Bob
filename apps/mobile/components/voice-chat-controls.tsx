@@ -7,6 +7,7 @@ import {Button} from './ui/button';
 import {Text} from './app-text';
 import {useTheme} from '../theme';
 import type {AgentIdentity} from '../agent-photo';
+import {mascotStateFromPhase} from '../agent-mascot';
 import type {VoiceChatSession,VoiceChatState} from '../voice-chat';
 import {useSpeechOptions} from './speech-options';
 import {VoiceWaveform,type WaveformMode} from './voice-waveform';
@@ -109,7 +110,7 @@ function LivingAvatarHalo({phase,identity,scope}:{phase:VoiceChatState['phase'];
   <Animated.View style={{position:'absolute',width:84,height:84,borderRadius:42,backgroundColor:ringColor,opacity:outerOpacity,transform:[{scale:outerScale}]}}/>
   <Animated.View style={{position:'absolute',width:74,height:74,borderRadius:37,borderWidth:2,borderColor:ringColor,opacity:midOpacity,transform:[{scale:midScale}]}}/>
   <View style={{width:64,height:64,borderRadius:32,alignItems:'center',justifyContent:'center',overflow:'hidden'}}>
-   <PebbleBob active={listening||speaking||thinking} phase={bobPhase} scope={`voice-stage:${scope??'chat'}`} photo={identity?.photo} bob={identity?identity.builtin===true:true} size={64}/>
+   <PebbleBob active={listening||speaking||thinking} phase={bobPhase} scope={`voice-stage:${scope??'chat'}`} photo={identity?.photo} mascot={identity?.mascot} mascotState={mascotStateFromPhase(phase)} bob={identity?identity.builtin===true:true} size={64}/>
   </View>
   <View testID="voice-chat-state-icon" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{position:'absolute',right:8,bottom:8,width:28,height:28,borderRadius:14,borderWidth:listening?2:1,borderColor:listening?ringColor:colors.border,backgroundColor:colors.background,alignItems:'center',justifyContent:'center'}}>
    <StatusIcon size={15} color={listening?ringColor:colors.accent}/>

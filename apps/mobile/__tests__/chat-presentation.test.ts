@@ -1,5 +1,14 @@
-import {hasVisibleChatContent,hasInlineChatContent,isRecordedToolGeneration,inputAttribution,isActiveSubagent,memoryStatusText,compactMemoryStatuses,isCompactActivityEntry,chatEntryGap} from '../chat-presentation';
+import {hasVisibleChatContent,hasInlineChatContent,hasAcpOutcome,isRecordedToolGeneration,inputAttribution,isActiveSubagent,memoryStatusText,compactMemoryStatuses,isCompactActivityEntry,chatEntryGap} from '../chat-presentation';
 import type {ToolEntry} from '../tool-results';
+
+test('textless ACP terminal entries merit an Activity row but not an empty chat bubble',()=>{
+ for(const status of ['partial','refused']){
+  const entry={id:1,kind:'bob.runtime-assistant',data:{runId:'acp-run',status},model:[{role:'assistant',content:[]}]};
+  expect(hasAcpOutcome(entry)).toBe(true);
+  expect(hasInlineChatContent(entry)).toBe(false);
+  expect(hasAcpOutcome({...entry,kind:'pi.assistant'})).toBe(false);
+ }
+});
 test('owner attribution requires owner entry metadata, never role or report-looking text',()=>{
  const content='[subagent Audit helper answered, no reply needed] report';
  expect(inputAttribution({id:1,kind:'bob.user',data:{text:content}})).toEqual({owner:true});

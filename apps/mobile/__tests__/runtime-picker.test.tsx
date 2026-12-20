@@ -151,4 +151,35 @@ test('agent options mode switches runtime inline, opens model picker and work qu
  expect(onRetryModels).toHaveBeenCalledTimes(1);
 
  await act(async()=>{tree.unmount();});
-});
+ });
+
+ test('hides manual compact for OMP, keeps Pi compact, and does not describe AGY rotation as Pi summarization',async()=>{
+ const render=async(current:'pi'|'omp'|'agy')=>{
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{
+  tree=Renderer.create(
+   <RuntimePicker
+    visible
+    runtimes={DEFAULT_CHAT_RUNTIMES}
+    current={current}
+    onOpenWorkQueue={()=>{}}
+    onCompactContext={async()=>{}}
+    onResetContext={async()=>{}}
+    onClose={()=>{}}
+    onApply={async()=>{}}
+   />,
+  );
+ });
+ return tree;
+ };
+ const pi=await render('pi');
+ expect(findButton(pi,'Compact context')).toBeTruthy();
+ const omp=await render('omp');
+ expect(omp.root.findAll(n=>n.props.accessibilityLabel==='Compact context'||n.props.accessibilityLabel==='Rotate AGY session')).toHaveLength(0);
+ const agy=await render('agy');
+ expect(findButton(agy,'Rotate AGY session').props.accessibilityLabel).toBe('Rotate AGY session');
+ const agyText=agy.root.findAll(n=>typeof n.props.children==='string').map(n=>n.props.children).join(' ');
+ expect(agyText).toContain('fresh AGY session');
+ expect(agyText).not.toContain('Summarize earlier turns');
+ await act(async()=>{pi.unmount();omp.unmount();agy.unmount();});
+ });

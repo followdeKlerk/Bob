@@ -124,6 +124,31 @@ test.each(['light','dark'] as const)('%s MessageSearchSheet shows honest coverag
  }finally{await act(async()=>tree.unmount());}
 });
 
+test('workstation follow-ups require explicit load and cancellation confirmation, and reject mismatched receipts',async()=>{
+ const id='11111111-1111-4111-8111-111111111111';
+ const list={backendId:'b1',conversationId:7,items:[{requestId:id,text:'Waiting for the current turn'}],truncated:false};
+ const request=jest.fn().mockResolvedValueOnce(list).mockResolvedValueOnce({backendId:'b2',conversationId:7,status:'cancelled'}).mockResolvedValueOnce(list).mockResolvedValueOnce({backendId:'b1',conversationId:7,status:'cancelled'});
+ const onCancelled=jest.fn();
+ const snapshot=buildWorkQueueSnapshot({scope:'b1:7',entries:[],outgoing:[],activity:composerActivity({connection:'Connected',hasConversation:true}),busy:false,waitingForAnswer:false,ordinaryChat:true,agents:[]});
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<WorkQueueSheet open ordinaryChat snapshot={snapshot} onRetryOutgoing={jest.fn()} onStop={jest.fn()} onClose={jest.fn()} followUpAccess={{scope:'b1:7',backendId:'b1',conversationId:7,request,onCancelled}}/>);});
+ try{
+  expect(request).not.toHaveBeenCalled();
+  await act(async()=>button(tree.root,'Load queued follow-ups').props.onPress());
+  act(()=>button(tree.root,'Cancel queued follow-up: Waiting for the current turn').props.onPress());
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(async()=>button(tree.root,'Confirm cancellation').props.onPress());
+  expect(onCancelled).not.toHaveBeenCalled();
+  expect(allText(tree.root)).toContain('Cancellation could not be confirmed');
+  await act(async()=>button(tree.root,'Load queued follow-ups').props.onPress());
+  act(()=>button(tree.root,'Cancel queued follow-up: Waiting for the current turn').props.onPress());
+  await act(async()=>button(tree.root,'Confirm cancellation').props.onPress());
+  expect(onCancelled).toHaveBeenCalledWith(id);
+  expect(request.mock.calls).toEqual([['GET',undefined],['DELETE',id],['GET',undefined],['DELETE',id]]);
+  expect(allText(tree.root)).toContain('Follow-up cancelled.');
+ }finally{await act(async()=>tree.unmount());}
+});
+
 test('buildWorkQueueSnapshot and WorkQueueSheet separate local, uncertain and accepted items without mutating accepted/uncertain work',async()=>{
  const accepted=makeOutgoing({id:'11111111-1111-4111-8111-111111111111',scope:'b1:7',text:'Queued follow-up',mode:'followUp',admitted:true});
  const uncertain=makeOutgoing({id:'22222222-2222-4222-8222-222222222222',scope:'b1:7',text:'Ambiguous steer',mode:'steer',rejected:true,uncertain:true,foregroundDeviceId:'dev-1',lastError:'Timed out waiting for receipt'});

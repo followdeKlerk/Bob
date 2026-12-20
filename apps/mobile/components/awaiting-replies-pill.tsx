@@ -6,8 +6,11 @@ import {useChatPalette} from '../chat-theme';
 import {selectionHaptic} from '../haptics';
 import {useTheme} from '../theme';
 import {AgentAvatar} from './agent-avatar';
+import {mascotStateFromPhase,type AgentMascot} from '../agent-mascot';
 import {Text} from './app-text';
 import type {AgentPhotoLookup} from './chat-exchange-marker';
+
+export type AgentMascotLookup=(agentKey:string)=>AgentMascot|null|undefined;
 
 export type AwaitingReplyItem={
  deliveryId:string;
@@ -33,11 +36,13 @@ const STATE_LABEL:Record<AwaitingReplyItem['state'],string>={
 export const AwaitingRepliesPill=memo(function AwaitingRepliesPill({
  rows,
  photoFor,
+ mascotFor,
  onOpenConversation,
  onDismiss,
 }:{
  rows:readonly AwaitingReplyItem[];
  photoFor?:AgentPhotoLookup;
+ mascotFor?:AgentMascotLookup;
  onOpenConversation?:(conversationId:number)=>void;
  onDismiss?:()=>void;
 }){
@@ -101,7 +106,7 @@ export const AwaitingRepliesPill=memo(function AwaitingRepliesPill({
         }}
         style={({pressed})=>[styles.row,{backgroundColor:colors.surface,borderColor:colors.subtle},pressed&&styles.pressed]}
        >
-        <AgentAvatar photo={photoFor?.(row.agentKey)} bob={row.agentKey==='bob'} size={28}/>
+        <AgentAvatar photo={photoFor?.(row.agentKey)} mascot={mascotFor?.(row.agentKey)} mascotState={mascotStateFromPhase(row.state==='asked'?'waiting':row.state)} bob={row.agentKey==='bob'} size={28}/>
         <View style={styles.rowBody}>
          <Text typography="ui" numberOfLines={1} style={[styles.rowName,{color:colors.foreground}]}>{row.agentName}</Text>
          {!!subtitle&&<Text typography="ui" numberOfLines={2} style={[styles.rowPreview,{color:isFailed?colors.danger:colors.muted}]}>{subtitle}</Text>}

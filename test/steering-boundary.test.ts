@@ -39,6 +39,22 @@ test('HTTP steering joins the same native run after tool output; follow-up stays
   const first=await send('ORIGINAL','followUp');await entered[0]!.promise;
   const initial=(await runtime.harness.snapshot(LiveDoc,chat.id,ctx))!.run!;
   const steer=await send('STEERED','steer'),follow=await send('FOLLOWUP','followUp');
+  const cancelled=await send('CANCELLED_FOLLOWUP','followUp');
+  const queuePath=`chats/${id}/follow-up-queue`;
+  const other=state.pair(state.invite().token,'Other device');
+  const del=(requestId:string,credential=device.credential)=>fetch(base+`${queuePath}/${requestId}`,{method:'DELETE',headers:{...headers,authorization:`Bearer ${credential}`}});
+  assert.deepEqual((await call(queuePath)).items.map((item:any)=>item.requestId),[follow.requestId,cancelled.requestId]);
+  const otherList=await fetch(base+queuePath,{headers:{...headers,authorization:`Bearer ${other.credential}`}});
+  assert.deepEqual((await otherList.json() as any).items,[]);
+  assert.equal((await del(cancelled.requestId,other.credential)).status,404);
+  assert.equal((await del(steer.requestId)).status,409);
+  const withdrawn=await del(cancelled.requestId);assert.equal(withdrawn.status,200);
+  assert.equal((await withdrawn.json() as any).status,'cancelled');
+  assert.equal((await del(cancelled.requestId)).status,409);
+  assert.equal((await call(`chats/${id}/operations/${cancelled.requestId}`)).admission.reason,'aborted');
+  const replay=await call(`chats/${id}/messages`,{requestId:cancelled.requestId,text:'CANCELLED_FOLLOWUP',mode:'followUp',allowSubagents:false});
+  assert.equal(replay.id,cancelled.admission.id);assert.equal(replay.status,'unanswered');
+  assert.deepEqual((await call(queuePath)).items.map((item:any)=>item.requestId),[follow.requestId]);
   const queued=(await runtime.harness.snapshot(InboxDoc,chat.id,ctx))!.items;
   assert.deepEqual(queued.map(i=>({id:i.id,mode:i.mode})),[{id:steer.admission.id,mode:'steer'},{id:follow.admission.id,mode:'followUp'}]);
   release[0]!.resolve();await entered[1]!.promise;
@@ -58,6 +74,9 @@ test('HTTP steering joins the same native run after tool output; follow-up stays
   assert.ok(outcomes.every(o=>o.admission.status==='done'));
   assert.equal(outcomes[0].admission.answer,outcomes[1].admission.answer);
   assert.notEqual(outcomes[1].admission.answer,outcomes[2].admission.answer);
+  assert.equal((await del(follow.requestId)).status,409);
+  assert.deepEqual((await call(queuePath)).items,[]);
+  assert.ok(!JSON.stringify(seen).includes('CANCELLED_FOLLOWUP'));
   assert.equal(seen.length,4);assert.equal(seen[3].at(-1).role,'user');assert.equal(seen[3].at(-1).content,'FOLLOWUP');
  }finally{for(const r of release)r.resolve();await app.close();state.close();}
 });

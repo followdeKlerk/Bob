@@ -89,6 +89,11 @@ export class OutboxDelivery {
     }
     if(admission){
      if(typeof admission!=='object'||typeof admission.status!=='string'||(admission.entry!==undefined&&(!Number.isSafeInteger(admission.entry)||admission.entry<=0)))throw Error('Invalid delivery receipt');
+     if(admission.status==='unanswered'&&admission.reason==='aborted'&&admission.entry===undefined){
+      await this.box.remove(item.id);
+      await this.port.cleanup(item).catch(()=>{});
+      continue;
+     }
      await this.box.update(item.id,{admitted:true,uncertain:false,entry:admission.entry,attempts:0,retryAt:admission.entry===undefined?Date.now()+5000:undefined,retryAfterAt:undefined,lastError:undefined});
      await this.port.cleanup(item).catch(()=>{});
      if(!item.admitted)await this.port.watch(item,backend).catch(()=>{});

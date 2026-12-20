@@ -8,6 +8,7 @@ import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {serve} from '../src/server.js';
 import {AgentStartSnapshot} from '../src/agent-profile-start.js';
+import {sessionPresentation} from '../src/agent-overview.js';
 
 test('profile HTTP management and atomic device-scoped starts survive restart',{timeout:30000},async()=>{
  const dir=mkdtempSync(join(tmpdir(),'bob-profile-http-')),state=new State(dir);
@@ -170,5 +171,46 @@ test('agent-profiles conditional ifNoneMatch avoids resending unchanged photos a
   assert.notEqual(changed.body.etag,first.body.etag);
   assert.equal(changed.body.profiles.length,1);
   assert.equal(changed.body.profiles[0].name,'Reviewer');
+ }finally{await app.close();state.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('mascot snapshots into AgentStartSnapshot, projects in sessionPresentation and patches via bob-photo HTTP',{timeout:20000},async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'bob-profile-mascot-http-')),state=new State(dir),runtime=await openRuntime(state),app=await serve(state,{port:0,runtime});
+ try{
+  const device=state.pair(state.invite().token,'mascot-phone');
+  const base=`http://127.0.0.1:${(app.server.address() as {port:number}).port}/v1/`;
+  const call=async(path:string,method='GET',body?:unknown)=>{const r=await fetch(base+path,{method,headers:{authorization:`Bearer ${device.credential}`,'x-bob-backend':state.id,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,body:await r.json() as any};};
+  const agentMascot={body:'cat',eyes:'happy',hat:'beanie',palette:'terracotta'} as const;
+  const bobMascot={body:'sprout',eyes:'dots',hat:'leaf',palette:'sage'} as const;
+  const created=await call('agent-profiles','POST',{name:'Scout',purpose:'Explore',instructions:'Be curious',wisp:{variant:'classic',palette:'sage'},mascot:agentMascot});
+  assert.equal(created.status,201);
+  assert.deepEqual(created.body.profile.mascot,agentMascot);
+  const started=await call(`agent-profiles/${created.body.profile.id}/start`,'POST',{requestId:randomUUID()});
+  assert.equal(started.status,200);
+  const agentChatId=started.body.conversationId;
+  assert.deepEqual((await runtime.harness.snapshot(AgentStartSnapshot,agentChatId,ctx))?.profile?.mascot,agentMascot);
+  const agentPres=await sessionPresentation(runtime.harness,agentChatId,true,runtime.library.id);
+  assert.deepEqual(agentPres.mascot,agentMascot);
+  // Patch Bob's mascot without sending photo; reject empty patch.
+  assert.equal((await call('agent-profiles/bob-photo','PATCH',{expectedRevision:0})).status,400);
+  const patched=await call('agent-profiles/bob-photo','PATCH',{expectedRevision:0,mascot:bobMascot});
+  assert.equal(patched.status,200);
+  assert.deepEqual(patched.body.bobPhoto,{revision:1,photo:null,mascot:bobMascot});
+  // GET /v1/agent-profiles includes mascot on profiles and bobPhoto even without photos=1.
+  const listed=await call('agent-profiles?photos=0');
+  assert.equal(listed.status,200);
+  assert.deepEqual(listed.body.profiles[0].mascot,agentMascot);
+  assert.deepEqual(listed.body.bobPhoto,{revision:1,photo:null,mascot:bobMascot});
+  // Built-in Bob chat projects Bob's mascot in sessionPresentation.
+  const bobChat=await call('chats','POST',{title:'Hello Bob'});
+  assert.equal(bobChat.status,201);
+  const bobPres=await sessionPresentation(runtime.harness,bobChat.body.id,true,runtime.library.id);
+  assert.deepEqual(bobPres.mascot,bobMascot);
+  // Clear Bob's mascot via HTTP.
+  const cleared=await call('agent-profiles/bob-photo','PATCH',{expectedRevision:1,mascot:null});
+  assert.equal(cleared.status,200);
+  assert.deepEqual(cleared.body.bobPhoto,{revision:2,photo:null});
+  const bobPresAfter=await sessionPresentation(runtime.harness,bobChat.body.id,true,runtime.library.id);
+  assert.equal(bobPresAfter.mascot,undefined);
  }finally{await app.close();state.close();rmSync(dir,{recursive:true,force:true});}
 });

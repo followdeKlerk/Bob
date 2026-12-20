@@ -5,6 +5,7 @@ import {Check,ChevronDown,ChevronRight,ChevronUp} from 'lucide-react-native';
 import {MenuTheme,withMenuTheme} from '../menu-theme';
 import {menuRadii,themed,useTheme,useThemedValue} from '../theme';
 import {AgentAvatar} from './agent-avatar';
+import type {AgentMascot} from '../agent-mascot';
 import {Text} from './app-text';
 import {useModalTransition} from './modal-transition';
 import {useOverlayHost} from './overlay-host';
@@ -94,6 +95,7 @@ export type RuntimePickerProps={
  readOnly?:boolean;
  agentName?:string;
  agentPhoto?:string|null;
+ agentMascot?:AgentMascot|null;
  agentBob?:boolean;
  subtitle?:string;
  modelLabel?:string;
@@ -123,6 +125,7 @@ function RuntimePickerContent({
  readOnly=false,
  agentName,
  agentPhoto,
+ agentMascot,
  agentBob=true,
  subtitle,
  modelLabel,
@@ -203,7 +206,7 @@ function RuntimePickerContent({
   <AnimatedSafeAreaView testID="runtime-fullscreen" edges={['top','bottom','left','right']} style={[s.screen,transition.panel]}>
    {agentOptionsMode?(
     <View testID="agent-options-header" style={s.agentHeader}>
-     <AgentAvatar photo={agentPhoto} bob={agentBob} size={36}/>
+     <AgentAvatar photo={agentPhoto} mascot={agentMascot} bob={agentBob} size={36}/>
      <View style={s.agentHeaderText}>
       <Text typography="ui" numberOfLines={1} style={s.agentName}>{agentName||'Agent options'}</Text>
       {!!subtitle&&<Text typography="ui" numberOfLines={1} style={s.agentSubtitle}>{subtitle}</Text>}
@@ -380,21 +383,24 @@ function RuntimePickerContent({
        </View>
       )}
 
-      {agentOptionsMode&&!readOnly&&(onCompactContext||onResetContext)&&(
+      {agentOptionsMode&&!readOnly&&(onCompactContext||onResetContext)&&(()=>{
+       const compactKind=current==='omp'?'hidden':current==='agy'?'agy':'pi';
+       const showCompact=!!onCompactContext&&compactKind!=='hidden';
+       return (
        <View style={s.section}>
         <Text typography="ui" accessibilityRole="header" style={s.sectionLabel}>Context</Text>
         <View style={s.group}>
-         {onCompactContext&&(
+         {showCompact&&(
           <Pressable
            testID="agent-options-compact-row"
            accessibilityRole="button"
-           accessibilityLabel="Compact context"
+           accessibilityLabel={compactKind==='agy'?'Rotate AGY session':'Compact context'}
            accessibilityState={{disabled:busy||saving}}
            disabled={busy||saving}
            onPress={()=>{
             setSaving(true);
             setError('');
-            void onCompactContext()
+            void onCompactContext!()
              .then(()=>onClose())
              .catch(e=>setError(String(e?.message??e)))
              .finally(()=>setSaving(false));
@@ -402,8 +408,8 @@ function RuntimePickerContent({
            style={[s.settingRow,(busy||saving)&&{opacity:0.45}]}
           >
            <View style={s.rowText}>
-            <Text typography="ui" style={s.settingLabel}>Compact context</Text>
-            <Text typography="ui" numberOfLines={1} style={s.description}>Summarize earlier turns to free context</Text>
+            <Text typography="ui" style={s.settingLabel}>{compactKind==='agy'?'Rotate AGY session':'Compact context'}</Text>
+            <Text typography="ui" numberOfLines={2} style={s.description}>{compactKind==='agy'?'Start a fresh AGY session on the next message. This chat stays. Pi context is not compacted.':'Summarize earlier turns to free context'}</Text>
            </View>
            <ChevronRight size={16} color={colors.muted}/>
           </Pressable>
@@ -435,7 +441,7 @@ function RuntimePickerContent({
              ],
             );
            }}
-           style={[s.settingRow,onCompactContext&&s.rowDivider,(busy||saving)&&{opacity:0.45}]}
+           style={[s.settingRow,showCompact&&s.rowDivider,(busy||saving)&&{opacity:0.45}]}
           >
            <View style={s.rowText}>
             <Text typography="ui" style={s.settingLabel}>Clear context</Text>
@@ -446,7 +452,8 @@ function RuntimePickerContent({
          )}
         </View>
        </View>
-      )}
+       );
+      })()}
 
       {busy&&<Text typography="ui" style={s.caption}>Stop the active turn before switching runtime.</Text>}
       {!!error&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.error}>{error}</Text>}

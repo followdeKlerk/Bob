@@ -1,5 +1,6 @@
 // Native wisp motion is exercised by pebble-bob/agents-screen focused tests.
 jest.mock('../components/pebble-bob',()=>({PebbleBob:()=>null}));
+jest.mock('react-native-svg',()=>{const React=require('react');const comp=(name:string)=>(props:any)=>React.createElement(name,props,props.children);return{__esModule:true,default:comp('Svg'),Rect:comp('Rect')};});
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {AgentProfilesScreen} from '../components/agent-profiles-screen';
@@ -171,5 +172,77 @@ test('empty authenticated catalog offers retry and keeps workstation default exp
   act(()=>press(tree,'Saved model (openai) · saved-model'));act(()=>press(tree,'Agent thinking'));act(()=>press(tree,'High thinking'));
   act(()=>press(tree,'Agent thinking'));act(()=>press(tree,'Model default'));expect(screenText(tree)).toContain('Model default');
   act(()=>press(tree,'Agent model'));act(()=>press(tree,'Workstation default'));expect(control(tree,'Agent thinking').props.disabled).toBe(true);
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('creating and editing an agent with a pixel mascot supports preview states, shuffle and saving mascot payload',async()=>{
+ let savedProfile:any;
+ const request=jest.fn(async(path:string,method:string,body?:any)=>{
+  if(path==='agent-profiles?photos=1'&&method==='GET')return {profiles:savedProfile?[savedProfile]:[]};
+  if(path==='agent-profiles'&&method==='POST'){savedProfile={...body,id:'mascot-1',revision:1,archived:false,updatedAt:1};return {profile:savedProfile};}
+  if(path==='agent-profiles/mascot-1'&&method==='PATCH'){savedProfile={...savedProfile,...body.value,revision:2};return {profile:savedProfile};}
+  throw Error(`${method} ${path}`);
+ });
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="mascot-agent" request={request} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});
+ try{
+  act(()=>press(tree,'Create agent'));
+  act(()=>{input(tree,'Name','Pixel Pal');input(tree,'Purpose','Help with pixel art');});
+  act(()=>press(tree,'Pixel mascot'));
+  expect(tree.root.findByProps({testID:'mascot-customizer'})).toBeDefined();
+  // Switch preview state
+  act(()=>press(tree,'Preview state: Working'));
+  expect(control(tree,'Preview state: Working').props.accessibilityState.selected).toBe(true);
+  // Shuffle
+  act(()=>press(tree,'Shuffle mascot'));
+  // Pick explicit attributes
+  act(()=>press(tree,'Character: Bot'));
+  act(()=>press(tree,'Eyes: Visor'));
+  act(()=>press(tree,'Accessory: Crown'));
+  act(()=>press(tree,'Palette: Cobalt'));
+  await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenCalledWith('agent-profiles','POST',expect.objectContaining({
+   name:'Pixel Pal',
+   purpose:'Help with pixel art',
+   photo:null,
+   mascot:{body:'bot',eyes:'visor',hat:'crown',palette:'cobalt'},
+  }));
+  // Edit saved agent mascot
+  act(()=>press(tree,'Edit Pixel Pal'));
+  expect(tree.root.findByProps({testID:'mascot-customizer'})).toBeDefined();
+  act(()=>press(tree,'Character: Owl'));
+  act(()=>press(tree,'Palette: Ink'));
+  await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenCalledWith('agent-profiles/mascot-1','PATCH',{
+   expectedRevision:1,
+   value:expect.objectContaining({
+    photo:null,
+    mascot:{body:'owl',eyes:'visor',hat:'crown',palette:'ink'},
+   }),
+  });
+ }finally{await act(async()=>tree.unmount());}
+});
+
+test('Bob editor saves a custom pixel mascot via bob-photo PATCH',async()=>{
+ const request=jest.fn(async(path:string,method:string,body?:any)=>{
+  if(method==='GET')return {profiles:[],bobPhoto:{revision:5,photo:null,mascot:null}};
+  if(path==='agent-profiles/bob-photo'&&method==='PATCH')return {bobPhoto:{revision:6,photo:body.photo,mascot:body.mascot}};
+  throw Error(`${method} ${path}`);
+ });
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(wrap(<AgentProfilesScreen scopeKey="bob-mascot" request={request} onBack={()=>{}} onStart={()=>{}} onNewBob={()=>{}}/>));});
+ try{
+  act(()=>press(tree,'Edit Bob picture'));
+  act(()=>press(tree,'Pixel mascot'));
+  act(()=>press(tree,'Character: Ghost'));
+  act(()=>press(tree,'Eyes: Glasses'));
+  act(()=>press(tree,'Accessory: Wizard'));
+  act(()=>press(tree,'Palette: Plum'));
+  await act(async()=>press(tree,'Save'));
+  expect(request).toHaveBeenCalledWith('agent-profiles/bob-photo','PATCH',{
+   expectedRevision:5,
+   photo:null,
+   mascot:{body:'ghost',eyes:'glasses',hat:'wizard',palette:'plum'},
+  });
  }finally{await act(async()=>tree.unmount());}
 });

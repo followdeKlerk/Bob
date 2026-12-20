@@ -118,6 +118,27 @@ test('afterRun/yield does not duplicate a recorded answer; ambiguous overlaps fa
  expect(build([answer(),answer(18,12,42)]).byAnswer.size).toBe(0);
  expect(build([],undefined)).toEqual({byAnswer:new Map(),ownedEntryIds:new Set()});
 });
+test('ACP replying status takes over from completed reasoning and tool steps without runtime prefixes',()=>{
+ const live=buildTurnActivities([],new Map(),undefined,{
+  id:'agy-run',status:'running',startedAt:1700000000000,progress:'AGY replying…',
+  activity:[{id:1,kind:'reasoning',text:'Reasoning',status:'completed'},{id:2,kind:'tool',text:'Read index.ts',status:'completed'}],
+ }).live;
+ expect(live?.label).toBe('Replying…');
+ expect(live?.steps.map(step=>step.text)).toEqual(['Reasoning','Read index.ts']);
+ const omp=buildTurnActivities([],new Map(),undefined,{
+  id:'omp-run',status:'running',startedAt:1700000000000,progress:'OMP thinking…',
+ }).live;
+ expect(omp?.label).toBe('Thinking…');
+ const connecting=buildTurnActivities([],new Map(),undefined,{
+  id:'agy-connect',status:'running',startedAt:1700000000000,progress:'Connecting to AGY…',
+ }).live;
+ expect(connecting?.label).toBe('Connecting…');
+ const compacting=buildTurnActivities([],new Map(),undefined,{
+  id:'omp-compact',status:'running',startedAt:1700000000000,progress:'Oh My Pi is compacting context…',
+ }).live;
+ expect(compacting?.label).toBe('Compacting context…');
+});
+
 test('failure reasons map to accurate labels and status/reasoning steps do not inflate action counts',()=>{
  const failed=build([user(20),call(21,'new',50)],{runFailure:{first:20,taskId:50,reason:'model_error',detail:'PRIVATE'}}).live!;
  expect(failed).toMatchObject({id:'turn:first:20',taskId:50,running:false,label:'Failed'});
@@ -132,4 +153,55 @@ test('failure reasons map to accurate labels and status/reasoning steps do not i
  expect(retrying.steps.some(s=>s.id.endsWith(':status:generation'))).toBe(true);
  expect(retrying.steps.some(s=>s.id.endsWith(':status:compaction'))).toBe(true);
  expect(actionStepCount(retrying.steps)).toBe(2);
+});
+
+test('ACP context counts stay visible as a report and ignore malformed, foreign, or other-model counts',()=>{
+ const entry=(data:Record<string,unknown>)=>({id:31,kind:'bob.runtime-assistant',data:{runId:'run-ctx',runtime:'omp',status:'completed',startedAt:1700000000000,...data}} as ReplyEntry);
+ const reported=buildTurnActivities([entry({context:{used:1500,size:200000,sessionId:'s',runtime:'omp'}})],new Map()).byAnswer.get(31)!;
+ expect(reported.contextCaption).toMatch(/Last reported context: 1\.5k \/ 200k/);
+ expect(reported.contextCaption).toMatch(/Not provider quota/);
+ expect(JSON.stringify(reported)).not.toMatch(/USD|cost/i);
+ expect(actionStepCount(reported.steps)).toBe(0);
+ const live=buildTurnActivities([],new Map(),undefined,{id:'run-ctx',runtime:'omp',status:'running',startedAt:1,progress:'OMP thinking…',context:{used:10,size:100,sessionId:'s',runtime:'omp'}}).live!;
+ expect(live.contextCaption).toBe('Reported context: 10 / 100 · Not provider quota');
+ const malformed=buildTurnActivities([entry({context:{used:1.5,size:100,sessionId:'s',runtime:'omp'}})],new Map()).byAnswer.get(31);
+ expect(malformed?.contextCaption).toBeUndefined();
+ const foreign=buildTurnActivities([entry({runtime:'agy',context:{used:1500,size:200000,sessionId:'s',runtime:'omp'}})],new Map()).byAnswer.get(31);
+ expect(foreign?.contextCaption).toBeUndefined();
+ const otherModel=buildTurnActivities([entry({modelId:'luna',context:{used:1500,size:200000,sessionId:'s',runtime:'omp',modelId:'astra'}})],new Map()).byAnswer.get(31);
+ expect(otherModel?.contextCaption).toBeUndefined();
+});
+
+test('limit and refusal outcomes stay labeled with no tools, while an ordinary end stays unlabeled',()=>{
+ const turn=(id:number,data:Record<string,unknown>)=>buildTurnActivities([{id,kind:'bob.runtime-assistant',data:{runId:`run-${id}`,startedAt:1,...data}} as ReplyEntry],new Map()).byAnswer.get(id);
+ expect(turn(32,{status:'partial',stopReason:'max_tokens'})!.label).toBe('Partial · output limit');
+ expect(turn(33,{status:'partial',stopReason:'max_turn_requests'})!.label).toBe('Partial · turn request limit');
+ expect(turn(34,{status:'partial'})!.label).toBe('Partial');
+ expect(turn(35,{status:'refused',stopReason:'refusal'})!.label).toBe('Refused');
+ expect(turn(36,{status:'completed',stopReason:'end_turn'})).toBeUndefined();
+});
+
+test('new and recovered sessions are shown, but routine resumption and unknown origins are silent',()=>{
+ const turn=(origin:string)=>buildTurnActivities([{id:40,kind:'bob.runtime-assistant',data:{runId:'origin',status:'completed',startedAt:1,sessionOrigin:origin}} as ReplyEntry],new Map()).byAnswer.get(40);
+ expect(turn('new')!.steps.map(step=>step.text)).toContain('New session');
+ expect(turn('resumed')).toBeUndefined();
+ expect(turn('recovered-from-handoff')!.steps.map(step=>step.text)).toContain('Recovered from handoff');
+ const reason='Measured AGY context is 1600/2000 of the reported window for session agy-1 and model gemini-4-neon, at or above the 80% rollover line.';
+ const rolled=buildTurnActivities([{id:41,kind:'bob.runtime-assistant',data:{runId:'roll',status:'completed',startedAt:1,sessionOrigin:'recovered-from-handoff',rolloverReason:reason}} as ReplyEntry],new Map()).byAnswer.get(41);
+ expect(rolled!.steps.map(step=>step.text)).toContain(reason);
+ const omp=buildTurnActivities([{id:42,kind:'bob.runtime-assistant',data:{runId:'omp',status:'completed',startedAt:1,nativeCompaction:'finished'}} as ReplyEntry],new Map()).byAnswer.get(42);
+ expect(omp!.steps.map(step=>step.text)).toContain('OMP reported compaction finished');
+ expect(JSON.stringify(turn('recovered-from-handoff'))).not.toMatch(/watermark|expired|resume failed/);
+ expect(turn('expired')).toBeUndefined();
+});
+
+test('stale Pi runFailure is suppressed once a newer ACP runtime turn completes',()=>{
+ const runtimeAnswer={id:25,kind:'bob.runtime-assistant',data:{runId:'agy-after-pi',runtime:'agy',status:'completed',startedAt:100}} as ReplyEntry;
+ const suppressed=build([user(20),call(24,'self-update-1',50),runtimeAnswer],{runFailure:{first:20,taskId:50,reason:'model_error'}});
+ expect(suppressed.live).toBeUndefined();
+
+ // A newer Pi failure after an older ACP turn still displays normally.
+ const olderRuntime={id:10,kind:'bob.runtime-assistant',data:{runId:'agy-before-pi',runtime:'agy',status:'completed',startedAt:50}} as ReplyEntry;
+ const activeFailure=build([olderRuntime,user(20),call(21,'new',50)],{runFailure:{first:20,taskId:50,reason:'model_error'}});
+ expect(activeFailure.live).toMatchObject({id:'turn:first:20',running:false,label:'Failed'});
 });

@@ -1,8 +1,9 @@
 import React from 'react';
 import {View} from 'react-native';
 import {AgentAvatar} from './agent-avatar';
+import {mascotStateFromPhase,type AgentMascot} from '../agent-mascot';
 
-export type PresenceHelper={name:string;conversationId:number;status:'working'|'stopping';photo?:string};
+export type PresenceHelper={name:string;conversationId:number;status:'working'|'stopping';photo?:string;mascot?:AgentMascot|null};
 /** Only the explicit backend portrait projection is authoritative. Never turn
  * legacy registries, cached history, or unsupported documents into fake photos. */
 export function helperPortraits(value:unknown):PresenceHelper[]{
@@ -23,7 +24,7 @@ export function HelperSatellites({helpers}:{helpers:PresenceHelper[]}){
  // to suppress for Reduce Motion / screen readers / backgrounded sessions.
  return <View testID="helper-satellites" pointerEvents="none" accessible accessibilityRole="text" accessibilityLabel={`Active helpers: ${visible.map(helper=>`${helper.name}, helper, ${helper.status}`).join('; ')}`} style={{position:'absolute',left:0,top:0,width:91,height:69}}>
   <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
-   {visible.map((helper,index)=><View key={`${helper.conversationId}:${helper.name}`} testID="helper-mini-avatar" accessible={false} style={{position:'absolute',...HELPER_SLOTS[index],width:24,height:24}}><AgentAvatar photo={helper.photo} size={24}/></View>)}
+   {visible.map((helper,index)=><View key={`${helper.conversationId}:${helper.name}`} testID="helper-mini-avatar" accessible={false} style={{position:'absolute',...HELPER_SLOTS[index],width:24,height:24}}><AgentAvatar photo={helper.photo} mascot={helper.mascot} mascotState={mascotStateFromPhase(helper.status)} animateMascot={false} size={24}/></View>)}
   </View>
  </View>;
 }

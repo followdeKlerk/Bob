@@ -1,13 +1,15 @@
 import {replyAssociation,type ReplyEntry} from './chat-replies';
+import {formatTokenCount} from './context-usage';
 import {liveStatuses} from './live-status';
 import {replyText} from './reply-text';
 import {toolPresentation,toolResultPreview,toolText} from './tool-presentation';
 import type {LinkedResult} from './tool-results';
-import type {RuntimeRunState} from '../../src/chat-runtime-contracts';
+import type {RuntimeContextCount,RuntimePlan,RuntimeRunState,RuntimeSessionOrigin} from '../../src/chat-runtime-contracts';
 
 export type TurnStep={id:string;kind:'update'|'tool'|'agent'|'reasoning';text:string;subtitle?:string;detail?:string;status?:'running'|'completed'|'failed'|'waiting'|'cancelled'|'unknown';at?:number};
-export type TurnActivity={id:string;taskId?:number;steps:TurnStep[];running:boolean;startedAt?:number;endedAt?:number;label?:string;partial?:boolean};
-export const isStatusStep=(step:TurnStep):boolean=>/:status:(?:generation|compaction|run)$/.test(step.id);
+type VisibleSessionOrigin=Exclude<RuntimeSessionOrigin,'resumed'>;
+export type TurnActivity={id:string;taskId?:number;steps:TurnStep[];plan?:RuntimePlan;running:boolean;startedAt?:number;endedAt?:number;label?:string;partial?:boolean;contextCaption?:string;sessionOrigin?:VisibleSessionOrigin};
+export const isStatusStep=(step:TurnStep):boolean=>/:status:(?:generation|compaction|run|session|context|rollover)$/.test(step.id);
 export function actionStepCount(steps:readonly TurnStep[]):number{
  let count=0;
  for(const step of steps)if(!isStatusStep(step)&&step.kind!=='reasoning')count++;
@@ -80,13 +82,75 @@ function finalText(e:ReplyEntry):boolean{
 }
 type Group={first?:number;answer?:ReplyEntry;task?:number;native:boolean;entries:ReplyEntry[]};
 
-export type RuntimeActivitySource=Pick<RuntimeRunState,'id'|'status'|'startedAt'|'activity'|'progress'>;
-function runtimeTurn(id:string,source:Pick<RuntimeActivitySource,'startedAt'|'activity'|'status'>,endedAt?:number,progress?:string):TurnActivity{
+export type RuntimeActivitySource=Pick<RuntimeRunState,'id'|'status'|'startedAt'|'activity'|'plan'|'progress'> & Partial<Pick<RuntimeRunState,'stopReason'|'runtime'|'modelId'|'context'|'sessionOrigin'|'rolloverReason'|'nativeCompaction'>>;
+const safeCount=(value:unknown,minimum:number)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=minimum?value:undefined;
+const ORIGIN_TEXT:Record<VisibleSessionOrigin,string>={new:'New session','recovered-from-handoff':'Recovered from handoff'};
+function contextCaption(source:Pick<RuntimeActivitySource,'status'|'runtime'|'modelId'|'context'>):string|undefined{
+ const report=source.context as RuntimeContextCount|undefined;
+ if(!report||(report.runtime!=='omp'&&report.runtime!=='agy'))return;
+ const used=safeCount(report.used,0),size=safeCount(report.size,1);
+ if(used===undefined||size===undefined)return;
+ if(source.runtime&&report.runtime!==source.runtime)return;
+ if(typeof report.modelId==='string'&&source.modelId&&report.modelId!==source.modelId)return;
+ if(report.modelId!==undefined&&(typeof report.modelId!=='string'||!report.modelId.trim()))return;
+ const prefix=source.status==='running'?'Reported context':'Last reported context';
+ const model=typeof report.modelId==='string'&&report.modelId.trim()?` · ${report.modelId.trim()}`:'';
+ return `${prefix}: ${formatTokenCount(used)} / ${formatTokenCount(size)}${model} · Not provider quota`;
+}
+function outcomeLabel(source:Pick<RuntimeActivitySource,'status'|'stopReason'>):string|undefined{
+ if(source.status==='cancelled')return 'Stopped';
+ if(source.status==='failed')return 'Failed';
+ if(source.status==='interrupted')return 'Interrupted';
+ if(source.status==='refused')return 'Refused';
+ if(source.status==='partial'){
+  if(source.stopReason==='max_tokens')return 'Partial · output limit';
+  if(source.stopReason==='max_turn_requests')return 'Partial · turn request limit';
+  return 'Partial';
+ }
+ return undefined;
+}
+function displayPlan(value:unknown):RuntimePlan|undefined{
+ if(!object(value)||!Array.isArray(value.entries)||!value.entries.length||value.entries.length>20||typeof value.truncated!=='boolean')return undefined;
+ const entries:RuntimePlan['entries']=[];
+ for(const item of value.entries){
+  if(!object(item)||typeof item.text!=='string'||item.text.length>240||!['pending','in_progress','completed'].includes(item.status))return undefined;
+  entries.push({text:safeDetail(item.text,240)??'Plan item unavailable',status:item.status});
+ }
+ return {entries,truncated:value.truncated};
+}
+const RUNTIME_PROGRESS_PATTERNS:[RegExp,string][]=[
+ [/^(?:AGY|OMP|Oh My Pi)\s+working(?:…|\.{0,3})$/i,'Working…'],
+ [/^(?:AGY|OMP|Oh My Pi)\s+thinking(?:…|\.{0,3})$/i,'Thinking…'],
+ [/^(?:AGY|OMP|Oh My Pi)\s+replying(?:…|\.{0,3})$/i,'Replying…'],
+ [/^Starting\s+(?:AGY|OMP|Oh My Pi)(?:…|\.{0,3})$/i,'Starting…'],
+ [/^Connecting to\s+(?:AGY|OMP|Oh My Pi)(?:…|\.{0,3})$/i,'Connecting…'],
+ [/^(?:AGY|OMP|Oh My Pi)\s+is compacting context(?:…|\.{0,3})$/i,'Compacting context…'],
+ [/^(?:AGY|OMP|Oh My Pi)\s+reported a compaction update$/i,'Compaction updated'],
+];
+export function cleanRuntimeProgress(progress?:string):string|undefined{
+ const trimmed=progress?.trim();
+ if(!trimmed)return undefined;
+ for(const [pattern,replacement] of RUNTIME_PROGRESS_PATTERNS)if(pattern.test(trimmed))return replacement;
+ return trimmed;
+}
+function runtimeTurn(id:string,source:RuntimeActivitySource,endedAt?:number,progress?:string):TurnActivity{
  const running=source.status==='running';
  const steps:TurnStep[]=(source.activity??[]).map(step=>({...step,id:`acp-step:${step.id}`}));
- const label=running?(steps.length?undefined:progress)
-  :source.status==='cancelled'?'Stopped':source.status==='failed'?'Failed':source.status==='interrupted'?'Interrupted':undefined;
- return {id:`turn:acp:${id}`,steps,running,startedAt:source.startedAt,endedAt,label};
+ const origin=source.sessionOrigin==='new'||source.sessionOrigin==='recovered-from-handoff'?source.sessionOrigin:undefined;
+ if(origin)steps.unshift({id:`${id}:status:session`,kind:'update',text:ORIGIN_TEXT[origin]});
+ if(typeof source.rolloverReason==='string'){
+   const reason=source.rolloverReason.trim();
+   if(reason&&reason.length<=400)steps.push({id:`${id}:status:rollover`,kind:'update',text:reason});
+ }
+ if(source.nativeCompaction==='started'||source.nativeCompaction==='finished'||source.nativeCompaction==='not-completed'){
+   steps.push({id:`${id}:status:compaction`,kind:'update',text:source.nativeCompaction==='finished'?'OMP reported compaction finished':source.nativeCompaction==='not-completed'?'OMP reported compaction did not complete':'OMP reported compaction started'});
+ }
+ const caption=contextCaption(source);
+ if(caption)steps.push({id:`${id}:status:context`,kind:'update',text:caption});
+ const plan=displayPlan(source.plan);
+ const busy=steps.some(step=>!isStatusStep(step)&&(step.status==='running'||step.status==='waiting'))||!!plan?.entries.some(item=>item.status==='in_progress');
+ const label=running?(busy?undefined:cleanRuntimeProgress(progress)):outcomeLabel(source);
+ return {id:`turn:acp:${id}`,steps,...(plan?{plan}:{}),running,startedAt:source.startedAt,endedAt,label,...(caption?{contextCaption:caption}:{}),...(origin?{sessionOrigin:origin}:{})};
 }
 
 /** Read-only, conversation-scoped projection. Pass linked.rawEntries (ascending),
@@ -106,9 +170,13 @@ function runtimeTurn(id:string,source:Pick<RuntimeActivitySource,'startedAt'|'ac
  */
 export function buildTurnActivities(entries:readonly ReplyEntry[],results:ReadonlyMap<string,LinkedResult>,live?:any,runtime?:RuntimeActivitySource):{byAnswer:Map<number,TurnActivity>;live?:TurnActivity;ownedEntryIds:Set<number>}{
  const byAnswer=new Map<number,TurnActivity>(),groups:Group[]=[],byId=new Map(entries.map(e=>[e.id,e])),ownedEntryIds=new Set<number>();
+ let latestRuntimeAnswerId:number|undefined;
  for(const answer of entries){
-  if(answer.kind==='bob.runtime-assistant'&&object(answer.data)&&typeof answer.data.runId==='string'&&Array.isArray(answer.data.activity)&&answer.data.activity.length){
-   byAnswer.set(answer.id,runtimeTurn(answer.data.runId,answer.data as unknown as RuntimeActivitySource,timestamp(answer)));
+  if(answer.kind==='bob.runtime-assistant'&&object(answer.data)&&typeof answer.data.runId==='string'){
+   if(latestRuntimeAnswerId===undefined||answer.id>latestRuntimeAnswerId)latestRuntimeAnswerId=answer.id;
+   const data=answer.data as unknown as RuntimeActivitySource;
+   const turn=runtimeTurn(answer.data.runId,{...data,activity:Array.isArray(data.activity)?data.activity:undefined},timestamp(answer));
+   if(turn.steps.length||turn.plan||turn.label)byAnswer.set(answer.id,turn);
   }
   if(!finalText(answer))continue;
   const assoc=replyAssociation(answer);
@@ -133,7 +201,15 @@ export function buildTurnActivities(entries:readonly ReplyEntry[],results:Readon
    g.entries.push(e);
   }
  }
- const run=object(live?.run)?live.run:undefined,failure=!run&&object(live?.runFailure)?live.runFailure:undefined;
+ const run=object(live?.run)?live.run:undefined,rawFailure=!run&&object(live?.runFailure)?live.runFailure:undefined;
+ let failureAnchor:number|undefined;
+ if(rawFailure){
+  if(positive(rawFailure.first))failureAnchor=rawFailure.first;
+  else if(positive(rawFailure.taskId)){
+   for(let i=entries.length-1;i>=0;i--)if(entries[i].byTaskId===rawFailure.taskId){failureAnchor=entries[i].id;break;}
+  }
+ }
+ const failure=rawFailure&&!(latestRuntimeAnswerId!==undefined&&(failureAnchor===undefined||latestRuntimeAnswerId>=failureAnchor))?rawFailure:undefined;
  const control=run??failure;
  let current:Group|undefined;
  if(control){

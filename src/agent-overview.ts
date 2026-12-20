@@ -3,6 +3,7 @@ import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {ChatMeta} from './documents.js';
 import {AgentStartSnapshot} from './agent-profile-start.js';
 import {AgentProfiles,type AgentProfileValue} from './agent-profiles.js';
+import {safeAgentMascot,type AgentMascot} from './agent-mascot.js';
 import {Subagents} from './subagents.js';
 import {AgentRunLedger} from './agent-run-ledger.js';
 import {SessionUI} from './session-controls.js';
@@ -12,7 +13,7 @@ import type {State} from './state.js';
 
 export type AgentStatus='working'|'stopping'|'idle'|'unknown';
 export type AgentOverviewFilter='all'|'archived'|'trash';
-export type AgentOverview={backendId:string;sessions:{conversationId:ConversationId;title:string;status:AgentStatus;agents:{name:string;conversationId:ConversationId;status:AgentStatus}[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean;presentation?:{agentName:string;wisp:AgentProfileValue['wisp'];profileId?:string;builtin?:boolean;photo?:string|null;updatedAt?:number;preview?:string}}[];next?:string};
+export type AgentOverview={backendId:string;sessions:{conversationId:ConversationId;title:string;status:AgentStatus;agents:{name:string;conversationId:ConversationId;status:AgentStatus}[];pinned?:boolean;archived?:boolean;trashed?:boolean;readOnly?:boolean;presentation?:{agentName:string;wisp:AgentProfileValue['wisp'];profileId?:string;builtin?:boolean;photo?:string|null;mascot?:AgentMascot;updatedAt?:number;preview?:string}}[];next?:string};
 const purpose='agent-overview:v1';
 const SESSION_PREVIEW_WINDOW=8;
 export const AGENT_OVERVIEW_PAGE_SIZE=30;
@@ -30,7 +31,7 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
  const scope=presentation?`${baseScope}:presentation`:baseScope;
  let cursor:Cursor|undefined=decodeCursor(state,scope,token);
  const inspection=await h.inspect(ctx),sessions:AgentOverview['sessions']=[];
- const bobPhoto=presentation?(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto?.photo:undefined;
+ const bobSnapshot=presentation?(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto??{revision:0,photo:null}:undefined;
  async function status(id:ConversationId):Promise<AgentStatus>{
   return conversationAgentStatus(inspection,id,await h.snapshot(LiveDoc,id,ctx));
  }
@@ -50,7 +51,7 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
     h.snapshot(Subagents,record.id,ctx),
     status(record.id),
     !readOnly&&!ui?.trashed?savedAgentsForChat(h,record.id,inspection):Promise.resolve([]),
-    presentation?sessionPresentation(h,record.id,readOnly||!!ui?.trashed,libraryId,bobPhoto):Promise.resolve(undefined),
+    presentation?sessionPresentation(h,record.id,readOnly||!!ui?.trashed,libraryId,bobSnapshot?.photo,bobSnapshot?.mascot??null):Promise.resolve(undefined),
    ]);
    const agents:AgentOverview['sessions'][number]['agents']=[];
    // Retired histories are inert; trash is a history list, not a helper view.
@@ -77,14 +78,19 @@ export async function agentOverview(state:State,h:Harness,libraryId:Conversation
  * system/peer delivery, and assistant entries can answer those deliveries; neither
  * is safe to summarize here. Read a small recent window so a completed reply
  * doesn't hide the owner's preview. Never fall through to older pages. */
-export async function sessionPresentation(h:Harness,id:ConversationId,restricted:boolean,libraryId?:ConversationId,cachedBobPhoto?:string|null):Promise<NonNullable<AgentOverview['sessions'][number]['presentation']>>{
+export async function sessionPresentation(h:Harness,id:ConversationId,restricted:boolean,libraryId?:ConversationId,cachedBobPhoto?:string|null,cachedBobMascot?:AgentMascot|null):Promise<NonNullable<AgentOverview['sessions'][number]['presentation']>>{
  const profile=(await h.snapshot(AgentStartSnapshot,id,ctx))?.profile;
+ const profileMascot=profile?safeAgentMascot(profile.mascot):undefined;
  const result:NonNullable<AgentOverview['sessions'][number]['presentation']>=profile
-  ?{agentName:profile.name,wisp:{variant:profile.wisp.variant,palette:profile.wisp.palette},profileId:profile.id,...(profile.photo?{photo:profile.photo}:{})}
+  ?{agentName:profile.name,wisp:{variant:profile.wisp.variant,palette:profile.wisp.palette},profileId:profile.id,...(profile.photo?{photo:profile.photo}:{}),...(profileMascot?{mascot:profileMascot}:{})}
   :{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'}};
  if(!profile&&libraryId){
-  const photo=cachedBobPhoto!==undefined?cachedBobPhoto:(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto?.photo;
-  if(photo)result.photo=photo;
+  const bob=cachedBobPhoto!==undefined||cachedBobMascot!==undefined
+   ?{photo:cachedBobPhoto,mascot:cachedBobMascot}
+   :(await h.snapshot(AgentProfiles,libraryId,ctx))?.bobPhoto;
+  if(bob?.photo)result.photo=bob.photo;
+  const bobMascot=safeAgentMascot(bob?.mascot);
+  if(bobMascot)result.mascot=bobMascot;
  }
  if(restricted)return result;
  const chat=await h.conversation(id,ctx);

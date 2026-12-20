@@ -40,10 +40,17 @@ function outcome(parameters:any,args:any){
  try{return {ok:true,value:validateToolArguments({name:'fixture',description:'Migration boundary',parameters},{type:'toolCall',id:'fixture',name:'fixture',arguments:args})};}
  catch{return {ok:false};}
 }
-// The captured conversion fixture stays immutable. Custom delegation is an explicit
-// additive post-conversion feature, not builder drift: strip ONLY its exact additions
-// for structural comparison, and still validate all historical inputs on the real schema.
+// The captured conversion fixture stays immutable. Strip only explicitly tested
+// post-conversion additions, and validate historical inputs on the real schema.
 function historicalSchema(name:string,parameters:any){
+ if(name==='conversation_history'){
+  const result=structuredClone(parameters);
+  assert.deepEqual(result.properties.entryId,{type:'integer',minimum:1});
+  assert.ok(!result.required?.includes('entryId'),'exact lookup must remain optional');
+  assert.deepEqual(outcome(parameters,{mode:'page',entryId:1}),{ok:true,value:{mode:'page',entryId:1}});
+  delete result.properties.entryId;
+  return result;
+ }
  if(name==='schedules'){
   const result=structuredClone(parameters),properties=result.properties;
   assert.deepEqual(properties.action.anyOf.at(-1),{const:'run_now'});properties.action.anyOf.pop();

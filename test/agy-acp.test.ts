@@ -56,3 +56,50 @@ test('large outbound image prompts cross stdio without relaxing the text or cont
   await assert.rejects(c.rpc('session/prompt',{prompt:[{type:'text',text:'x'.repeat(140000)},image]}),/frame limit/);
  }finally{await c.close();}
 });
+
+test('late response to timed-out RPC is ignored without killing the live process',{timeout:8000},async()=>{
+ const script=`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.method==='slow'){setTimeout(()=>console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{late:true}})),120);}else{console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{ok:true}}));}});`;
+ let death:Error|undefined;
+ const c=new AgyAcp(temp(),()=>{},e=>{death=e;},process.execPath,['-e',script]);
+ try{
+  await assert.rejects(c.rpc('slow',{},40),/timed out/);
+  await new Promise(r=>setTimeout(r,200));
+  assert.equal(death,undefined);
+  assert.deepEqual(await c.rpc('fast',{},2000),{ok:true});
+ }finally{await c.close();}
+});
+
+test('oversized tool_call_update preserves bounded metadata while stripping raw payload',{timeout:8000},async()=>{
+ const script=`process.stdin.once('data',()=>{const line=JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'s',update:{sessionUpdate:'tool_call_update',toolCallId:'call-1',title:'Read large file',name:'read_file',status:'completed',rawOutput:'x'.repeat(200000)}}});process.stdout.write(line+'\\n{"jsonrpc":"2.0","id":1,"result":true}\\n');});setInterval(()=>{},1000);`;
+ const seen:unknown[]=[];
+ const c=new AgyAcp(temp(),m=>seen.push(m.params),()=>{},process.execPath,['-e',script]);
+ try{
+  assert.equal(await c.rpc('fixture',{}),true);
+  assert.deepEqual(seen,[{sessionId:'s',update:{sessionUpdate:'tool_call_update',toolCallId:'call-1',title:'Read large file',name:'read_file',status:'completed'}}]);
+ }finally{await c.close();}
+});
+
+test('RPC error responses surface code and message and process exit includes stderr tail',{timeout:8000},async()=>{
+ const errScript=`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,error:{code:-32001,message:'Quota exceeded'}}));});`;
+ const c1=new AgyAcp(temp(),()=>{},()=>{},process.execPath,['-e',errScript]);
+ try{
+  await assert.rejects(c1.rpc('fixture',{}),/AGY RPC failed \(-32001\): Quota exceeded/);
+ }finally{await c1.close();}
+
+ let death:Error|undefined;
+ const crashScript=`process.stderr.write('fatal: auth expired\\n');setTimeout(()=>process.exit(1),30);`;
+ const c2=new AgyAcp(temp(),()=>{},e=>{death=e;},process.execPath,['-e',crashScript]);
+ try{
+  await assert.rejects(c2.rpc('fixture',{},2000),/fatal: auth expired/);
+  assert.match(death?.message??'',/fatal: auth expired/);
+ }finally{await c2.close();}
+});
+
+test('idle timeout resets on live session/update activity and fires on silence',{timeout:8000},async()=>{
+ const script=`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.method==='active'){let n=0;const iv=setInterval(()=>{console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'s',update:{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'step'}}}}));if(++n===4){clearInterval(iv);console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{stopReason:'end_turn'}}));}},60);}});`;
+ const c=new AgyAcp(temp(),()=>{},()=>{},process.execPath,['-e',script]);
+ try{
+  assert.deepEqual(await c.rpc('active',{},2000,undefined,{idleTimeoutMs:160}),{stopReason:'end_turn'});
+  await assert.rejects(c.rpc('silent',{},2000,undefined,{idleTimeoutMs:80}),/idle timeout/);
+ }finally{await c.close();}
+});

@@ -65,12 +65,13 @@ export function canRetryOutgoingFromQueue(item:OutgoingMessage,ordinaryChat:bool
  return ordinaryChat&&!!item.rejected&&!item.admitted&&!item.uncertain;
 }
 
-export function parseDeliveryAdmission(admission:unknown):{status:string;entry?:number}|undefined{
+export function parseDeliveryAdmission(admission:unknown):{status:string;entry?:number;reason?:string}|undefined{
  if(admission===null||admission===undefined)return undefined;
  if(typeof admission!=='object'||typeof (admission as {status?:unknown}).status!=='string')throw Error('Invalid delivery receipt');
  const entry=(admission as {entry?:unknown}).entry;
  if(entry!==undefined&&(typeof entry!=='number'||!Number.isSafeInteger(entry)||entry<=0))throw Error('Invalid delivery receipt');
- return {status:(admission as {status:string}).status,...(entry!==undefined?{entry}:{})};
+ const reason=(admission as {reason?:unknown}).reason;
+ return {status:(admission as {status:string}).status,...(entry!==undefined?{entry}:{}),...(typeof reason==='string'?{reason}:{})};
 }
 
 function queueItemFromOutgoing(item:OutgoingMessage,ordinaryChat:boolean,backgroundStatusAvailable:boolean):InspectableQueueItem{

@@ -169,6 +169,9 @@ export function createLocalMcpBridge(options:BridgeOptions):LocalMcpBridge{
   });
  });
  server.keepAliveTimeout=95_000;
+ // Long-running Bob MCP tools (e.g. agent_dispatch, builds) are bounded by
+ // route.lifetime and turn timeouts, not Node's 5-minute default requestTimeout.
+ server.requestTimeout=0;
 
  function listen(){
   if(listening)return listening;
@@ -196,13 +199,13 @@ export function createLocalMcpBridge(options:BridgeOptions):LocalMcpBridge{
   let current=register();
   return {
    get servers(){return current.servers;},
-   listedWithin(since:number,limit:number){
+   listedWithin(since:number,_limit:number){
     const at=current.route.listedAt;
-    return at!==undefined&&at>=since&&at<=since+limit;
+    return at!==undefined&&at>=since;
    },
    dropped(sentAt:number,limit:number){
     const at=current.route.listedAt;
-    return at===undefined?Date.now()>=sentAt+limit:at>sentAt+limit;
+    return at===undefined&&Date.now()>=sentAt+limit;
    },
    async waitForList(sentAt:number,limit:number,signal:AbortSignal){
     const {route}=current;

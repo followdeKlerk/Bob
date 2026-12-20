@@ -16,28 +16,44 @@ const supervisor=`
   setTimeout(()=>{try{process.kill(-process.pid,'SIGKILL');}catch{}},1500);
  };
  process.on('SIGTERM',stop);process.on('SIGINT',stop);
- const child=spawn(command,args,{stdio:['pipe','pipe','ignore']});
- child.on('error',stop);child.on('exit',stop);child.stdin.on('error',stop);
- process.stdin.pipe(child.stdin);child.stdout.pipe(process.stdout);
- process.stdin.on('end',stop);process.stdin.on('error',stop);process.stdout.on('error',stop);
+ const child=spawn(command,args,{stdio:['pipe','pipe','pipe']});
+ child.on('error',stop);
+ child.on('exit',()=>{setTimeout(stop,250).unref();});
+ child.on('close',stop);
+ child.stdin.on('error',stop);
+ process.stdin.pipe(child.stdin);
+ child.stdout.pipe(process.stdout,{end:false});
+ child.stderr.pipe(process.stderr,{end:false});
+ process.stdin.on('end',stop);process.stdin.on('error',stop);process.stdout.on('error',stop);process.stderr.on('error',stop);
 `;
 // Only opaque tool progress can use the larger envelope. Never truncate RPCs,
 // permission requests, configuration, or text at a byte boundary.
-const controlBytes=128*1024, progressBytes=8*1024*1024;
+const controlBytes=128*1024, progressBytes=8*1024*1024, maxBackpressureBytes=progressBytes+262144, stderrTailBytes=2048;
 class FrameLimit extends Error {}
+export type RpcOptions={idleTimeoutMs?:number};
 /** Workstation stdio transport, not an OS sandbox. No wire/stderr logging or credentials access. */
 export class AgyAcp {
  private process:ChildProcess;
- private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;settled?:(result?:any)=>void}>();
+ private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;idleTimer?:NodeJS.Timeout;idleTimeoutMs?:number;settled?:(result?:any)=>void}>();
+ private timedOut=new Set<number>();
  private sequence=0;private failed?:Error;private closing?:Promise<void>;
+ private stderrTail='';
  constructor(cwd:string,receive:(message:AcpMessage)=>void,onDeath:(error:Error)=>void,command='agy',args=['acp','--disable-telemetry','--log-file','/dev/null']){
-  this.process=spawn(process.execPath,['--input-type=module','-e',supervisor,JSON.stringify([command,...args])],{cwd,env:agyEnvironment(),stdio:['pipe','pipe','ignore'],detached:true});
+  this.process=spawn(process.execPath,['--input-type=module','-e',supervisor,JSON.stringify([command,...args])],{cwd,env:agyEnvironment(),stdio:['pipe','pipe','pipe'],detached:true});
   // Geometric growth avoids re-copying and re-scanning the entire partial line
   // for every pipe read. Release large allocations after each frame.
   let partial=Buffer.alloc(0),used=0;
-  const fail=(error:Error)=>{if(this.failed)return;this.failed=error;partial=Buffer.alloc(0);for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(error);}this.pending.clear();onDeath(error);};
+  const fail=(error:Error)=>{if(this.failed)return;this.failed=error;partial=Buffer.alloc(0);for(const p of this.pending.values()){clearTimeout(p.timer);if(p.idleTimer)clearTimeout(p.idleTimer);p.reject(error);}this.pending.clear();onDeath(error);};
+  this.process.stderr?.on('data',(chunk:Buffer)=>{
+   if(this.failed)return;
+   const next=this.stderrTail+chunk.toString('utf8');
+   this.stderrTail=next.length>stderrTailBytes?next.slice(-stderrTailBytes):next;
+  });
   this.process.on('error',()=>fail(new Error('AGY process could not start')));
-  this.process.on('exit',()=>fail(new Error('AGY process exited; effects may be unknown. No automatic replay.')));
+  this.process.on('exit',()=>{
+   const tail=this.stderrTail.replace(/\s+/g,' ').trim().slice(-240);
+   fail(new Error(tail?`AGY process exited (${tail}); effects may be unknown. No automatic replay.`:'AGY process exited; effects may be unknown. No automatic replay.'));
+  });
   this.process.stdin!.on('error',()=>fail(new Error('AGY input disconnected')));
   this.process.stdout!.on('data',(chunk:Buffer)=>{
    if(this.failed)return;
@@ -60,27 +76,68 @@ export class AgyAcp {
      if(!m||typeof m!=='object'||Array.isArray(m)||m.jsonrpc!=='2.0'||(m.id!==undefined&&!(typeof m.id==='string'&&m.id.length<=128||typeof m.id==='number'&&Number.isSafeInteger(m.id))))throw Error('Invalid AGY protocol message');
      const hasResult=Object.hasOwn(m,'result'),hasError=Object.hasOwn(m,'error');
      if(line.length>controlBytes){
-      const kind=m.params?.update?.sessionUpdate;
+      const update=m.params?.update;
+      const kind=update?.sessionUpdate;
       if(m.method!=='session/update'||m.id!==undefined||hasResult||hasError||typeof m.params?.sessionId!=='string'||(kind!=='tool_call'&&kind!=='tool_call_update'))throw new FrameLimit('control frame exceeds 128 KiB');
-      // Pass the same progress signal without retaining raw tool results.
-      receive({jsonrpc:'2.0',method:m.method,params:{sessionId:m.params.sessionId,update:{sessionUpdate:kind}}});continue;
+      // Pass bounded progress metadata without retaining raw tool results.
+      const meta:Record<string,unknown>={sessionUpdate:kind};
+      if(typeof update.toolCallId==='string'&&update.toolCallId.length<=256)meta.toolCallId=update.toolCallId;
+      if(typeof update.title==='string'&&update.title.trim())meta.title=update.title.trim().slice(0,480);
+      if(typeof update.name==='string'&&update.name.trim())meta.name=update.name.trim().slice(0,128);
+      if(typeof update.status==='string'&&['pending','in_progress','completed','failed','cancelled'].includes(update.status))meta.status=update.status;
+      this.touch();
+      receive({jsonrpc:'2.0',method:m.method,params:{sessionId:m.params.sessionId,update:meta}});continue;
      }
      if(Object.hasOwn(m,'method')){
       if(typeof m.method!=='string'||!m.method||hasResult||hasError)throw Error('Invalid AGY request/notification');
+      this.touch();
       receive(m);continue;
      }
      // Responses require exactly one outcome, including for unknown/late IDs.
      if(!Object.hasOwn(m,'id')||hasResult===hasError)throw Error('Invalid AGY response outcome');
      if(hasError){const error=m.error as {code?:unknown;message?:unknown}|null;if(!error||typeof error!=='object'||!Number.isSafeInteger(error.code)||typeof error.message!=='string')throw Error('Invalid AGY RPC error');}
      // Server request IDs never enter this client-response map.
-     if(typeof m.id!=='number')throw Error('Unknown AGY response ID');const p=this.pending.get(m.id);if(!p)throw Error('Unknown AGY response ID');
-     this.pending.delete(m.id);clearTimeout(p.timer);p.settled?.(m.result);hasError?p.reject(new Error('AGY RPC failed; effects may be unknown')):p.resolve(m.result);
+     if(typeof m.id!=='number')throw Error('Unknown AGY response ID');
+     const p=this.pending.get(m.id);
+     if(!p){
+      if(this.timedOut.delete(m.id))continue;
+      throw Error('Unknown AGY response ID');
+     }
+     this.pending.delete(m.id);clearTimeout(p.timer);if(p.idleTimer)clearTimeout(p.idleTimer);p.settled?.(m.result);
+     if(hasError){
+      const err=m.error as {code:number;message:string};
+      const detail=err.message.replace(/\s+/g,' ').trim().slice(0,240);
+      p.reject(new Error(detail?`AGY RPC failed (${err.code}): ${detail}`:`AGY RPC failed (${err.code}); effects may be unknown`));
+     }else{
+      p.resolve(m.result);
+     }
     }
    }catch(e){
     const reason=e instanceof FrameLimit?e.message:e instanceof SyntaxError?'malformed JSON':'invalid RPC envelope, response ID or handler failure';
     fail(new Error('AGY protocol/output failure: '+reason));void this.close();
    }
   });
+ }
+ /** Reset idle timeouts for in-flight RPCs when live progress or tool work is observed. */
+ touch(){
+  for(const [id,p] of this.pending){
+   if(!p.idleTimeoutMs||!p.idleTimer)continue;
+   clearTimeout(p.idleTimer);
+   p.idleTimer=setTimeout(()=>this.timeoutRpc(id,'AGY RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.'),p.idleTimeoutMs);
+  }
+ }
+ private timeoutRpc(id:number,message:string){
+  const p=this.pending.get(id);
+  if(!p)return;
+  this.pending.delete(id);
+  clearTimeout(p.timer);
+  if(p.idleTimer)clearTimeout(p.idleTimer);
+  this.timedOut.add(id);
+  if(this.timedOut.size>1024){
+   const oldest=this.timedOut.values().next().value;
+   if(oldest!==undefined)this.timedOut.delete(oldest);
+  }
+  p.reject(new Error(message));
  }
  private send(message:AcpMessage){
   if(this.failed)throw this.failed;
@@ -90,18 +147,24 @@ export class AgyAcp {
    // Only the image payloads may exceed the normal control budget, not text,
    // configuration, permission traffic or other fields sharing the frame.
    const blocks=message.params?.prompt;
-   if(size>8*1024*1024||message.method!=='session/prompt'||!Array.isArray(blocks))throw Error('AGY outgoing frame limit exceeded');
+   if(size>progressBytes||message.method!=='session/prompt'||!Array.isArray(blocks))throw Error('AGY outgoing frame limit exceeded');
    let control=size;
    for(const block of blocks){
     if(block?.type==='image'&&typeof block.data==='string'&&/^image\/(jpeg|png|gif)$/.test(block.mimeType)&&/^[A-Za-z0-9+/]+={0,2}$/.test(block.data))control-=block.data.length;
    }
    if(control>controlBytes)throw Error('AGY outgoing frame limit exceeded');
   }
-  if((this.process.stdin!.writableLength??0)>262144)throw Error('AGY input backpressure limit exceeded');
+  if((this.process.stdin!.writableLength??0)>maxBackpressureBytes)throw Error('AGY input backpressure limit exceeded');
   this.process.stdin!.write(data);
  }
- rpc(method:string,params:unknown,timeout=45000,settled?:(result?:any)=>void):Promise<any>{
-  const id=++this.sequence;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('AGY RPC timed out; effects may be unknown. No automatic replay.'));},timeout);this.pending.set(id,{resolve,reject,timer,settled});try{this.send({jsonrpc:'2.0',id,method,params});}catch(e){clearTimeout(timer);this.pending.delete(id);reject(e);}});
+ rpc(method:string,params:unknown,timeout=45000,settled?:(result?:any)=>void,options?:RpcOptions):Promise<any>{
+  const id=++this.sequence;return new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>this.timeoutRpc(id,'AGY RPC timed out; effects may be unknown. No automatic replay.'),timeout);
+   const idleTimeoutMs=options?.idleTimeoutMs&&options.idleTimeoutMs<timeout?options.idleTimeoutMs:undefined;
+   const idleTimer=idleTimeoutMs?setTimeout(()=>this.timeoutRpc(id,'AGY RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.'),idleTimeoutMs):undefined;
+   this.pending.set(id,{resolve,reject,timer,idleTimer,idleTimeoutMs,settled});
+   try{this.send({jsonrpc:'2.0',id,method,params});}catch(e){clearTimeout(timer);if(idleTimer)clearTimeout(idleTimer);this.pending.delete(id);reject(e);}
+  });
  }
  notify(method:string,params:unknown){this.send({jsonrpc:'2.0',method,params});}
  reply(id:RpcId,result:unknown){this.send({jsonrpc:'2.0',id,result});}

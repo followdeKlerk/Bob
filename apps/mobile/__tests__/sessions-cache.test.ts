@@ -170,3 +170,69 @@ test('identical persisted metadata skips redundant storage writes and reconcile 
  expect(updated[1].title).toBe('Two edited');
  expect(updated[2].conversationId).toBe(3);
 });
+
+test('mascot round-trips cleanly across cold restart and invalid mascots are rejected',async()=>{
+ const scope={backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m',filter:'all' as const};
+ const catMascot={body:'cat' as const,eyes:'dots' as const,hat:'beanie' as const,palette:'terracotta' as const};
+ const botMascot={body:'bot' as const,eyes:'visor' as const,hat:'antenna' as const,palette:'cobalt' as const};
+ const owlMascot={body:'owl' as const,eyes:'glasses' as const,hat:'wizard' as const,palette:'ink' as const};
+
+ await sessionsCache.writeOverviewCache(scope,{
+  sessions:[{
+   conversationId:42,
+   title:'Mascot session',
+   status:'idle',
+   agents:[],
+   presentation:{agentName:'Botty',wisp:{variant:'classic',palette:'sage'},profileId:'p-bot',mascot:botMascot,updatedAt:1700000000000},
+  }],
+ });
+ await sessionsCache.writeProfilesCache({backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m'},{
+  profiles:[{id:'p-bot',name:'Botty',archived:false,mascot:botMascot,revision:1,updatedAt:1700000000000}],
+  bobPhoto:null,
+  bobMascot:owlMascot,
+  bobEditable:true,
+ });
+
+ coldRestart();
+ const restoredOverview=await sessionsCache.readOverviewCache(scope);
+ expect(restoredOverview?.sessions[0].presentation?.mascot).toEqual(botMascot);
+ const restoredProfiles=await sessionsCache.readProfilesCache({backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m'});
+ expect(restoredProfiles?.bobMascot).toEqual(owlMascot);
+ expect(restoredProfiles?.profiles[0].mascot).toEqual(botMascot);
+
+ // Corrupt overview mascot in storage -> rejected
+ const overviewKey=sessionsCache.overviewCacheKey(scope);
+ await downloadCache.writeChatListCache(overviewKey,JSON.stringify({
+  version:1,backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m',filter:'all',savedAt:Date.now(),photos:[],
+  sessions:[{conversationId:42,title:'Bad',agents:[],presentation:{agentName:'Bad',wisp:{variant:'classic',palette:'sage'},mascot:{body:'dragon',eyes:'dots',hat:'none',palette:'ink'}}}],
+ }));
+ coldRestart();
+ expect(await sessionsCache.readOverviewCache(scope)).toBeUndefined();
+
+ // Corrupt profiles mascot in storage -> rejected
+ const profilesKey=sessionsCache.profilesCacheKey({backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m'});
+ await downloadCache.writeChatListCache(profilesKey,JSON.stringify({
+  version:1,backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m',savedAt:Date.now(),bobPhoto:null,bobEditable:true,
+  profiles:[{id:'p-bad',name:'Bad',archived:false,mascot:{body:'cat',eyes:'laser',hat:'none',palette:'sage'}}],
+ }));
+ coldRestart();
+ expect(await sessionsCache.readProfilesCache({backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m'})).toBeUndefined();
+
+ // Corrupt bobMascot in storage -> rejected
+ await downloadCache.writeChatListCache(profilesKey,JSON.stringify({
+  version:1,backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m',savedAt:Date.now(),bobPhoto:null,bobMascot:{body:'cat',eyes:'dots',hat:'invalid',palette:'sage'},bobEditable:true,
+  profiles:[],
+ }));
+ coldRestart();
+ expect(await sessionsCache.readProfilesCache({backendId:'b-mascot',endpoint:'https://bob.ts.net',pairedIdentity:'dev-m'})).toBeUndefined();
+
+ // Sanity check sameCarouselProfile detects mascot changes
+ expect(sessionsCache.sameCarouselProfile(
+  {id:'p1',name:'A',archived:false,mascot:catMascot},
+  {id:'p1',name:'A',archived:false,mascot:botMascot},
+ )).toBe(false);
+ expect(sessionsCache.sameCarouselProfile(
+  {id:'p1',name:'A',archived:false,mascot:catMascot},
+  {id:'p1',name:'A',archived:false,mascot:{...catMascot}},
+ )).toBe(true);
+});

@@ -8,7 +8,7 @@ import Renderer,{act} from 'react-test-renderer';
 import {AppState,FlatList,Modal,StyleSheet,Text,View} from 'react-native';
 import {ThemeContext,tokens} from '../theme-context';
 import {TurnActivityRow,TurnActivitySheet} from '../components/turn-activity';
-import type {TurnActivity} from '../turn-activity';
+import {buildTurnActivities,type TurnActivity} from '../turn-activity';
 
 let mockMotion=false;
 const start=1700000000000;
@@ -20,6 +20,26 @@ let trees:Renderer.ReactTestRenderer[]=[];
 const mount=(node:React.ReactElement,scrollToEnd=jest.fn())=>{let tree!:Renderer.ReactTestRenderer;act(()=>{tree=Renderer.create(node,{createNodeMock:element=>element.type===('RCTScrollView' as any)?{scrollToEnd}:null});});trees.push(tree);return tree;};
 beforeEach(()=>{jest.useFakeTimers();jest.setSystemTime(start+5000);mockMotion=false;});
 afterEach(()=>{act(()=>trees.forEach(tree=>tree.unmount()));trees=[];jest.useRealTimers();jest.restoreAllMocks();});
+
+test('ACP plans have a separate expandable view and keep reported pending items pending after settlement',()=>{
+ const plan={entries:[{text:'Inspect the fixture',status:'completed' as const},{text:'Verify result',status:'pending' as const}],truncated:false};
+ const source={id:'omp-plan',status:'running' as const,startedAt:start,progress:'Oh My Pi working…',plan};
+ const active=buildTurnActivities([],new Map(),undefined,source).live!;
+ const sheet=mount(<TurnActivitySheet activity={active} onClose={()=>{}}/>);
+ expect(text(sheet)).not.toContain('Verify result');
+ const toggle=button(sheet,'Show agent plan');
+ expect(toggle).toBeTruthy();
+ act(()=>toggle.props.onPress());
+ expect(text(sheet)).toContain('Inspect the fixture');
+ expect(text(sheet)).toContain('Verify result');
+ expect(text(sheet)).toContain('Pending');
+ const final=buildTurnActivities([{id:7,kind:'bob.runtime-assistant',data:{runId:'omp-plan',startedAt:start,status:'completed',plan}}],new Map()).byAnswer.get(7)!;
+ expect(final.steps).toEqual([]);
+ act(()=>sheet.update(<TurnActivitySheet activity={final} onClose={()=>{}}/>));
+ expect(text(sheet)).toContain('Verify result');
+ expect(text(sheet)).toContain('Pending');
+ expect(text(sheet)).not.toContain('2 steps');
+});
 
 test('live sheet updates elapsed, preserves expanded details on completion, and stops its clock',()=>{
  const intervals=jest.spyOn(globalThis,'setInterval'),clear=jest.spyOn(globalThis,'clearInterval');
@@ -233,4 +253,44 @@ test('live trigger shows active step and subtitle without duplicating suffixes, 
  expect(text(sheet)).toContain('Check git status first before building.');
  act(()=>detailButtons[1].props.onPress());
  expect(text(sheet)).toContain('3 files changed');
+});
+
+test('a partial ACP turn keeps context metadata in the sheet and out of the collapsed row',()=>{
+ const activity=buildTurnActivities([{id:7,kind:'bob.runtime-assistant',data:{runId:'limit',runtime:'omp',status:'partial',stopReason:'max_tokens',startedAt:start,sessionOrigin:'resumed',context:{used:1500,size:200000,sessionId:'s',runtime:'omp'}}} as any],new Map()).byAnswer.get(7)!;
+ const row=mount(<TurnActivityRow activity={activity} onPress={()=>{}}/>);
+ expect(text(row)).toContain('Partial · output limit');
+ expect(text(row)).not.toContain('Resumed session');
+ expect(text(row)).not.toContain('Last reported context');
+ expect(text(row)).not.toContain('Not provider quota');
+ expect(text(row)).not.toMatch(/quota limit|USD|cost/i);
+ const sheet=mount(<TurnActivitySheet activity={activity} onClose={()=>{}}/>);
+ expect(text(sheet)).not.toContain('Recovered from handoff');
+ expect(text(sheet)).toContain('Partial · output limit');
+ expect(text(sheet)).not.toContain('Resumed session');
+ expect(text(sheet)).toContain('Last reported context: 1.5k / 200k');
+ expect(text(sheet)).toContain('Not provider quota');
+});
+
+test('live AGY and OMP rows prioritize useful progress and omit runtime names, session origin, and context captions',()=>{
+ const agy=buildTurnActivities([],new Map(),undefined,{
+  id:'agy-live',runtime:'agy',status:'running',startedAt:start,progress:'AGY working...',sessionOrigin:'resumed',
+  context:{used:22000,size:1000000,sessionId:'s',runtime:'agy',modelId:'gemini-4-neon'},
+  activity:[{id:1,kind:'reasoning',text:'Reasoning',status:'running'}],
+ }).live!;
+ const row=mount(<TurnActivityRow activity={agy} onPress={()=>{}}/>);
+ expect(text(row)).toBe('Thinking…');
+ expect(text(row)).not.toMatch(/AGY|Resumed session|Reported context|gemini-4-neon|Not provider quota/i);
+
+ const ompPlan=buildTurnActivities([],new Map(),undefined,{
+  id:'omp-plan',runtime:'omp',status:'running',startedAt:start,progress:'OMP working…',sessionOrigin:'new',
+  context:{used:12000,size:200000,sessionId:'s2',runtime:'omp',modelId:'gpt-5'},
+  plan:{entries:[{text:'Inspect turn activity row',status:'in_progress'},{text:'Run tests',status:'pending'}],truncated:false},
+ }).live!;
+ act(()=>row.update(<TurnActivityRow activity={ompPlan} onPress={()=>{}}/>));
+ expect(text(row)).toBe('Inspect turn activity row');
+ expect(text(row)).not.toMatch(/OMP|New session|Reported context|gpt-5/i);
+
+ const sheet=mount(<TurnActivitySheet activity={ompPlan} onClose={()=>{}}/>);
+ expect(text(sheet)).toContain('New session');
+ expect(text(sheet)).toContain('Reported context: 12k / 200k · gpt-5 · Not provider quota');
 });

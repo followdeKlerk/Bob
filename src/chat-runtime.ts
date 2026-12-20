@@ -1,6 +1,6 @@
 import {retiredInTransaction} from './retired-chat-profile.js';
-import type {ExternalRuntimeId,RuntimeActivityStep,RuntimeRunState,RuntimeRunStatus} from './chat-runtime-contracts.js';
-export type {ExternalRuntimeId,RuntimeActivityStep,RuntimeRunState,RuntimeRunStatus} from './chat-runtime-contracts.js';
+import type {ExternalRuntimeId,RuntimeActivityStep,RuntimeContextCount,RuntimePlan,RuntimeRunState,RuntimeRunStatus,RuntimeSessionOrigin} from './chat-runtime-contracts.js';
+export type {ExternalRuntimeId,RuntimeActivityStep,RuntimeContextCount,RuntimeRunState,RuntimeRunStatus,RuntimeSessionOrigin} from './chat-runtime-contracts.js';
 import {SessionUI} from './session-controls.js';
 import {consumeAgentQuestion} from './agent-owner-surfaces.js';
 import {PhoneLocationSource} from './phone-location.js';
@@ -90,21 +90,24 @@ export type RuntimeDescriptor={
 };
 
 export type RuntimeSessionAssociation={
- sessionId:string;
- cwd:string;
- syncedEntryId:number;
- updatedAt:number;
- modelId?:string;
- thinkingLevel?:string;
+sessionId:string;
+cwd:string;
+syncedEntryId:number;
+updatedAt:number;
+modelId?:string;
+thinkingLevel?:string;
+/** Last validated occupancy for this saved session. Never copied onto a replacement session. */
+context?:RuntimeContextCount;
 };
 
-
 export type ChatRuntimeDoc={
- runtime:ChatRuntimeId;
- sessions:Partial<Record<ExternalRuntimeId,RuntimeSessionAssociation>>;
- models?:Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>;
- activeRun?:RuntimeRunState;
- lastRun?:RuntimeRunState;
+runtime:ChatRuntimeId;
+sessions:Partial<Record<ExternalRuntimeId,RuntimeSessionAssociation>>;
+models?:Partial<Record<ExternalRuntimeId,ExternalRuntimeModelChoice>>;
+activeRun?:RuntimeRunState;
+lastRun?:RuntimeRunState;
+/** Owner asked AGY to open a new session on the next explicit turn. No usage is inferred. */
+pendingAgyRotation?:{requestedAt:number};
 };
 
 export type ChatRuntimeView={
@@ -142,13 +145,17 @@ const HANDOFF_MESSAGE_MAX_CHARS=4_000;
 const HANDOFF_OLDER_EXCERPT_CHARS=600;
 const HANDOFF_STEP_ITEM_MAX_CHARS=480;
 const HANDOFF_CAPTURED_STEPS_MAX=24;
+export const OWNER_AGY_ROTATION_REASON='Owner asked to start a new AGY session before this turn. No context measurement was inferred.';
 export const NEW_CHAT_CONTEXT_NOTE='A new chat started. Messages from before it are not in your context. Do not bring them up yourself. When the user refers to earlier work, find it with conversation_history.';
-const MAX_OUTPUT_CHARS=64_000;
-const MAX_ACTIVITY_STEPS=64;
+const MAX_OUTPUT_CHARS=256_000;
+const MAX_ACTIVITY_STEPS=128;
+const MAX_PLAN_ENTRIES=20;
+const MAX_PLAN_TEXT_INPUT=4_000;
 const MAX_COMMENTARY_PREVIEW_CHARS=2_400;
 const PROGRESS_INTERVAL_MS=350;
 const MAX_PREVIEW_CHARS=4_000;
-const TURN_TIMEOUT_MS=900_000;
+const TURN_TIMEOUT_MS=1_800_000;
+const IDLE_TURN_TIMEOUT_MS=300_000;
 const SETUP_TIMEOUT_MS=45_000;
 const PROBE_INIT_TIMEOUT_MS=15_000;
 const PROBE_SESSION_TIMEOUT_MS=20_000;
@@ -272,36 +279,40 @@ function summarizeToolArgs(name:string,args:unknown):string{
 }
 
 function extractEntryWorkSteps(entry:EntryRecord):string[]{
- const steps:string[]=[];
- if(entry.kind==='bob.runtime-assistant'&&entry.data&&typeof entry.data==='object'&&!Array.isArray(entry.data)){
-  const saved=(entry.data as {workSteps?:unknown}).workSteps;
-  if(Array.isArray(saved)){
-   for(const item of saved){
-    if(typeof item==='string'&&item.trim()){
-     steps.push(clipText(redactSensitiveDetails(item.trim()).text,HANDOFF_STEP_ITEM_MAX_CHARS));
-    }
-   }
+const steps:string[]=[];
+const entryId=Number(entry.id);
+const prefix=Number.isSafeInteger(entryId)&&entryId>0?`[#${entryId}] `:'';
+const push=(label:string)=>{
+ const text=`${prefix}${label}`.trim();
+ if(text)steps.push(clipText(text,HANDOFF_STEP_ITEM_MAX_CHARS));
+};
+if(entry.kind==='bob.runtime-assistant'&&entry.data&&typeof entry.data==='object'&&!Array.isArray(entry.data)){
+ const saved=(entry.data as {workSteps?:unknown}).workSteps;
+ if(Array.isArray(saved)){
+  for(const item of saved){
+   if(typeof item==='string'&&item.trim())push(redactSensitiveDetails(item.trim()).text);
   }
  }
- const toolNames=new Map<string,string>();
- for(const message of entry.model??[]){
-  if(message.role==='assistant'&&Array.isArray(message.content)){
-   for(const block of message.content as unknown as Array<Record<string,unknown>>){
-    if(block?.type==='toolCall'&&typeof block.name==='string'){
-     const label=summarizeToolArgs(block.name,block.arguments)||`tool ${block.name}`;
-     if(typeof block.id==='string')toolNames.set(block.id,label);
-     steps.push(clipText(label,HANDOFF_STEP_ITEM_MAX_CHARS));
-    }
-   }
-  }else if(message.role==='toolResult'){
-   const rec=message as unknown as {toolCallId?:string;toolName?:string;isError?:boolean};
-   if(rec.isError){
-    const base=(rec.toolCallId&&toolNames.get(rec.toolCallId))||(rec.toolName?`tool ${rec.toolName}`:'tool');
-    steps.push(clipText(`${base} (error)`,HANDOFF_STEP_ITEM_MAX_CHARS));
+}
+const toolNames=new Map<string,string>();
+for(const message of entry.model??[]){
+ if(message.role==='assistant'&&Array.isArray(message.content)){
+  for(const block of message.content as unknown as Array<Record<string,unknown>>){
+   if(block?.type==='toolCall'&&typeof block.name==='string'){
+    const label=summarizeToolArgs(block.name,block.arguments)||`tool ${block.name}`;
+    if(typeof block.id==='string')toolNames.set(block.id,label);
+    push(label);
    }
   }
+ }else if(message.role==='toolResult'){
+  const rec=message as unknown as {toolCallId?:string;toolName?:string;isError?:boolean};
+  if(rec.isError){
+   const base=(rec.toolCallId&&toolNames.get(rec.toolCallId))||(rec.toolName?`tool ${rec.toolName}`:'tool');
+   push(`${base} (error)`);
+  }
  }
- return steps;
+}
+return steps;
 }
 
 function extractEntryMessages(entry:EntryRecord):{role:'User'|'Assistant';text:string;entryId:number}[]{
@@ -331,12 +342,17 @@ function extractEntryMessages(entry:EntryRecord):{role:'User'|'Assistant';text:s
  return out;
 }
 
+function handoffLine(role:'User'|'Assistant',entryId:number,text:string,limit:number){
+const id=Number.isSafeInteger(entryId)&&entryId>0?` [#${entryId}]`:'';
+return `${role}${id}: ${excerptMiddle(text,limit)}`;
+}
+
 /**
- * Build a bounded, redacted conversation handoff excerpt from authoritative Pi Durable
- * entries (modeled on OpenBot's handoff-history.ts + handoff-tool-steps.ts) for seamless
- * same-chat runtime switching and session recovery.
- */
-export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryId?:number):string|undefined{
+* Build a bounded, redacted conversation handoff excerpt from authoritative Pi Durable
+* entries for same-chat runtime switching and session recovery. `note` is included only
+* when the caller already knows why this handoff is being delivered.
+*/
+export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryId?:number,note?:string):string|undefined{
  // Respect inline context resets: never re-inject messages from before the latest pi.reset.
  let startIndex=0;
  let hasReset=false;
@@ -364,6 +380,7 @@ export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryI
   if(!hasReset)return undefined;
   return [
    '[Bob Conversation Handoff]',
+   ...(note?[`Rollover: ${note}`]:[]),
    NEW_CHAT_CONTEXT_NOTE,
    '[End Conversation Handoff]',
   ].join('\n\n');
@@ -395,7 +412,7 @@ export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryI
  let recentSize=0;
  for(const idx of latestIndices){
   const msg=messages[idx]!;
-  const rendered=`${msg.role}: ${excerptMiddle(msg.text,HANDOFF_MESSAGE_MAX_CHARS)}`;
+  const rendered=handoffLine(msg.role,msg.entryId,msg.text,HANDOFF_MESSAGE_MAX_CHARS);
   kept.set(idx,rendered);
   recentSize+=rendered.length+2;
  }
@@ -408,12 +425,12 @@ export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryI
  for(let i=messages.length-1;i>=0;i--){
   if(kept.has(i))continue;
   const msg=messages[i]!;
-  const rendered=`${msg.role}: ${excerptMiddle(msg.text,HANDOFF_MESSAGE_MAX_CHARS)}`;
+  const rendered=handoffLine(msg.role,msg.entryId,msg.text,HANDOFF_MESSAGE_MAX_CHARS);
   if(recentSize+rendered.length+2<=recentBudget){
    kept.set(i,rendered);
    recentSize+=rendered.length+2;
   }else if(olderSize+HANDOFF_OLDER_EXCERPT_CHARS+2<=HANDOFF_OLDER_CHARS){
-   const brief=`${msg.role}: ${excerptMiddle(msg.text,HANDOFF_OLDER_EXCERPT_CHARS)}`;
+   const brief=handoffLine(msg.role,msg.entryId,msg.text,HANDOFF_OLDER_EXCERPT_CHARS);
    older.push(brief);
    olderSize+=brief.length+2;
    hasOmitted=true;
@@ -425,8 +442,10 @@ export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryI
  const recentLines=messages.filter(m=>kept.has(m.index)).map(m=>kept.get(m.index)!);
  const headerLines=[
   '[Bob Conversation Handoff]',
+  ...(note?[`Rollover: ${note}`]:[]),
   'Previous conversation excerpts from this same chat (may include earlier turns from another runtime). Current profile and instructions take precedence. Do not repeat completed work.',
   ...(hasReset?[NEW_CHAT_CONTEXT_NOTE]:[]),
+  'Each excerpt is labeled with its stable entry id. To read that exact entry, call conversation_history with mode "page", this conversation\'s id, and entryId. That read stays in this chat and does not return entries from before the latest context reset.',
   'Omitted details remain available via conversation_history. Excerpts are not a complete summary.',
  ];
  const sections:string[]=[
@@ -523,7 +542,41 @@ function verifyConfigOption(configOptions:unknown,kind:'model'|'thinking',expect
  return option.currentValue===expectedValue&&option.options.some(entry=>entry.value===expectedValue);
 }
 
-function assistantModelMessage(runtime:ExternalRuntimeId,text:string,stopReason:'stop'|'aborted'|'error',timestamp:number,errorMessage?:string,modelId?:string):AssistantMessage{
+/** Safe integer occupancy only. Malformed updates and any cost or quota fields are ignored. */
+function readContextCount(update:any):{used:number;size:number}|undefined{
+if(update?.sessionUpdate!=='usage_update')return;
+const used=update.used,size=update.size;
+if(typeof used!=='number'||typeof size!=='number'||!Number.isSafeInteger(used)||!Number.isSafeInteger(size)||used<0||size<1)return;
+return {used,size};
+}
+
+/** 80% of a reported window, compared in integers so a boundary cannot flip on float rounding. */
+function atRolloverLine(used:number,size:number):boolean{
+return BigInt(used)*5n>=BigInt(size)*4n;
+}
+
+function measuredAgyRollover(input:{runtime:ExternalRuntimeId;saved?:RuntimeSessionAssociation;modelId?:string;cwd:string;canReuse:boolean}){
+if(input.runtime!=='agy'||!input.canReuse||!input.saved)return;
+const saved=input.saved,report=saved.context;
+if(!report||report.runtime!=='agy'||report.sessionId!==saved.sessionId||saved.cwd!==input.cwd)return;
+if(!report.modelId||!saved.modelId||!input.modelId)return;
+if(report.modelId!==saved.modelId||report.modelId!==input.modelId)return;
+if(!Number.isSafeInteger(report.used)||!Number.isSafeInteger(report.size)||report.used<0||report.size<1)return;
+if(!atRolloverLine(report.used,report.size))return;
+return {used:report.used,size:report.size,sessionId:report.sessionId,modelId:report.modelId};
+}
+
+function formatAgyRolloverReason(measured:{used:number;size:number;sessionId:string;modelId:string}){
+return `Measured AGY context is ${measured.used}/${measured.size} of the reported window for session ${measured.sessionId} and model ${measured.modelId}, at or above the 80% rollover line.`;
+}
+
+function sessionOriginFor(resumed:boolean,handoff:string|undefined):RuntimeSessionOrigin{
+if(resumed)return 'resumed';
+if(handoff&&/(?:^|\n)(?:User|Assistant)(?: \[#[1-9]\d*\])?: /u.test(handoff))return 'recovered-from-handoff';
+return 'new';
+}
+
+function assistantModelMessage(runtime:ExternalRuntimeId,text:string,stopReason:'stop'|'aborted'|'error'|'length',timestamp:number,errorMessage?:string,modelId?:string):AssistantMessage{
  return {
   role:'assistant',
   content:text?[{type:'text',text}]:[],
@@ -873,11 +926,18 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
      const entry=await tx.appendEntry(conv.id,{
       kind:'bob.runtime-assistant',
       data:{runtime:finished.runtime,runId:finished.id,status:'interrupted',error,startedAt:finished.startedAt,
-       ...(finished.activity?.length?{activity:finished.activity.map(step=>step.status==='running'||step.status==='waiting'?{...step,status:'unknown'}:step)}:{})},
+       ...(finished.plan?{plan:finished.plan}:{}),
+       ...(finished.context?{context:copy(finished.context)}:{}),
+       ...(finished.sessionOrigin?{sessionOrigin:finished.sessionOrigin}:{}),
+       ...(finished.rolloverReason?{rolloverReason:finished.rolloverReason}:{}),
+       ...(finished.nativeCompaction?{nativeCompaction:finished.nativeCompaction}:{}),
+       ...(finished.activity?.length?{activity:finished.activity.map(step=>step.status==='running'||step.status==='waiting'?{...step,status:'unknown'}:step)}:{}),
+      },
       model:[assistantModelMessage(finished.runtime,`${runtimeLabel(finished.runtime)}: ${error}`,'error',now,error)],
      });
      finished.assistantEntryId=Number(entry.id);
      delete finished.activity;
+     delete finished.plan;
      doc.lastRun=finished;
      delete doc.activeRun;
     },ctx);
@@ -905,10 +965,14 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   let stopping:Promise<void>|undefined;
   let protocolError:Error|undefined;
   let output='';
+  let outputTruncated=false;
   const activity:RuntimeActivityStep[]=[];
+  let nextStepId=1;
+  let plan:RuntimePlan|undefined;
   const tools=new Map<string,RuntimeActivityStep>();
   const utilityCalls=new Set<Promise<unknown>>();
-  let commentary='';
+  const commentary=new Map<number,string>();
+  let commentaryLength=0;
   let commentaryTruncated=false;
   let reasoning:RuntimeActivityStep|undefined;
   let progressTimer:NodeJS.Timeout|undefined;
@@ -916,27 +980,48 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   let promptDone=false;
   let lastProgressFlush=0;
   let progress=run.progress;
+  let contextReport:RuntimeContextCount|undefined;
+  let contextModelId:string|undefined;
+  let sessionOrigin:RuntimeSessionOrigin|undefined;
+  let rolloverReason=run.rolloverReason;
+  let nativeCompaction:RuntimeRunState['nativeCompaction'];
 
   const addStep=(kind:RuntimeActivityStep['kind'],text:string,status:RuntimeActivityStep['status'])=>{
-   if(activity.length>=MAX_ACTIVITY_STEPS)return;
-   const step={id:activity.length+1,kind,text,status};
+   if(activity.length>=MAX_ACTIVITY_STEPS){
+    const evict=activity.findIndex(step=>step.status!=='running'&&step.status!=='waiting');
+    if(evict<0)return;
+    const [removed]=activity.splice(evict,1);
+    if(removed)commentary.delete(removed.id);
+   }
+   const step={id:nextStepId++,kind,text,status};
    activity.push(step);
    return step;
   };
   const finishReasoning=()=>{
    if(reasoning?.status==='running')reasoning.status='completed';
+   reasoning=undefined;
   };
   const settledActivity=(status:RuntimeRunStatus)=>{
-   // Only a completed stream can be redacted safely; truncation or interruption
-   // may have removed the tail of a credential.
-   const detail=status==='completed'&&!commentaryTruncated&&commentary
-    ?redactRuntimeText(commentary).text.trim().slice(0,MAX_COMMENTARY_PREVIEW_CHARS):undefined;
+   const details=new Map<number,string>();
+   if(status==='completed'&&!commentaryTruncated){
+    const raw=[...commentary.entries()];
+    const redacted=raw.map(([id,text])=>[id,redactRuntimeText(text).text] as const);
+    // A tool or reply boundary can divide a sensitive value. If redacting
+    // whole-stream and phase-by-phase doesn't agree, omit the excerpts.
+    if(redactRuntimeText(raw.map(([,text])=>text).join('')).text===redacted.map(([,text])=>text).join('')){
+     let remaining=MAX_COMMENTARY_PREVIEW_CHARS;
+     for(const [id,text] of redacted){
+      const detail=text.trim().slice(0,remaining);
+      if(detail){details.set(id,detail);remaining-=detail.length;}
+     }
+    }
+   }
    return activity.map(step=>({
     ...step,
     status:step.status==='running'||step.status==='waiting'
      ?status==='cancelled'?'cancelled':step.kind==='reasoning'&&status==='completed'?'completed':'unknown'
      :step.status,
-    ...(step===reasoning&&detail?{detail}:{}),
+    ...(details.has(step.id)?{detail:details.get(step.id)}:{}),
    }));
   };
 
@@ -963,6 +1048,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    const now=Date.now();
    lastProgressFlush=now;
    const steps=activity.map(step=>({...step}));
+   const nextPlan=plan;
    const label=progress;
    // Publish complete tool labels and status, never partial prose.
    await chat.commit(async tx=>{
@@ -970,6 +1056,12 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     if(doc.activeRun?.id!==run.id)return;
     doc.activeRun.progress=label;
     if(steps.length)doc.activeRun.activity=steps;
+    if(nextPlan)doc.activeRun.plan=nextPlan;
+    else delete doc.activeRun.plan;
+    if(contextReport)doc.activeRun.context=copy(contextReport);
+    if(sessionOrigin)doc.activeRun.sessionOrigin=sessionOrigin;
+    if(rolloverReason)doc.activeRun.rolloverReason=rolloverReason;
+    if(nativeCompaction)doc.activeRun.nativeCompaction=nativeCompaction;
     doc.activeRun.updatedAt=now;
    },ctx).catch(()=>{});
   };
@@ -988,7 +1080,9 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    // Read authoritative Durable context before launching CLI so switching from Pi or another CLI preserves continuity.
    const [contextView,currentDoc]=await Promise.all([chat.context(ctx),getHarness().snapshot(ChatRuntime,chat.id,ctx)]);
    const priorEntries=contextView.entries.filter(entry=>run.userEntryId===undefined||Number(entry.id)!==run.userEntryId);
-   const latestPriorEntryId=priorEntries.length?Number(priorEntries[priorEntries.length-1].id):undefined;
+   // Hindsight can append display-only status after a reply without changing the ACP session's context.
+   const latestPriorEntry=priorEntries.findLast(entry=>entry.kind!=='bob.memory-status'||!!entry.model?.length);
+   const latestPriorEntryId=latestPriorEntry?Number(latestPriorEntry.id):undefined;
    const savedChoice=currentDoc?.models?.[run.runtime];
    const savedSession=currentDoc?.sessions?.[run.runtime];
    const resetToDefault=!!savedSession&&(
@@ -996,6 +1090,10 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     (!savedChoice?.thinkingLevel&&!!savedSession.thinkingLevel)
    );
    const canReuseSession=!!savedSession&&!resetToDefault&&savedSession.cwd===run.cwd&&latestPriorEntryId!==undefined&&savedSession.syncedEntryId===latestPriorEntryId;
+   if(!rolloverReason){
+    const measured=measuredAgyRollover({runtime:run.runtime,saved:savedSession,modelId:savedChoice?.modelId,cwd:run.cwd,canReuse:canReuseSession});
+    if(measured)rolloverReason=formatAgyRolloverReason(measured);
+   }
 
    const receive=(message:AcpMessage)=>{
     if(controller.signal.aborted)return;
@@ -1010,7 +1108,16 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
        return;
       }
       client?.reply(message.id,{outcome:{outcome:'selected',optionId:allow.optionId}});
-      progress=`${runtimeLabel(run.runtime)} working`;
+      progress='Working…';
+      publishProgress();
+      return;
+     }
+     if(message.method==='_omp/compaction/start'||message.method==='_omp/compaction/end'){
+      if(message.id!==undefined||run.runtime!=='omp'||!prompting||promptDone||message.params?.sessionId!==sessionId)return;
+      if(message.method==='_omp/compaction/start')nativeCompaction='started';
+      else if(message.params?.aborted===true||message.params?.willRetry===true||message.params?.skipped||message.params?.errorMessage)nativeCompaction='not-completed';
+      else nativeCompaction='finished';
+      progress=nativeCompaction==='started'?'Compacting context…':nativeCompaction==='finished'?'Context compacted':'Compaction did not complete';
       publishProgress();
       return;
      }
@@ -1021,25 +1128,42 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
       if(update?.sessionUpdate==='agent_message_chunk'&&update.content?.type==='text'){
        if(typeof update.content.text!=='string')throw Error('Invalid ACP text chunk');
        const chunk=update.content.text;
-       if(output.length+chunk.length>MAX_OUTPUT_CHARS){
-        const remaining=MAX_OUTPUT_CHARS-output.length;
-        if(remaining>0)output+=chunk.slice(0,remaining);
-        throw Error(`${runtimeLabel(run.runtime)} output exceeded ${MAX_OUTPUT_CHARS} characters`);
+       if(!outputTruncated){
+        if(output.length+chunk.length>MAX_OUTPUT_CHARS){
+         const remaining=MAX_OUTPUT_CHARS-output.length;
+         if(remaining>0)output+=chunk.slice(0,remaining);
+         outputTruncated=true;
+        }else{
+         output+=chunk;
+        }
        }
-       output+=chunk;
        finishReasoning();
-       progress=`${runtimeLabel(run.runtime)} replying…`;
+       progress='Replying…';
        publishProgress();
       }else if(update?.sessionUpdate==='agent_thought_chunk'&&update.content?.type==='text'){
        const text=update.content.text;
        if(typeof text!=='string'||!text)return;
-       if(!commentaryTruncated){
-        if(commentary.length+text.length<=MAX_OUTPUT_CHARS)commentary+=text;
-        else {commentary='';commentaryTruncated=true;}
-       }
        if(!reasoning&&/\S/u.test(text))reasoning=addStep('reasoning','Reasoning','running');
-       else if(reasoning)reasoning.status='running';
-       progress=`${runtimeLabel(run.runtime)} thinking…`;
+       if(!commentaryTruncated){
+        if(reasoning&&commentaryLength+text.length<=MAX_OUTPUT_CHARS){
+         commentary.set(reasoning.id,(commentary.get(reasoning.id)??'')+text);
+         commentaryLength+=text.length;
+        }else if(reasoning||/\S/u.test(text)){commentary.clear();commentaryTruncated=true;}
+       }
+       progress='Thinking…';
+       publishProgress();
+      }else if(update?.sessionUpdate==='plan'&&Array.isArray(update.entries)){
+       // ACP v1 `plan` replaces the previous plan. Invalid updates leave it alone.
+       const entries:RuntimePlan['entries']=[];
+       for(const entry of update.entries.slice(0,MAX_PLAN_ENTRIES)){
+        if(!entry||typeof entry.content!=='string'||!entry.content.trim()||
+          !['high','medium','low'].includes(entry.priority)||
+          !['pending','in_progress','completed'].includes(entry.status))return;
+        const text=entry.content.length>MAX_PLAN_TEXT_INPUT?'Plan item too long to display':
+         clipText(redactRuntimeText(entry.content).text.replace(/\s+/gu,' ').trim(),240);
+        entries.push({text,status:entry.status});
+       }
+       plan=entries.length?{entries,truncated:update.entries.length>MAX_PLAN_ENTRIES}:undefined;
        publishProgress();
       }else if(update?.sessionUpdate==='tool_call'||update?.sessionUpdate==='tool_call_update'){
        if(update.sessionUpdate==='tool_call')finishReasoning();
@@ -1059,8 +1183,14 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
          case 'completed':case 'failed':case 'cancelled':step.status=update.status;break;
         }
        }
-       progress=`${runtimeLabel(run.runtime)} working…`;
+       progress='Working…';
        publishProgress();
+      }else if(update?.sessionUpdate==='usage_update'){
+       const count=readContextCount(update);
+       if(count&&sessionId){
+        contextReport={...count,sessionId,runtime:run.runtime,...(contextModelId?{modelId:contextModelId}:{})};
+        void flushProgress();
+       }
       }
       return;
      }
@@ -1088,7 +1218,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    clients.add(client);
    controller.signal.addEventListener('abort',()=>{void stopClient();},{once:true});
 
-   progress=`Connecting to ${runtimeLabel(run.runtime)}…`;
+   progress='Connecting…';
    await flushProgress();
 
    const init=await client.rpc('initialize',{
@@ -1147,8 +1277,15 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
       authority.calls[String(task)]={runId:run.id,name,callId,assistant:entry.id};
       return task;
      },toolContext);
+     const touchTimer=setInterval(()=>{client?.touch?.();},30_000);
+     touchTimer.unref();
      try{
       const task=await getHarness().waitForTask(taskId,toolContext);
+      if(task.state.outcome.status!=='completed'){
+       const outcomeError=(task.state.outcome as {error?:{message?:unknown}}).error?.message;
+       const detail=typeof outcomeError==='string'&&outcomeError.trim()?`: ${outcomeError.trim().slice(0,240)}`:'';
+       throw Error(`Bob tool ${name} ${task.state.outcome.status}${detail}`);
+      }
       const result=task.state.outcome.result;
       if(result?.kind!=='model')throw Error('Bob tool did not return a result');
       const entry=await chat.commit(tx=>tx.entry(result.entryId),toolContext);
@@ -1187,6 +1324,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
        ?{type:'image',data:block.data,mimeType:block.mimeType}
        :{type:'text',text:block.text}),isError:output.isError};
      }finally{
+      clearInterval(touchTimer);
       if(signal.aborted)await getHarness().abortTask(taskId,ctx);
      }
    }
@@ -1196,7 +1334,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    let resumed=false;
    let sessionConfigOptions:unknown;
    let sessionModels:any;
-   if(canReuseSession&&savedSession){
+   if(!rolloverReason&&canReuseSession&&savedSession){
     const canResume=!!init.agentCapabilities?.sessionCapabilities?.resume;
     const canLoad=!!init.agentCapabilities?.loadSession;
     if(canResume||canLoad){
@@ -1306,8 +1444,11 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
 
    const appliedModelId=savedChoice?.modelId??findConfigOption(sessionConfigOptions,'model')?.currentValue??(typeof sessionModels?.currentModelId==='string'?sessionModels.currentModelId:undefined);
    const appliedThinkingLevel=savedChoice?.thinkingLevel??findConfigOption(sessionConfigOptions,'thinking')?.currentValue;
+   contextModelId=appliedModelId;
 
-   const handoff=resumed?undefined:buildRuntimeHandoff(priorEntries,run.userEntryId);
+   const handoff=resumed?undefined:buildRuntimeHandoff(priorEntries,run.userEntryId,rolloverReason);
+   sessionOrigin=sessionOriginFor(resumed,handoff);
+   void flushProgress();
    const media=await attachmentBlocks(state,attachments,init.agentCapabilities?.promptCapabilities?.image===true);
    const memoryContext=withAbortSignal(controller.signal,ctx);
    const memory=await options.memory?.recallExternal(chat.id,userText,memoryContext).catch(()=>undefined);
@@ -1315,7 +1456,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    const skillContext=await resources?.render({conversationId:chat.id,agent,env:undefined,shown:{},read:getHarness()},memoryContext);
    const promptText=[handoff,agent.instructions,skillContext,memory,userText].filter(Boolean).join('\n\n');
 
-   progress=`${runtimeLabel(run.runtime)} thinking…`;
+   progress='Thinking…';
    await flushProgress();
 
    check();
@@ -1326,18 +1467,25 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     {sessionId,prompt:[{type:'text',text:promptText},...media]},
     TURN_TIMEOUT_MS,
     ()=>{promptDone=true;},
+    {idleTimeoutMs:IDLE_TURN_TIMEOUT_MS},
    );
    check();
    mcpSession?.close();
    await Promise.allSettled(utilityCalls);
    check();
    const result=verifyPromptResult(rawResult);
-   const redactedOutput=result.stopReason==='cancelled'?'':redactRuntimeText(output).text.trim();
+   const rawRedacted=result.stopReason==='cancelled'?'':redactRuntimeText(output).text.trim();
+   const redactedOutput=rawRedacted&&outputTruncated?`${rawRedacted}\n\n[Output truncated at ${MAX_OUTPUT_CHARS.toLocaleString()} characters.]`:rawRedacted;
    const now=Date.now();
    const cancelled=result.stopReason==='cancelled';
-   const finalText=redactedOutput||(cancelled?`${runtimeLabel(run.runtime)} turn was cancelled.`:`${runtimeLabel(run.runtime)} completed without text output.`);
-   const steps=settledActivity(cancelled?'cancelled':'completed');
+   const partial=result.stopReason==='max_tokens'||result.stopReason==='max_turn_requests';
+   const refused=result.stopReason==='refusal';
+   const status:RuntimeRunStatus=cancelled?'cancelled':partial?'partial':refused?'refused':'completed';
+   const finalText=partial||refused?redactedOutput:redactedOutput||(cancelled?`${runtimeLabel(run.runtime)} turn was cancelled.`:`${runtimeLabel(run.runtime)} completed without text output.`);
+   const steps=settledActivity(status);
    const capturedSteps=steps.filter(step=>step.kind==='tool').slice(-HANDOFF_CAPTURED_STEPS_MAX).map(step=>`${step.text} (${step.status})`);
+   const modelMessage=assistantModelMessage(run.runtime,finalText,cancelled?'aborted':partial?'length':refused?'error':'stop',now,refused?'Refused':undefined,appliedModelId);
+   if(partial||refused)modelMessage.rawStopReason=result.stopReason;
 
    await chat.commit(async tx=>{
     const doc=await tx.doc(ChatRuntime,chat.id);
@@ -1346,29 +1494,39 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
      data:{
       runtime:run.runtime,
       runId:run.id,
-      status:cancelled?'cancelled':'completed',
+      status,
       startedAt:run.startedAt,
       ...(steps.length?{activity:steps}:{}),
+      ...(plan?{plan}:{}),
       stopReason:result.stopReason,
       ...(appliedModelId?{modelId:appliedModelId}:{}),
       ...(appliedThinkingLevel?{thinkingLevel:appliedThinkingLevel}:{}),
       ...(capturedSteps.length?{workSteps:capturedSteps}:{}),
+      ...(contextReport?{context:copy(contextReport)}:{}),
+      ...(sessionOrigin?{sessionOrigin}:{}),
+      ...(rolloverReason?{rolloverReason}:{}),
+      ...(nativeCompaction?{nativeCompaction}:{}),
      },
-     model:[assistantModelMessage(run.runtime,finalText,cancelled?'aborted':'stop',now,undefined,appliedModelId)],
+     model:[modelMessage],
     });
     const finished:RuntimeRunState={
      ...copy(doc.activeRun??run),
-     status:cancelled?'cancelled':'completed',
-     progress:cancelled?'Stopped':'Finished',
+     status,
+     progress:cancelled?'Stopped':partial?'Partial':refused?'Refused':'Finished',
      output:redactedOutput.slice(-MAX_PREVIEW_CHARS),
      stopReason:result.stopReason,
      ...(appliedModelId?{modelId:appliedModelId}:{}),
      ...(appliedThinkingLevel?{thinkingLevel:appliedThinkingLevel}:{}),
+     ...(contextReport?{context:copy(contextReport)}:{}),
+     ...(sessionOrigin?{sessionOrigin}:{}),
+     ...(rolloverReason?{rolloverReason}:{}),
+     ...(nativeCompaction?{nativeCompaction}:{}),
      assistantEntryId:Number(entry.id),
      updatedAt:now,
     };
     delete finished.activity;
-    if(!cancelled&&sessionId){
+    delete finished.plan;
+    if(status==='completed'&&sessionId){
      doc.sessions[run.runtime]={
       sessionId,
       cwd:run.cwd,
@@ -1376,12 +1534,13 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
       updatedAt:now,
       ...(savedChoice?.modelId?{modelId:savedChoice.modelId}:{}),
       ...(savedChoice?.thinkingLevel?{thinkingLevel:savedChoice.thinkingLevel}:{}),
+      ...(contextReport&&contextReport.sessionId===sessionId&&contextReport.runtime===run.runtime?{context:copy(contextReport)}:{}),
      };
     }
     doc.lastRun=finished;
     if(doc.activeRun?.id===run.id){delete doc.activeRun;delete (await tx.doc(AcpAuthority,chat.id)).active;}
    },ctx);
-   if(!cancelled&&!usedMemory&&redactedOutput)await options.memory?.retainExternal(chat.id,run.id,userText,redactedOutput,memoryContext).catch(()=>{});
+   if(status==='completed'&&!usedMemory&&redactedOutput)await options.memory?.retainExternal(chat.id,run.id,userText,redactedOutput,memoryContext).catch(()=>{});
    if(activeRuns.get(chat.id)?.runId===run.id)activeRuns.delete(chat.id);
   }catch(error){
    mcpSession?.close();
@@ -1400,7 +1559,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     const doc=await tx.doc(ChatRuntime,chat.id);
     const entry=await tx.appendEntry(chat.id,{
      kind:'bob.runtime-assistant',
-     data:{runtime:run.runtime,runId:run.id,status,startedAt:run.startedAt,...(steps.length?{activity:steps}:{}),...(wasCancelled?{}:{error:safeReason})},
+     data:{runtime:run.runtime,runId:run.id,status,startedAt:run.startedAt,...(steps.length?{activity:steps}:{}),...(plan?{plan}:{}),...(contextReport?{context:copy(contextReport)}:{}),...(sessionOrigin?{sessionOrigin}:{}),...(rolloverReason?{rolloverReason}:{}),...(nativeCompaction?{nativeCompaction}:{}),...(wasCancelled?{}:{error:safeReason})},
      model:[assistantModelMessage(run.runtime,visibleText,wasCancelled?'aborted':'error',now,wasCancelled?undefined:safeReason)],
     });
     const finished:RuntimeRunState={
@@ -1408,10 +1567,15 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
      status,
      progress:wasCancelled?'Stopped':'Failed',
      ...(wasCancelled?{}:{error:safeReason}),
+     ...(contextReport?{context:copy(contextReport)}:{}),
+     ...(sessionOrigin?{sessionOrigin}:{}),
+     ...(rolloverReason?{rolloverReason}:{}),
+     ...(nativeCompaction?{nativeCompaction}:{}),
      assistantEntryId:Number(entry.id),
      updatedAt:now,
     };
     delete finished.activity;
+    delete finished.plan;
     doc.lastRun=finished;
     if(doc.activeRun?.id===run.id){delete doc.activeRun;delete (await tx.doc(AcpAuthority,chat.id)).active;}
    },ctx).catch(()=>{});
@@ -1465,6 +1629,15 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    if(live.run||doc.activeRun?.status==='running'||activeRuns.has(chat.id)){
     throw new HttpError(409,'A turn is already running in this conversation. Stop it or wait for it to finish.');
    }
+   // Clear any stale Pi Durable failure before starting an external runtime turn
+   // so ACP MCP tool entries are never attached to an old Pi failure banner.
+   delete live.runFailure;
+   let ownerRotation=false;
+   if(params.runtime==='agy'&&doc.pendingAgyRotation){
+    ownerRotation=true;
+    delete doc.pendingAgyRotation;
+    delete doc.sessions.agy;
+   }
    const agent=await tx.doc(AgentDoc,chat.id);
    const cwd=resolve(agent.cwd??state.get<string>('cwd')??process.cwd());
    if(!isAbsolute(cwd))throw new HttpError(400,'Conversation working directory must be absolute');
@@ -1496,11 +1669,12 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     deviceId:params.deviceId,
     cwd,
     status:'running',
-    progress:`Starting ${runtimeLabel(params.runtime)}…`,
+    progress:'Starting…',
     output:'',
     startedAt:now,
     updatedAt:now,
    };
+   if(ownerRotation)run.rolloverReason=OWNER_AGY_ROTATION_REASON;
    if(String(state.authenticate(params.token!)?.id??'')!==params.deviceId)throw new HttpError(401,'Owner pairing changed');
    authority.receipt={runId,requestId:params.requestId,clientRequestId:params.clientRequestId,deviceId:params.deviceId,pairing:hash(hash(params.token!)),allowSubagents:params.allowSubagents===true,submissionId};
    authority.active=runId;authority.calls={};

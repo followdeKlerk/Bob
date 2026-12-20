@@ -12,6 +12,7 @@ import {createTerminalManager,type TerminalManager} from './terminal.js';
 import {agentOverview,conversationAgentStatus,sessionPresentation,savedAgentsForChat} from './agent-overview.js';
 import {helperPortraits} from './helper-portraits.js';
 import {listAgentProfiles,readBobPhoto,updateBobPhoto,createAgentProfile,updateAgentProfile,archiveAgentProfile} from './agent-profiles.js';
+import {AgentMascot} from './agent-mascot.js';
 import {startAgentProfile} from './agent-profile-start.js';
 import {Schedules,schedulesView,scheduleAlerts,scheduleHealth} from './schedules.js';
 import {RetiredChat,retiredMetadata,isRetired,isRetiredProvider,requireActiveConversation,retiredMessage} from './retired-chat-profile.js';
@@ -44,7 +45,7 @@ import { once } from "node:events";
 import { z } from "zod";
 import {getSupportedThinkingLevels} from "@earendil-works/pi-ai/models";
 import type { ConversationId, EntryId, TaskId, ConversationView } from "@earendil-works/pi-durable";
-import {LiveDoc} from '@earendil-works/pi-durable';
+import {InboxDoc,LiveDoc} from '@earendil-works/pi-durable';
 import {setProviderKey} from './provider-auth.js';
 import { State } from "./state.js";
 import {peerOperation} from "./peers.js";
@@ -286,7 +287,7 @@ export async function serve(
         };
         if(path==='/v1/agent-profiles'){
           if(req.method==='GET'){
-            const profiles=await listAgentProfiles(runtime.library),withPhotos=url.searchParams.get('photos')==='1',bobPhoto=withPhotos?await readBobPhoto(runtime.library):undefined,bobSoul=withPhotos?readBobSoul():undefined;
+            const profiles=await listAgentProfiles(runtime.library),withPhotos=url.searchParams.get('photos')==='1',rawBobPhoto=await readBobPhoto(runtime.library),bobPhoto=withPhotos?rawBobPhoto:rawBobPhoto.mascot?{revision:rawBobPhoto.revision,photo:null,mascot:rawBobPhoto.mascot}:undefined,bobSoul=withPhotos?readBobSoul():undefined;
             fence();
             const payload={profiles,...(bobPhoto?{bobPhoto}:{}),...(bobSoul?{bobSoul}:{})};
             const wantEtag=withPhotos||url.searchParams.has('ifNoneMatch');
@@ -300,8 +301,8 @@ export async function serve(
           if(req.method==='POST'){const input=await body(req);fence();return send(res,201,{profile:await createAgentProfile(runtime.library,input,runtime.models,fence)});}
         }
         if(path==='/v1/agent-profiles/bob-photo'&&req.method==='PATCH'){
-          const p=z.object({expectedRevision:z.number(),photo:z.unknown()}).strict().parse(await body(req));fence();
-          return send(res,200,{bobPhoto:await updateBobPhoto(runtime.library,p.expectedRevision,p.photo,fence)});
+          const p=z.object({expectedRevision:z.number(),photo:z.unknown().optional(),mascot:AgentMascot.nullable().optional()}).strict().refine(v=>v.photo!==undefined||v.mascot!==undefined,'Provide photo or mascot').parse(await body(req));fence();
+          return send(res,200,{bobPhoto:await updateBobPhoto(runtime.library,p.expectedRevision,p.photo,p.mascot,fence)});
         }
         if(path==='/v1/agent-profiles/bob-soul'&&req.method==='PATCH'){
           const p=z.object({expectedHash:z.string().regex(/^[a-f0-9]{64}$/),text:z.string().max(50000)}).strict().parse(await body(req));fence();
@@ -632,6 +633,46 @@ export async function serve(
         if(provenance?.receipt&&(provenance.deviceId!==deviceId||!['GET','HEAD'].includes(req.method??'')||/^(btw|terminal)(\/|$)/.test(action)))await keepNewSession(h,id);
         const retired=await isRetired(h,id);
         if(retired&&!['GET','HEAD'].includes(req.method??'')&&action!=='metadata'&&action!=='stop'&&!(action===''&&req.method==='DELETE'))throw new HttpError(410,retiredMessage);
+        if(action==='follow-up-queue'||action.startsWith('follow-up-queue/')){
+          if(retired)throw new HttpError(410,retiredMessage);
+          const route=/^follow-up-queue(?:\/([^/]+))?$/.exec(action);
+          if(!route)throw new HttpError(404,'Follow-up queue route not found');
+          const key=route[1]?z.string().uuid().parse(route[1]):undefined;
+          if((!key&&req.method!=='GET')||(key&&req.method!=='DELETE'))throw new HttpError(405,'Unsupported follow-up queue operation');
+          const prefix=`device:${deviceId}:`;
+          const result=await h.commit(async tx=>{
+            const record=await tx.conversation(id);
+            if(!record||record.owner||(await tx.doc(SessionUI,id)).trashed)throw new HttpError(403,'Open a writable main conversation to manage queued follow-ups');
+            const inbox=await tx.doc(InboxDoc,id);
+            if(key){
+              const submission=await tx.submissionByRequest(id,prefix+key);
+              if(!submission||submission.type!=='input')throw new HttpError(404,'Follow-up not found');
+              if(submission.status!=='queued'||!inbox.items.some(item=>item.id===submission.id&&item.mode==='followUp'&&item.entry?.kind==='bob.user')){
+                throw new HttpError(409,'This follow-up is no longer cancellable');
+              }
+              return {submissionId:submission.id} as const;
+            }
+            const items:{requestId:string;text:string}[]=[];
+            for(const item of inbox.items){
+              if(item.mode!=='followUp'||item.entry?.kind!=='bob.user')continue;
+              const data=z.object({requestId:z.string().uuid(),text:z.string()}).safeParse(item.entry.data);
+              if(!data.success)continue;
+              const submission=await tx.submissionByRequest(id,prefix+data.data.requestId);
+              if(submission?.id!==item.id||submission.type!=='input'||submission.status!=='queued')continue;
+              if(items.length===50)return {items,truncated:true} as const;
+              items.push({requestId:data.data.requestId,text:data.data.text.slice(0,240)});
+            }
+            return {items,truncated:false} as const;
+          },ctx);
+          fence();
+          if(result.submissionId!==undefined){
+            // Durable rechecks queued vs. placed atomically and settles the native receipt.
+            const outcome=await h.abortSubmission(result.submissionId,ctx,id);
+            if(outcome!=='aborted')throw new HttpError(409,'This follow-up is no longer cancellable');
+            return send(res,200,{backendId:state.id,conversationId:Number(id),status:'cancelled'});
+          }
+          return send(res,200,{backendId:state.id,conversationId:Number(id),items:result.items,truncated:result.truncated});
+        }
         if(action==='btw'||action.startsWith('btw/')){
           if(retired)throw new HttpError(410,retiredMessage);
           const record=await h.commit(tx=>tx.conversation(id),ctx);
@@ -675,8 +716,22 @@ export async function serve(
           const raw=await body(req,4096);
           const p=raw&&typeof raw==='object'&&!Array.isArray(raw)?z.object({instructions:z.string().trim().max(1000).optional()}).strict().parse(raw):{};
           fence();
-          const rt=await h.snapshot(ChatRuntime,id,ctx);
-          if(rt?.activeRun?.status==='running')throw new HttpError(409,'Wait for the active turn to finish before compacting context');
+          const outcome=await chat.commit(async tx=>{
+            const doc=await tx.doc(ChatRuntime,id);
+            const live=await tx.doc(LiveDoc,id);
+            if((await tx.doc(SessionUI,id)).trashed)throw new HttpError(403,'Restore this conversation before compacting context');
+            fence();
+            if(live.run||doc.activeRun?.status==='running')throw new HttpError(409,'Wait for the active turn to finish before compacting context');
+            if(doc.runtime==='omp')throw new HttpError(400,'OMP compacts its own session. Bob will not compact the Pi transcript or send a compact request.');
+            if(doc.runtime==='agy'){
+              delete doc.sessions.agy;
+              doc.pendingAgyRotation={requestedAt:Date.now()};
+              return 'agy' as const;
+            }
+            return 'pi' as const;
+          },ctx);
+          if(outcome==='agy')return send(res,200,{ok:true,runtime:'agy',pendingRotation:true});
+          if((await h.snapshot(ChatRuntime,id,ctx))?.runtime!=='pi')throw new HttpError(409,'Conversation runtime changed; retry compacting.');
           const taskId=await chat.compact(p.instructions||undefined,ctx);
           return send(res,202,{ok:true,taskId});
         }
@@ -699,6 +754,7 @@ export async function serve(
           await chat.commit(async tx=>{
             const doc=await tx.doc(ChatRuntime,id);
             doc.sessions={};
+            delete doc.pendingAgyRotation;
           },ctx);
           return send(res,200,{ok:true,reset:true});
         }

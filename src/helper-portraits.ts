@@ -9,8 +9,9 @@ import {SessionUI} from './session-controls.js';
 import {isRetired} from './retired-chat-profile.js';
 import {conversationAgentStatus,savedAgentsForChat,type AgentStatus} from './agent-overview.js';
 import {validAgentPhoto,MAX_AGENT_PHOTO_BYTES} from './agent-photo.js';
+import {safeAgentMascot,type AgentMascot} from './agent-mascot.js';
 
-export type HelperPortrait={name:string;conversationId:ConversationId;status:AgentStatus;photo?:string};
+export type HelperPortrait={name:string;conversationId:ConversationId;status:AgentStatus;photo?:string;mascot?:AgentMascot};
 export const MAX_HELPER_PORTRAITS=4;
 // Four inline PNGs add at most 853,432 ASCII bytes (plus bounded identity JSON).
 // Keep photos out of the unbounded legacy registries and overview list.
@@ -19,11 +20,17 @@ const active=(status:AgentStatus)=>status==='working'||status==='stopping';
 const canonicalRole=(name:string|undefined)=>name&&/^(researcher|worker|reviewer)$/i.test(name)?name.toLowerCase():undefined;
 /** No nicknames, run titles, fuzzy matching or stable user IDs. Duplicate active
  * canonical names fail closed even when only one duplicate has a picture. */
-export function uniqueRoleAvatar(role:string|undefined,profiles:readonly AgentProfile[]):string|undefined{
+function uniqueRoleProfile(role:string|undefined,profiles:readonly AgentProfile[]):AgentProfile|undefined{
  const canonical=canonicalRole(role);
  if(!canonical)return;
  const matches=profiles.filter(profile=>!profile.archived&&canonicalRole(profile.name)===canonical);
- return matches.length===1?matches[0].photo??undefined:undefined;
+ return matches.length===1?matches[0]:undefined;
+}
+export function uniqueRoleAvatar(role:string|undefined,profiles:readonly AgentProfile[]):string|undefined{
+ return uniqueRoleProfile(role,profiles)?.photo??undefined;
+}
+export function uniqueRoleMascot(role:string|undefined,profiles:readonly AgentProfile[]):AgentMascot|undefined{
+ return safeAgentMascot(uniqueRoleProfile(role,profiles)?.mascot);
 }
 /** Presentation only, on the already-authorized parent snapshot path. Never
  * exposes profile instructions/routes or a catalogue of workstation photos.
@@ -53,12 +60,16 @@ export async function helperPortraits(h:Harness,parent:ConversationId,library:Co
  const result:HelperPortrait[]=[];
  for(const agent of visible){
   let photo:string|undefined;
+  let mascot:AgentMascot|undefined;
   if(savedIds.has(agent.conversationId)){
    // Membership/native owner+anchor were verified by savedAgentsForChat. Also
    // bind the immutable start snapshot to this edge's dispatched profile ID.
    const profile=(await h.snapshot(AgentStartSnapshot,agent.conversationId,ctx))?.profile;
    const edge=Object.values(ledger?.edges??{}).find(edge=>edge.depth===1&&edge.parent===parent&&edge.child===agent.conversationId);
-   if(profile&&edge?.profile===profile.id)photo=profile.photo??undefined;
+   if(profile&&edge?.profile===profile.id){
+    photo=profile.photo??undefined;
+    mascot=safeAgentMascot(profile.mascot);
+   }
   }else{
    const identity=await h.snapshot(DelegationChild,agent.conversationId,ctx);
    // A profile is authoritative when present; never fall through from an
@@ -67,9 +78,10 @@ export async function helperPortraits(h:Harness,parent:ConversationId,library:Co
    if(canonicalRole(role)){
     profiles??=Object.values((await h.snapshot(AgentProfiles,library,ctx))?.profiles??{});
     photo=uniqueRoleAvatar(role,profiles);
+    mascot=uniqueRoleMascot(role,profiles);
    }
   }
-  result.push({...agent,...(photo&&validAgentPhoto(photo)?{photo}:{})});
+  result.push({...agent,...(photo&&validAgentPhoto(photo)?{photo}:{}),...(mascot?{mascot}:{})});
  }
  return result;
 }

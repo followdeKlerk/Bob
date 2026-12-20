@@ -260,3 +260,15 @@ test('follows confirmed unique taskId into task-only completed answer, but never
   expect(hook.current.selected).toBeUndefined();
  }finally{hook.unmount();}
 });
+
+test('an open ACP activity follows a later context report for the same session',()=>{
+ const runtime:turnActivity.RuntimeActivitySource={id:'run-a',status:'running',startedAt:1700000000000,runtime:'omp',progress:'OMP thinking…',context:{used:10,size:100,sessionId:'s',runtime:'omp'}};
+ const initial={scope:'b1:7',visible:true,entries:[user],results:new Map<string,LinkedResult>(),live:undefined,runtime};
+ const hook=mountHook(initial);
+ try{
+  expect(hook.current.live?.contextCaption).toBe('Reported context: 10 / 100 · Not provider quota');
+  hook.update({...initial,runtime:{...runtime,context:{used:40,size:100,sessionId:'s',runtime:'omp'}}});
+  expect(hook.current.live?.contextCaption).toBe('Reported context: 40 / 100 · Not provider quota');
+  expect(hook.current.live?.contextCaption).not.toContain('10 / 100');
+ }finally{hook.unmount();}
+});

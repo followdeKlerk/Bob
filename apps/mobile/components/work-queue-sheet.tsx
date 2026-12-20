@@ -1,4 +1,4 @@
-import React,{useCallback,useLayoutEffect,useMemo,useRef} from 'react';
+import React,{useCallback,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {Animated,Keyboard,Modal,Pressable,ScrollView,StyleSheet,View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {X,ChevronRight} from 'lucide-react-native';
@@ -13,6 +13,54 @@ import {useOverlayHost} from './overlay-host';
 import type {OutgoingMessage} from '../message-outbox';
 import type {WorkQueueSnapshot} from '../work-status';
 import type {ConversationContextDisplay} from '../context-usage';
+import {z} from 'zod';
+
+const followUps=z.object({backendId:z.string(),conversationId:z.number(),items:z.array(z.object({requestId:z.string().uuid(),text:z.string().max(240)})).max(50),truncated:z.boolean()});
+const cancelled=z.object({backendId:z.string(),conversationId:z.number(),status:z.literal('cancelled')});
+type FollowUpAccess={scope:string;backendId:string;conversationId:number;request:(method:'GET'|'DELETE',id?:string)=>Promise<unknown>;onCancelled:(id:string)=>void};
+
+function WorkstationFollowUps({access}:{access:FollowUpAccess}){
+ const theme=useMenuTheme(),s=useMemo(()=>sTheme(theme),[theme]);
+ const [queue,setQueue]=useState<z.infer<typeof followUps>>();
+ const [message,setMessage]=useState('');
+ const [busy,setBusy]=useState(false);
+ const [confirm,setConfirm]=useState<string>();
+ const pending=useRef(false),mounted=useRef(true);
+ useLayoutEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+ async function run(id?:string){
+  if(pending.current)return;
+  pending.current=true;setBusy(true);setMessage('');setConfirm(undefined);
+  try{
+   const raw=await access.request(id?'DELETE':'GET',id);
+   if(!mounted.current)return;
+   const result=(id?cancelled:followUps).parse(raw);
+   if(result.backendId!==access.backendId||result.conversationId!==access.conversationId)throw Error('Wrong queue scope');
+   if(id){
+    setQueue(previous=>previous?{...previous,items:previous.items.filter(row=>row.requestId!==id)}:undefined);
+    setMessage('Follow-up cancelled.');access.onCancelled(id);
+   }else if('items' in result)setQueue(result);
+  }catch{
+   if(!mounted.current)return;
+   setQueue(undefined);
+   setMessage(id?'Cancellation could not be confirmed. Refresh before trying again.':'Could not load queued follow-ups. This workstation may need a Bob backend update.');
+  }finally{pending.current=false;if(mounted.current)setBusy(false);}
+ }
+ return <View style={s.section}>
+  <Text typography="ui" accessibilityRole="header" style={s.sectionTitle}>Workstation follow-ups</Text>
+  <Text typography="ui" style={s.caption}>Only follow-ups queued by this device. Messages that have started cannot be cancelled here.</Text>
+  <View style={s.actionRow}><SectionAction label={busy?'Checking workstation…':queue?'Refresh follow-ups':'Load queued follow-ups'} disabled={busy} onPress={()=>{void run();}}/></View>
+  {!!message&&<Text typography="ui" accessibilityLiveRegion="polite" style={s.caption}>{message}</Text>}
+  {!!queue&&!queue.items.length&&<Text typography="ui" style={s.caption}>No queued follow-ups from this device at the last check.</Text>}
+  {!!queue?.truncated&&<Text typography="ui" style={s.caption}>Showing the first 50 queued follow-ups.</Text>}
+  {queue?.items.map(item=><View key={item.requestId} style={s.card}>
+   <Text typography="ui" style={s.primaryText}>{item.text}</Text>
+   <View style={s.actionRow}>{confirm===item.requestId?<>
+    <SectionAction label="Confirm cancellation" disabled={busy} onPress={()=>{void run(item.requestId);}}/>
+    <SectionAction label="Keep follow-up" disabled={busy} onPress={()=>setConfirm(undefined)}/>
+   </>:<SectionAction label={`Cancel queued follow-up: ${item.text}`} text="Cancel follow-up" disabled={busy} onPress={()=>setConfirm(item.requestId)}/>}</View>
+  </View>)}
+ </View>;
+}
 
 export type DeliveryCheckState={
  checking?:boolean;
@@ -25,6 +73,7 @@ export type WorkQueueSheetProps={
  conversationTitle?:string;
  snapshot:WorkQueueSnapshot;
  contextUsage?:ConversationContextDisplay;
+ followUpAccess?:FollowUpAccess;
  ordinaryChat:boolean;
  deliveryChecks?:Record<string,DeliveryCheckState>;
  onCheckDelivery?:(item:OutgoingMessage)=>void;
@@ -34,9 +83,8 @@ export type WorkQueueSheetProps={
  onClose:()=>void;
 };
 
-/** Inspectable work, queue and helper status sheet grounded in authoritative state.
- * Never mutates accepted/uncertain operations or implies completed work can be undone. */
-export function WorkQueueSheet({open,workstation,conversationTitle,snapshot,contextUsage,ordinaryChat,deliveryChecks,onCheckDelivery,onRetryOutgoing,onStop,onInspectHelper,onClose}:WorkQueueSheetProps){
+/** Local send receipts and explicit workstation queue actions are separate. */
+export function WorkQueueSheet({open,workstation,conversationTitle,snapshot,contextUsage,followUpAccess,ordinaryChat,deliveryChecks,onCheckDelivery,onRetryOutgoing,onStop,onInspectHelper,onClose}:WorkQueueSheetProps){
  const menuTheme=useMenuTheme();
  const {colors}=menuTheme;
  const s=useMemo(()=>sTheme(menuTheme),[menuTheme]);
@@ -135,6 +183,8 @@ export function WorkQueueSheet({open,workstation,conversationTitle,snapshot,cont
       </View>
      )}
 
+     {open&&ordinaryChat&&followUpAccess&&<WorkstationFollowUps key={followUpAccess.scope} access={followUpAccess}/>}
+
      {snapshot.helpers.length>0&&(
       <View testID="work-queue-helpers" style={s.section}>
        <Text typography="ui" accessibilityRole="header" style={s.sectionTitle}>Helpers in this chat</Text>
@@ -159,13 +209,13 @@ export function WorkQueueSheet({open,workstation,conversationTitle,snapshot,cont
      )}
 
      {!snapshot.hasInspectableWork&&snapshot.helpers.length===0&&(
-      <Text typography="ui" style={s.idleNote}>Nothing queued. No active run, pending sends, or helper activity in this conversation.</Text>
+      <Text typography="ui" style={s.idleNote}>{followUpAccess?'No active run, local pending sends, or helper activity.':'Nothing queued. No active run, pending sends, or helper activity in this conversation.'}</Text>
      )}
     </ScrollView>
     <SectionActions leading={<RoundAction label="Close work and queue" icon={X} onPress={close}/>}/>
    </Animated.View>
   </SafeAreaView>
- </MenuTheme>:null,[open,transition.mounted,transition.backdrop,transition.panel,drag.dragStyle,drag.panHandlers,s,colors,subtitle,snapshot,contextUsage,ordinaryChat,deliveryChecks,onCheckDelivery,onInspectHelper,close]);
+ </MenuTheme>:null,[open,transition.mounted,transition.backdrop,transition.panel,drag.dragStyle,drag.panHandlers,s,colors,subtitle,snapshot,contextUsage,followUpAccess,ordinaryChat,deliveryChecks,onCheckDelivery,onInspectHelper,close]);
 
  const back=useCallback(()=>{if(open)close();},[open,close]);
  const hosted=useOverlayHost(open,transition.mounted,overlay,back);

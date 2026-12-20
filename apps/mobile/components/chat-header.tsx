@@ -3,6 +3,7 @@ import {Pressable,StyleSheet,View} from 'react-native';
 import {ArrowLeft,Search} from 'lucide-react-native';
 import {useChatPalette} from '../chat-theme';
 import {AgentAvatar} from './agent-avatar';
+import type {AgentMascot,MascotState} from '../agent-mascot';
 import {Text} from './app-text';
 import {EdgeFade} from './edge-fade';
 import {TouchTarget} from './touch-target';
@@ -14,6 +15,9 @@ export type ChatHeaderProps={
  agentName:string;
  contextLabel:string;
  photo?:string|null;
+ mascot?:AgentMascot|null;
+ mascotState?:MascotState;
+ animateMascot?:boolean;
  bob?:boolean;
  showSearch?:boolean;
  searchDisabled?:boolean;
@@ -32,6 +36,9 @@ export const ChatHeader=memo(function ChatHeader({
  agentName,
  contextLabel,
  photo,
+ mascot,
+ mascotState,
+ animateMascot,
  bob=true,
  showSearch=true,
  searchDisabled=false,
@@ -49,7 +56,7 @@ export const ChatHeader=memo(function ChatHeader({
   boxShadow:palette.shadow,
  };
  const identityBody=<>
-  <AgentAvatar photo={photo} bob={bob} size={32}/>
+  <AgentAvatar photo={photo} mascot={mascot} mascotState={mascotState} animateMascot={animateMascot??visible} bob={bob} size={32}/>
   <View style={styles.identityText}>
    <Text typography="ui" numberOfLines={1} style={[styles.agentName,{color:palette.ink}]}>{agentName}</Text>
    <Text typography="ui" numberOfLines={1} style={[styles.context,{color:palette.muted}]}>{contextLabel}</Text>

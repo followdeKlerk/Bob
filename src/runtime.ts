@@ -22,6 +22,7 @@ import {createAgentMailbox} from './agent-mailbox.js';
 import {createLocalMcpBridge} from './local-mcp-bridge.js';
 import {notesOperation} from './notes-agent.js';
 import {searchHistory} from './history-search.js';
+import {currentContextEntry} from './history-page.js';
 import { join } from "node:path";
 import {maintenancePort} from './maintenance-port.js';
 import {hostname} from "node:os";
@@ -130,8 +131,16 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const agentDispatch=createAgentDispatch({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
     const agentMailbox=createAgentMailbox({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
     const mailboxBridge=createLocalMcpBridge({tools:agentMailbox.mcpTools,callTool:agentMailbox.callMcpTool});closeMailboxBridge=()=>mailboxBridge.close();
-    const resources = createResources(()=>libraryId,async(source,input)=>{
-      if(input.mode==='search')return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,{...input,originConversationId:Number(source)});
+    const resources = createResources(()=>libraryId,async(source,input,context)=>{
+     if(input.entryId!==undefined){
+       if(!Number.isSafeInteger(input.entryId)||input.entryId<1)throw Error('Invalid entryId');
+       if(input.conversationId!==undefined&&input.conversationId!==Number(source))throw Error('entryId can only be read from this conversation');
+       const chat=await harness.conversation(source,context);if(!chat)throw Error('Conversation not found');
+       const item=currentContextEntry((await chat.context(context)).entries,input.entryId);
+       if(!item)return {conversationId:Number(source),entryId:input.entryId,available:false,reason:'outside-current-context'};
+       return {conversationId:Number(source),entryId:input.entryId,available:true,coverage:'current-context-entry',item};
+     }
+     if(input.mode==='search')return searchHistory({harness,library:{id:libraryId},models} as Runtime,state,{...input,originConversationId:Number(source)});
       if(input.mode==='page'&&input.conversationId===undefined)throw Error('Specify conversationId for page mode.');
       const {mode: _mode,...request}=input;
       if(input.conversationId===undefined&&!input.cursor&&!input.query){const result=await conversationOperation(state,{harness,models,library:{id:libraryId}},{originBackendId:state.id,name:hostname(),allConversations:true,read:[],message:[]},'conversations',{...request,destinationBackendId:state.id,originConversationId:source});return {...result,readOnly:true};}

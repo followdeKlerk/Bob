@@ -24,6 +24,7 @@ import {CrossSessionSearchSheet} from './cross-session-search-sheet';
 import type {CrossSessionHistoryRequest} from '../cross-session-search';
 import {PebbleBob} from './pebble-bob';
 import {AgentAvatar} from './agent-avatar';
+import {mascotStateFromPhase} from '../agent-mascot';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useAgentProfiles} from '../use-agent-profiles';
 import {buildAgentRoster,filterAgentRoster,type AgentRosterEntry} from '../agent-roster';
@@ -98,7 +99,7 @@ const AgentRosterRow=memo(function AgentRosterRow({
    >
     <View style={s.rosterContent}>
      <View testID={`agent-avatar-${entry.key}`} style={s.rosterAvatar}>
-      <AgentAvatar photo={entry.photo} bob={entry.builtin} size={42}/>
+      <AgentAvatar photo={entry.photo} mascot={entry.mascot} mascotState={mascotStateFromPhase(entry.status)} animateMascot={animate} bob={entry.builtin} size={42}/>
       {entry.status==='working'&&entry.primarySession&&<RunningSessionRing animate={animate} id={entry.primarySession.conversationId} size={48}/>}
       {starting&&<View style={s.startingBadge}><ActivityIndicator size="small" color={colors.accent}/></View>}
      </View>
@@ -132,7 +133,7 @@ const AgentSessionRow=memo(function AgentSessionRow({session,index,current,anima
   {index>0&&<View accessible={false} style={s.rowDivider}/>}
   <View style={s.rootRow}>
    <Pressable accessibilityRole="button" accessibilityLabel={`Open ${owner} session ${session.title}`} accessibilityState={{selected:current}} onPress={()=>{selectionHaptic();onOpenSession(session.conversationId);}} onLongPress={hasSessionAction?()=>{Keyboard.dismiss();onOpenActions(session);}:undefined} accessibilityHint={`Session ${session.conversationId}. Opens this conversation. ${label(session.status)}.${activeHelpers?` ${activeHelpers} active ${activeHelpers===1?'helper':'helpers'}.`:''}${hasSessionAction?' Long press for session controls.':''}`} style={s.rootLink}>
-    <View style={s.rootContent}><View testID={`session-avatar-${session.conversationId}`} style={s.avatar}><PebbleBob active={animate} phase={active(session.status)?'working':'idle'} scope={`${scopeKey}:${session.conversationId}`} photo={session.presentation?.photo} bob={session.presentation?.builtin===true} size={36}/>{session.status==='working'&&<RunningSessionRing animate={animate} id={session.conversationId}/>}</View><View style={s.rootDetails}><View testID={`session-title-line-${session.conversationId}`} style={s.titleLine}><Text typography="ui" style={[s.sessionTitle,current&&s.currentTitle]} numberOfLines={2}>{session.title}</Text>{session.pinned&&<Pin accessibilityLabel="Pinned session" size={14} color={colors.accent} style={s.pinIcon}/>}{!stackDate&&date}</View>{showOwner&&<Text testID={`session-owner-${session.conversationId}`} typography="ui" style={s.support} numberOfLines={1}>{owner}</Text>}
+    <View style={s.rootContent}><View testID={`session-avatar-${session.conversationId}`} style={s.avatar}><PebbleBob active={animate} phase={active(session.status)?'working':'idle'} scope={`${scopeKey}:${session.conversationId}`} photo={session.presentation?.photo} mascot={session.presentation?.mascot} bob={session.presentation?.builtin===true} size={36}/>{session.status==='working'&&<RunningSessionRing animate={animate} id={session.conversationId}/>}</View><View style={s.rootDetails}><View testID={`session-title-line-${session.conversationId}`} style={s.titleLine}><Text typography="ui" style={[s.sessionTitle,current&&s.currentTitle]} numberOfLines={2}>{session.title}</Text>{session.pinned&&<Pin accessibilityLabel="Pinned session" size={14} color={colors.accent} style={s.pinIcon}/>}{!stackDate&&date}</View>{showOwner&&<Text testID={`session-owner-${session.conversationId}`} typography="ui" style={s.support} numberOfLines={1}>{owner}</Text>}
     <View testID={`session-metadata-${session.conversationId}`} style={s.metadata}>{activeHelpers>0&&<Text typography="ui" style={s.context}>{`${activeHelpers} ${activeHelpers===1?'helper':'helpers'} active`}</Text>}{session.readOnly&&<Text typography="ui" style={s.context}>Read only</Text>}{stackDate&&date}</View></View></View>
    </Pressable>
    {hasSessionAction&&<Pressable accessibilityRole="button" accessibilityLabel={`Session controls for ${session.title}`} onPress={()=>{Keyboard.dismiss();onOpenActions(session);}} style={s.overflow}><Ellipsis size={18} color={colors.muted}/></Pressable>}
@@ -152,6 +153,7 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
  const {
   profiles,
   bobPhoto,
+  bobMascot,
   bobEditable,
   error:profilesError,
   busy:profilesBusy,
@@ -232,8 +234,8 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
 
  const rosterLoadingEmpty=rosterMode&&loading&&!sessions.length&&!profiles.length;
  const allRosterEntries=useMemo(
-  ()=>rosterMode&&!rosterLoadingEmpty?buildAgentRoster(sessions,profiles,bobPhoto,bobEditable):[],
-  [rosterMode,rosterLoadingEmpty,sessions,profiles,bobPhoto,bobEditable],
+  ()=>rosterMode&&!rosterLoadingEmpty?buildAgentRoster(sessions,profiles,bobPhoto,bobEditable,bobMascot):[],
+  [rosterMode,rosterLoadingEmpty,sessions,profiles,bobPhoto,bobEditable,bobMascot],
  );
  const rosterRows=useMemo(
   ()=>rosterMode?filterAgentRoster(allRosterEntries,query):[],
