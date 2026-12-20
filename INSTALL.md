@@ -39,6 +39,8 @@ By default Bob stores state under `~/.local/share/bob` (pass `--state /absolute/
 
 The Android app and optional tools are separate: backend setup does not install Android build tools or optional packages automatically. Run `bob extras` anytime to grab the latest Android APK (via a scannable terminal QR code or `--download`), Tailscale, Mosh, Playwright Chromium, AGY CLI status, or optional Bob modules.
 
+For multi-runtime chats beyond the built-in **Pi Durable** runtime, Bob automatically detects an installed **Oh My Pi** CLI (`/usr/bin/omp`) or signed-in **Antigravity** CLI (`agy` in `~/.local/bin` or `PATH`) and exposes them in the per-chat runtime picker.
+
 To revisit guided setup, pair a phone, or check an existing backend:
 
 ```sh

@@ -14,7 +14,17 @@
 
 I built Bob because I wanted to hand real work to agents on my own Linux boxes from my phone, lock the screen, and come back later—without babysitting a remote terminal or routing everything through someone else's cloud.
 
-There is no hosted Bob service. The backend runs on your machine, keeps your conversations in [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), talks to your own model accounts (or local ACP runtimes), and pairs directly with the Android app over Tailscale HTTPS.
+There is no hosted Bob service. The backend runs on your machine, keeps your conversations in [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), runs multiple agent runtimes (**Pi Durable**, **Oh My Pi**, and **Antigravity** over ACP) against your own accounts, and pairs directly with the Android app over Tailscale HTTPS.
+
+## Multiple runtimes, one conversation
+
+Switch runtimes per chat without losing your thread—Bob persists canonical history in Pi Durable and bridges your Bob tools, skills, and agent mailbox into external ACP sessions automatically:
+
+| Runtime | How it runs |
+|---|---|
+| **Pi Durable** (built-in) | Bob's native durable runtime with full provider/model picker, thinking effort, tools, subagents, schedules, and background recovery. |
+| **Oh My Pi (OMP)** | Direct `omp` CLI over ACP with per-chat model & thinking selection, live activity/plan streaming, and Bob MCP tools. |
+| **Antigravity (AGY)** | Direct `agy` CLI over ACP with per-chat model & thinking selection, reported context tracking, automatic session rollover, and Bob MCP tools. |
 
 ## What Bob does
 
@@ -25,7 +35,7 @@ There is no hosted Bob service. The backend runs on your machine, keeps your con
 | **Live activity & search** | Concise inline chain-of-thought progress with an expandable Activity sheet (tool calls, reasoning, plans, and context reports), Work & queue status, and loaded + cross-session message search. |
 | **Tools, MCP, skills & memory** | File, shell, web, browser, and native Android phone tools (location, attachments, diagnostics), plus MCP servers with OAuth, codemode tool execution, reusable native skills, and optional Hindsight long-term memory. |
 | **Voice & terminal** | Push-to-talk dictation with live waveform, local Android TTS (including downloadable on-device Kokoro voice models), and an embedded Mosh/tmux **Terminal** (Linux + arm64 Android). |
-| **Schedules, notes & self-updates** | Recurring cron jobs on your backend, a shared Markdown notebook synced across chats and the app, and supervised backend updates + signed Android APK builds right from **Settings → Updates**. |
+| **Schedules, notes & self-updates** | Recurring cron jobs on your backend, a shared Markdown notebook synced across chats and the app, and supervised backend updates + signed Android APK builds right from **Settings → App & updates**. |
 | **Keep connected** | Optional Android foreground service with a screen-off wake lock so returning to a chat reuses the live stream instead of reloading. |
 
 > [!NOTE]
@@ -76,7 +86,7 @@ Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob status`, `bob sta
 
 ### 2. Android app
 
-Install Tailscale on your phone and sign in to the same tailnet, then grab a signed APK from [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) or [build it yourself](INSTALL.md#android-installation). Once paired, you can also trigger supervised backend updates and signed APK builds directly from **Settings → Updates** (or via `npm run ship:apk` from a configured checkout). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
+Install Tailscale on your phone and sign in to the same tailnet, then grab a signed APK from [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) or [build it yourself](INSTALL.md#android-installation). Once paired, you can also trigger supervised backend updates and signed APK builds directly from **Settings → App & updates** (or via `npm run ship:apk` from a configured checkout). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
 
 For terminal chat, build and pair the optional [Rust TUI](apps/tui/README.md) to the same backend.
 
