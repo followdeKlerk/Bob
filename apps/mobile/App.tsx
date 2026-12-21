@@ -77,7 +77,6 @@ import {workstationLabel,cleanWorkstationAlias} from './workstation-label';
 import {WorkstationAliasEditor} from './components/workstation-alias-editor';
 import {useAgentOverview,type AgentSession,type OverviewAgent,type SessionFilter} from './use-agent-overview';
 import {BuildCard,BuildUpdateIndicator,type UpdateIndicatorState} from './components/build-card';
-import {KineticProgressBar} from './components/kinetic-chrome';
 import {LiveStatus} from './components/live-status';
 import {HindsightActivity,AgentReportActivity,LearningActivity} from './components/passive-activity';
 import {useBuildStatus} from './use-build-status';
@@ -274,8 +273,8 @@ const TranscriptRow=React.memo(function TranscriptRow({item,turn,inActivity=fals
   </View>;
 });
 const EMPTY_STRING_ARRAY:string[]=[];
-const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChild,footerClearance,topClearance=0,scope,child,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,pending,waitingForAnswer,composerHeight,outboxError,backend,backends,recorded,display,history,follow,inlineSurfaceById,outgoing,messageEntrances,actionsRef}:{
-  onLiveRowChange?:(running:boolean)=>void;
+const TranscriptView=React.memo(function TranscriptView({v,onLiveTurnChange,isChild,footerClearance,topClearance=0,scope,child,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,pending,waitingForAnswer,composerHeight,outboxError,backend,backends,recorded,display,history,follow,inlineSurfaceById,outgoing,messageEntrances,actionsRef}:{
+  onLiveTurnChange?:(live?:{activity:TurnActivity;open:()=>void})=>void;
   v?:Snapshot;isChild:boolean;footerClearance:number;topClearance?:number;scope:string;child?:number;active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;pending?:string;waitingForAnswer:boolean;composerHeight:number;outboxError?:string;backend?:Backend;backends:Backend[];
   recorded:{entries:Entry[];rawEntries:Entry[];results:Map<string,any>};
   display:{entries:Entry[];gaps:ReadonlyMap<number,number>;dates:ReadonlyMap<number,string>;legacyLive:boolean};
@@ -314,13 +313,21 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
     timelineScope,timelineVisible,recorded.rawEntries,recorded.results,v?.docs['pi.live'],v?.docs['bob.runtime']?.activeRun,
   );
   const visibleLiveTurn=liveTurn&&(liveTurn.running||liveTurn.steps.length>0)?liveTurn:undefined;
-  // Share the actual row state, not a guess based on busy or a stale run ID.
-  const runningRow=!!visibleLiveTurn?.running;
+  // Share the actual live turn with ChatHeader so running chain-of-thought lives
+  // under the agent name and opens the same TurnActivitySheet on tap.
+  const openTurnRef=useRef(openTurn);
+  openTurnRef.current=openTurn;
+  const runningTurn=visibleLiveTurn?.running?visibleLiveTurn:undefined;
   useLayoutEffect(()=>{
-    if(!onLiveRowChange)return;
-    onLiveRowChange(runningRow);
-    return ()=>onLiveRowChange(false);
-  },[onLiveRowChange,runningRow]);
+    if(!onLiveTurnChange)return;
+    if(runningTurn){
+      const id=runningTurn.id;
+      onLiveTurnChange({activity:runningTurn,open:()=>openTurnRef.current(id)});
+    }else{
+      onLiveTurnChange(undefined);
+    }
+    return ()=>onLiveTurnChange(undefined);
+  },[onLiveTurnChange,runningTurn]);
   const schedules=v?.docs['bob.schedules'];
   const renderItem=useCallback(({item}:{item:Entry})=>{
     const inlineSurface=item.inlineSurfaceId?inlineSurfaceById.get(item.inlineSurfaceId):undefined;
@@ -383,7 +390,7 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
       scrollIndicatorInsets={scrollIndicatorInsets}
       ListHeaderComponent={<View style={{gap:CHAT_CONTENT_GAP}} onLayout={event=>{const {width,height}=event.nativeEvent.layout;if(!isChild)actionsRef.current.setVisualWidth(width);follow.setHeaderHeight(height);}}>
         {!isChild&&!!outboxError&&<Text testID="outbox-storage-error" accessibilityLiveRegion="polite" style={styles.caption}>Device storage issue • keep Bob open. Pending messages may not be saved.</Text>}
-        {!!visibleLiveTurn&&<TurnActivityRow activity={visibleLiveTurn} mascot={turnMascot} animate={timelineVisible} onPress={()=>openTurn(visibleLiveTurn.id)}/>}
+        {!!visibleLiveTurn&&(isChild||!visibleLiveTurn.running)&&<TurnActivityRow activity={visibleLiveTurn} mascot={turnMascot} animate={timelineVisible} onPress={()=>openTurn(visibleLiveTurn.id)}/>}
         <LiveStatus live={v?.docs['pi.live']} showProgress={isChild}/>
         {/* Native generation rows retain their list identity when committed.
             Older servers without a task identity keep the bounded legacy slot. */}
@@ -1490,11 +1497,12 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     loadHistory:()=>run(childHistory.load),
     refreshHistory:()=>run(childHistory.refresh),
   };
-  const [hasLiveRow,setHasLiveRow]=useState(false);
+  const [liveHeaderTurn,setLiveHeaderTurn]=useState<{activity:TurnActivity;open:()=>void}>();
+  const hasLiveRow=!!liveHeaderTurn;
   function transcript(v?: Snapshot,isChild=false,footerClearance=0) {
     return (
       <TranscriptView
-        onLiveRowChange={isChild?undefined:setHasLiveRow}
+        onLiveTurnChange={isChild?undefined:setLiveHeaderTurn}
         v={v}
         isChild={isChild}
         footerClearance={footerClearance}
@@ -1729,16 +1737,15 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
           {(()=>{
             const chatIdentity=resolvedChatIdentity;
             const chatAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
-            const baseContextLabel=!chat?'Sessions':listedChat?.meta?.title?.trim()||(readOnly?'Read-only chat':'Main chat');
-            const chatContextLabel=chat&&activeRuntime!=='pi'?`${compactRuntimeLabel(activeRuntime)} · ${baseContextLabel}`:baseContextLabel;
             return <ChatHeader
               topInset={chatTopInset}
               agentName={chatAgentName}
-              contextLabel={chatContextLabel}
               photo={chatIdentity?.photo}
               mascot={chatIdentity?.mascot}
               mascotState={mascotStateFromPhase(pebbleActivity.phase)}
               bob={chatIdentity?chatIdentity.builtin===true:!chat}
+              liveActivity={liveHeaderTurn?.activity}
+              onActivityPress={liveHeaderTurn?.open}
               visible={screen==='Chat'}
               accessibilityHidden={composerRecoveryVisible}
               showSearch
@@ -1788,8 +1795,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               </TouchTarget>}
             </View>}
             <View ref={plusMenuAnchor} collapsable={false} testID="composer-row" onLayout={event=>{const height=event.nativeEvent.layout.height;if(Number.isFinite(height)&&height>0)setComposerRowHeight(previous=>Math.abs(previous-height)>.5?height:previous);}} style={styles.composerRow}>
-            <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&!hasDraft&&styles.composerCapsuleCompact,{backgroundColor:chatPalette.floatingSurface,borderColor:showStop?chatPalette.sendBackground:chatPalette.floatingBorder,boxShadow:chatPalette.shadow}]}>
-              <KineticProgressBar testID="composer-working-bar" active={showStop} inset={22}/>
+            <KeyboardCapsule layout={nativeKeyboardLayout?undefined:composerTransition} style={[styles.composerCapsule,keyboardInset<=0&&!hasDraft&&styles.composerCapsuleCompact,{backgroundColor:chatPalette.floatingSurface,borderColor:chatPalette.floatingBorder,boxShadow:chatPalette.shadow}]}>
               {attachments.length>0&&<ScrollView testID="draft-attachment-previews" accessibilityElementsHidden={boundedComposer&&voiceGeometry.attachmentHeight===0} importantForAccessibility={boundedComposer&&voiceGeometry.attachmentHeight===0?'no-hide-descendants':'auto'} style={{maxHeight:boundedComposer?voiceGeometry.attachmentHeight:136,overflow:'hidden'}} keyboardShouldPersistTaps="handled"><ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:10,padding:12}} style={{maxHeight:136}}>
                 {attachments.map(file=><AttachmentThumbnail key={file.id} name={file.name} mime={file.mime} source={file.drawingData?{uri:file.drawingData}:{uri:file.uri}} onOpen={file.drawingData&&ordinaryChat?()=>{setDrawingEditor(true);}:undefined} disabled={!ordinaryChat||!!pending} onRemove={()=>{
                   const current=scope;

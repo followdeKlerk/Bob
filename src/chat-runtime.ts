@@ -35,6 +35,7 @@ import {AcpStdio,type AcpMessage} from './acp-stdio.js';
 import {createAcpToolBridge} from './acp-tool-bridge.js';
 import {AcpActivityLog} from './acp-activity-log.js';
 import {AcpProtocolError,driveAcpSession,probeAcpCatalog,type AcpMailbox} from './acp-session-driver.js';
+import {createWarmAcpPool,type WarmAcpPoolOptions} from './acp-warm-pool.js';
 import {ACP_POLICY,formatAgyRolloverReason,measuredAgyRollover,sessionOriginFor} from './acp-runtime-policy.js';
 import {findAgy} from './agy-usage.js';
 import {HttpError} from './errors.js';
@@ -476,6 +477,7 @@ export type ChatRuntimeOptions={
  learning?:{queueExplicitRefine:(conversationId:ConversationId,submissionId:number,answerId:number,focus:string,context:Context)=>Promise<TaskId>};
  models?:Pick<Models,'getAuth'>;
  catalogueFence?:CatalogueHandoffFence;
+ warmPool?:WarmAcpPoolOptions;
 };
 
 export function createChatRuntime(state:State,getHarness:()=>Harness,options:ChatRuntimeOptions={}){
@@ -486,6 +488,11 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
  const registeredRuns=new Map<ConversationId,string>();
  const catalogCache=new Map<ExternalRuntimeId,{catalog:RuntimeModelCatalog;fetchedAt:number}>();
  const catalogInFlight=new Map<ExternalRuntimeId,Promise<RuntimeModelCatalog>>();
+ const warmPool=createWarmAcpPool({
+  enabled:options.warmPool?.enabled??!options.transport,
+  idleMs:options.warmPool?.idleMs,
+  maxSessions:options.warmPool?.maxSessions,
+ });
  let closed=false;
 
  const resolveExecutable=async(runtime:ExternalRuntimeId):Promise<string|undefined>=>{
@@ -646,11 +653,13 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     }
    }
   },ctx);
+  if((selection.runtime!==undefined&&selection.runtime!==(currentDoc?.runtime??'pi'))||nextChoice===null)await warmPool.evict(chat.id);
   return view(chat.id);
  }
 
  async function stop(id:ConversationId):Promise<void>{
   await getHarness().commit(async tx=>{delete (await tx.doc(AcpAuthority,id)).active;},ctx);
+  await warmPool.evict(id);
   const running=activeRuns.get(id);
   if(running){
    running.controller.abort();
@@ -778,7 +787,11 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     if(measured)rolloverReason=formatAgyRolloverReason(measured);
    }
    activity.rolloverReason=rolloverReason;
+   const reusableSavedSession=!rolloverReason&&canReuseSession&&savedSession?{sessionId:savedSession.sessionId}:undefined;
+   const warmSession=reusableSavedSession?warmPool.acquire(chat.id,run.runtime,run.cwd,reusableSavedSession.sessionId):undefined;
+   if(!warmSession)await warmPool.evict(chat.id,run.runtime);
    const driven=await driveAcpSession({
+    chatId:chat.id,
     policy:ACP_POLICY[run.runtime],
     cwd:run.cwd,
     executable,
@@ -786,9 +799,16 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     abort:()=>controller.abort(),
     log:activity,
     redact:redactRuntimeText,
-    savedSession:!rolloverReason&&canReuseSession&&savedSession?{sessionId:savedSession.sessionId}:undefined,
+    savedSession:reusableSavedSession,
     choice:savedChoice,
     rolloverReason,
+    warmSession,
+    rebindMailbox:(client,mailbox)=>tools.rebind(client,mailbox),
+    parkWarm:warmPool.enabled?session=>{
+     const parked=warmPool.park(session);
+     if(parked)tools.detachForWarm();
+     return parked;
+    }:undefined,
     transport:options.transport?(receive,onDeath)=>options.transport!(run.runtime,run.cwd,receive,onDeath):undefined,
     track:client=>clients.add(client),
     untrack:client=>clients.delete(client),
@@ -999,7 +1019,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     deviceId:params.deviceId,
     cwd,
     status:'running',
-    progress:'Starting…',
+    progress:warmPool.hasMatch(chat.id,params.runtime,cwd)?'Thinking…':'Starting…',
     output:'',
     startedAt:now,
     updatedAt:now,
@@ -1077,7 +1097,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
     deviceId:'mailbox',
     cwd,
     status:'running',
-    progress:'Starting…',
+    progress:warmPool.hasMatch(chat.id,params.runtime,cwd)?'Thinking…':'Starting…',
     output:'',
     startedAt:now,
     updatedAt:now,
@@ -1164,6 +1184,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   registeredRuns.clear();
   for(const entry of activeRuns.values())entry.controller.abort();
   await Promise.all([...activeRuns.values()].map(entry=>entry.done.catch(()=>{})));
+  await warmPool.closeAll();
   await Promise.all([...clients].map(c=>c.close().catch(()=>{})));
  }
 

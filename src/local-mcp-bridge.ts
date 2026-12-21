@@ -29,7 +29,15 @@ export type LocalMcpSession={
  dropped(sentAt:number,limit:number):boolean;
  waitForList(sentAt:number,limit:number,signal:AbortSignal):Promise<void>;
  renew():LocalMcpSession['servers'];
+ suspend():void;
+ rebind(extra:LocalMcpTools):void;
  close():void;
+};
+
+const IDLE_LOCKED_TOOLS:LocalMcpTools={
+ authorize:async()=>{throw Error('No active ACP prompt');},
+ tools:[],
+ callTool:async()=>{throw Error('No active ACP prompt');},
 };
 
 export type LocalMcpBridge={
@@ -221,6 +229,16 @@ export function createLocalMcpBridge(options:BridgeOptions):LocalMcpBridge{
     revoke(current.token,current.route);
     current=register();
     return current.servers;
+   },
+   suspend(){
+    if(closed||closing)return;
+    for(const running of current.route.running.values())running.abort();
+    current.route.running.clear();
+    current.route.extra=IDLE_LOCKED_TOOLS;
+   },
+   rebind(nextExtra:LocalMcpTools){
+    if(closed||closing)throw Error('Local MCP session closed');
+    current.route.extra=nextExtra;
    },
    close(){closed=true;revoke(current.token,current.route);},
   };

@@ -1298,19 +1298,19 @@ test('chat omits composer status and opening spinner across response phases whil
    expect(displayed()).not.toContain('private provider failure');
    for(const node of activeRoot(tree).findAll(n=>typeof n.props.children==='string'&&/Retrying the response|Waiting for the model provider/.test(n.props.children))){
     let ancestor=node.parent;
-    while(ancestor&&ancestor.props.testID!=='turn-activity-row')ancestor=ancestor.parent;
+    while(ancestor&&ancestor.props.testID!=='chat-header-activity'&&ancestor.props.testID!=='turn-activity-row')ancestor=ancestor.parent;
     expect(ancestor).not.toBeNull();
    }
    stable();
   }
-  // The timeline owns public progress. Never duplicate it in the composer or show private errors anywhere.
+  // The header chain-of-thought owns live progress. Never duplicate it in the composer or show private errors anywhere.
   expect(displayed()).not.toContain('private provider failure');
   expect(activeRoot(tree).findAllByProps({testID:'composer-activity-status'})).toHaveLength(0);
-  const waitingRows=activeRoot(tree).findAll(node=>node.props.testID==='turn-activity-row'&&String(node.props.accessibilityLabel).includes('Waiting for the model provider'));
-  expect(waitingRows.length).toBeGreaterThan(0);
+  const waitingTriggers=activeRoot(tree).findAll(node=>node.props.testID==='chat-header-activity'&&String(node.props.accessibilityLabel).includes('Waiting for the model provider'));
+  expect(waitingTriggers.length).toBeGreaterThan(0);
 
   await publish({run:native,generation:{message:{content:[{type:'text',text:'Older commentary'}]}},tools:[{callId:'read-1',taskId:100,name:'read',status:'running',output:'Readable progress'}]});
-  quiet();expect(activeRoot(tree).findAll(node=>node.props.testID==='turn-activity-row'&&typeof node.props.onPress==='function'&&String(node.props.accessibilityLabel).includes('Read example.txt'))).toHaveLength(1);stable();
+  quiet();expect(activeRoot(tree).findAll(node=>node.props.testID==='chat-header-activity'&&typeof node.props.onPress==='function'&&String(node.props.accessibilityLabel).includes('Read example.txt'))).toHaveLength(1);stable();
   await publish({run:native,compactions:[{taskId:101}]});quiet();expect(activeRoot(tree).findAllByProps({testID:'native-run-status'})).toHaveLength(0);stable();
   await publish({}, {'bob.questions':{pending:{id:'question-1',text:'Which option?',options:['One','Two']}}});quiet();quiet();expect(activeRoot(tree).findAllByProps({testID:'question-card'}).length).toBeGreaterThan(0);stable();
   await publish({run:native}, {}, [{id:99,kind:'pi.run',background:false,abortRequested:true,state:'running'}]);quiet();stable();
@@ -1428,12 +1428,14 @@ test('turn timeline follows its live task into the recorded answer without losin
  const result={id:3,kind:'pi.tool-result',byTaskId:99,model:[{role:'toolResult',toolCallId:'read-1',toolName:'read',content:'PRIVATE_RESULT'}]};
  const answer={id:4,kind:'pi.assistant',byTaskId:99,mobileReply:{version:1,first:1,answer:4},model:[{role:'assistant',content:[{type:'text',text:'Checked the file.'}]}]};
  const rows=(root:Renderer.ReactTestInstance=activeRoot(tree))=>root.findAll(node=>node.props.testID==='turn-activity-row'&&node.props.accessibilityRole==='button'&&typeof node.props.onPress==='function');
+ const headerActivity=(root:Renderer.ReactTestInstance=activeRoot(tree))=>root.findAll(node=>node.props.testID==='chat-header-activity'&&node.props.accessibilityRole==='button'&&typeof node.props.onPress==='function');
  const sheet=()=>activeRoot(tree).findByType(TurnActivitySheet);
  const activeOverlay=()=>tree.root.findAllByProps({testID:'overlay-active'})[0];
  const textOf=(node:Renderer.ReactTestInstance)=>node.findAllByType(Text).map(n=>React.Children.toArray(n.props.children).filter(v=>typeof v==='string'||typeof v==='number').join('')).join(' ');
  try{
   await publish([user],{run:{taskId:99,first:1},generation:{deferred:true}});
-  expect(rows()).toHaveLength(1);
+  expect(headerActivity()).toHaveLength(1);
+  expect(rows()).toHaveLength(0);
   expect(activeRoot(tree).findAllByProps({testID:'composer-work-pill'})).toHaveLength(0);
   expect(activeRoot(tree).findAllByProps({testID:'composer-activity-status'})).toHaveLength(0);
   expect(StyleSheet.flatten(activeRoot(tree).findByProps({testID:'composer-heading'}).props.style).height).toBe(0);
@@ -1443,9 +1445,9 @@ test('turn timeline follows its live task into the recorded answer without losin
   const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});
   const list=activeRoot(tree).findByProps({testID:'chat-history-list'});
   act(()=>draft.props.onChangeText('Keep this draft'));
-  expect(rows()).toHaveLength(1);
-  expect(rows()[0].props.accessibilityLabel).toContain('Read report.txt · 1 step');
-  await act(async()=>rows()[0].props.onPress());
+  expect(headerActivity()).toHaveLength(1);
+  expect(headerActivity()[0].props.accessibilityLabel).toContain('Read report.txt');
+  await act(async()=>headerActivity()[0].props.onPress());
   const id=sheet().props.activity.id;
   expect(activeOverlay().findByProps({testID:'turn-activity-sheet'})).toBeDefined();
   expect(activeOverlay().findAll(node=>node.type===View&&node.props.testID==='turn-activity-live')).toHaveLength(1);

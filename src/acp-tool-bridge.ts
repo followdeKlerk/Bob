@@ -127,35 +127,57 @@ export function createAcpToolBridge(input:{
   }
  }
 
+ async function buildUtilityTools(client:Touchable):Promise<LocalMcpTools>{
+  const agent=await input.chat.agent(ctx);
+  input.onAgent(agent);
+  bindAcpTools(input.run.id,agent.callable);
+  const available=agent.tools.filter(tool=>tool.name!=='list_agents'&&tool.name!=='send_agent_message');
+  const authorize:NonNullable<LocalMcpTools['authorize']>=async(phase,transaction)=>{
+   const prove=async(tx:Tx)=>{
+    input.check();
+    const scope=await tx.doc(AcpAuthority,input.chat.id);
+    if(scope.active!==input.run.id||!await input.sameTurn(tx)||(!await readAcpOwnerReceipt(tx,input.chat.id,input.run.requestId)&&!await readAcpMailboxReceipt(tx,input.chat.id,input.run.requestId)))throw Error('ACP mailbox owner authority expired');
+    if(phase!=='list'&&(!input.prompting()||input.promptDone()))throw Error('No active ACP prompt');
+    input.check();
+   };
+   if(transaction)await prove(transaction);else await input.chat.commit(prove,ctx);
+   input.check();
+  };
+  return {
+   authorize,
+   tools:available.map(({name,description,parameters})=>({name,description,inputSchema:{...parameters,type:'object'}})),
+   callTool:(name,args,signal)=>{
+    const call=runUtility(client,name,args,signal);
+    calls.add(call);
+    return call.finally(()=>calls.delete(call));
+   },
+  };
+ }
+
  return {
   get usedMemory(){return usedMemory;},
   close(){session?.close();},
+  detachForWarm(){session=undefined;},
   drain:async()=>{await Promise.allSettled(calls);},
+  async rebind(client:Touchable,mailbox:AcpMailbox):Promise<AcpMailbox>{
+   const utilityTools=await buildUtilityTools(client);
+   input.check();
+   for(const server of mailbox.servers())input.noteBearer(server.headers[0].value.slice(7));
+   mailbox.rebind?.(utilityTools);
+   return {
+    servers:()=>mailbox.servers(),
+    listedWithin:(since,limit)=>mailbox.listedWithin(since,limit),
+    waitForList:(since,limit,signal)=>mailbox.waitForList(since,limit,signal),
+    dropped:(since,limit)=>mailbox.dropped(since,limit),
+    renew:()=>mailbox.renew(),
+    suspend:()=>mailbox.suspend?.(),
+    rebind:nextExtra=>mailbox.rebind?.(nextExtra),
+    close:()=>mailbox.close(),
+    drain:async()=>{await Promise.allSettled(calls);},
+   };
+  },
   async attach(client:Touchable):Promise<AcpMailbox|undefined>{
-   const agent=await input.chat.agent(ctx);
-   input.onAgent(agent);
-   bindAcpTools(input.run.id,agent.callable);
-   const available=agent.tools.filter(tool=>tool.name!=='list_agents'&&tool.name!=='send_agent_message');
-   const authorize:NonNullable<LocalMcpTools['authorize']>=async(phase,transaction)=>{
-    const prove=async(tx:Tx)=>{
-     input.check();
-     const scope=await tx.doc(AcpAuthority,input.chat.id);
-     if(scope.active!==input.run.id||!await input.sameTurn(tx)||(!await readAcpOwnerReceipt(tx,input.chat.id,input.run.requestId)&&!await readAcpMailboxReceipt(tx,input.chat.id,input.run.requestId)))throw Error('ACP mailbox owner authority expired');
-     if(phase!=='list'&&(!input.prompting()||input.promptDone()))throw Error('No active ACP prompt');
-     input.check();
-    };
-    if(transaction)await prove(transaction);else await input.chat.commit(prove,ctx);
-    input.check();
-   };
-   const utilityTools:LocalMcpTools={
-    authorize,
-    tools:available.map(({name,description,parameters})=>({name,description,inputSchema:{...parameters,type:'object'}})),
-    callTool:(name,args,signal)=>{
-     const call=runUtility(client,name,args,signal);
-     calls.add(call);
-     return call.finally(()=>calls.delete(call));
-    },
-   };
+   const utilityTools=await buildUtilityTools(client);
    session=await input.bridge?.registerChat(input.chat.id,utilityTools);
    input.check();
    if(!session)return undefined;
@@ -170,6 +192,8 @@ export function createAcpToolBridge(input:{
     waitForList:(since,limit,signal)=>current.waitForList(since,limit,signal),
     dropped:(since,limit)=>current.dropped(since,limit),
     renew(){current.renew();},
+    suspend(){current.suspend();},
+    rebind(nextExtra){current.rebind(nextExtra);},
     close(){current.close();},
     drain:async()=>{await Promise.allSettled(calls);},
    };

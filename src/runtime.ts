@@ -73,7 +73,7 @@ export function composeResources(base:import('@earendil-works/pi-durable').Exten
     wraps:all.flatMap(extension=>extension.wraps??[]),
   });
 }
-export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean;agyTransport?:NonNullable<Parameters<typeof createManagedAgy>[2]>['transport'];agyMaxReviews?:number;runtimeTransport?:ChatRuntimeOptions['transport'];runtimeExecutables?:ChatRuntimeOptions['executables']}={}) {
+export async function openRuntime(state: State, testModels?: Models, testMcpTransport?: Parameters<typeof createInteractive>[1], options:{resume?:boolean;agyTransport?:NonNullable<Parameters<typeof createManagedAgy>[2]>['transport'];agyMaxReviews?:number;runtimeTransport?:ChatRuntimeOptions['transport'];runtimeExecutables?:ChatRuntimeOptions['executables'];runtimeWarmPool?:ChatRuntimeOptions['warmPool']}={}) {
   const releaseOwner=acquireOwner(state.dir);
   let disposeCustom=()=>{};
   let closeCatalog=async()=>{};
@@ -169,7 +169,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const email=createEmailRead(()=>harness);
     const phone=createPhoneTools(state,async(id,context)=>{const library=await harness.conversation(libraryId,context),chat=await harness.conversation(id,context);return library&&chat?{h:harness,library,chat}:undefined;},agentDispatch.authorizeOrigin);
     const managedAgy=createManagedAgy(state,()=>harness,{transport:options.agyTransport,maxReviews:options.agyMaxReviews});closeManagedAgy=()=>managedAgy.close();
-    const chatRuntime=createChatRuntime(state,()=>harness,{transport:options.runtimeTransport,executables:options.runtimeExecutables,mailboxBridge,memory,learning,models,catalogueFence:catalogueHandoffFence});closeChatRuntime=()=>chatRuntime.close();
+    const chatRuntime=createChatRuntime(state,()=>harness,{transport:options.runtimeTransport,executables:options.runtimeExecutables,warmPool:options.runtimeWarmPool,mailboxBridge,memory,learning,models,catalogueFence:catalogueHandoffFence});closeChatRuntime=()=>chatRuntime.close();
     const diagnostics=createDiagnosticExtension(state,async(id,context)=>(await harness.conversation(id as ConversationId,context))??undefined,agentDispatch.authorizeOrigin);
     // Host-composed custom extension: existing resources selections gain the tool,
     // without changing persisted module identities or any existing task definition.

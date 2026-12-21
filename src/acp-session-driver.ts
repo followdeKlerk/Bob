@@ -19,6 +19,9 @@ import {
 } from './acp-runtime-policy.js';
 import type {RuntimeActivityStep,RuntimePlan,RuntimeRunState,RuntimeRunStatus,RuntimeSessionOrigin} from './chat-runtime-contracts.js';
 import type {RuntimeModelCatalog,RuntimeModelOption,RuntimeThinkingOption} from './chat-runtime.js';
+import type {LocalMcpTools} from './local-mcp-bridge.js';
+import type {WarmAcpHandlers,WarmAcpSession} from './acp-warm-pool.js';
+import type {ConversationId} from '@earendil-works/pi-durable';
 
 /** A dropped or malformed ACP pipe. Distinct from an owner cancel. */
 export class AcpProtocolError extends Error{}
@@ -29,6 +32,8 @@ export type AcpMailbox={
  waitForList(since:number,limit:number,signal:AbortSignal):Promise<void>;
  dropped(since:number,limit:number):boolean;
  renew():void;
+ suspend?():void;
+ rebind?(extra:LocalMcpTools):void;
  close():void;
  drain():Promise<void>;
 };
@@ -201,6 +206,7 @@ export async function probeAcpCatalog(input:{
 }
 
 export async function driveAcpSession(input:{
+ chatId?:ConversationId;
  policy:AcpRuntimePolicy;
  cwd:string;
  executable?:string;
@@ -211,6 +217,9 @@ export async function driveAcpSession(input:{
  savedSession?:{sessionId:string};
  choice?:{modelId?:string;thinkingLevel?:string};
  rolloverReason?:string;
+ warmSession?:WarmAcpSession;
+ rebindMailbox?:(client:AcpStdio,mailbox:AcpMailbox)=>Promise<AcpMailbox>;
+ parkWarm?:(session:WarmAcpSession)=>boolean;
  transport?:(receive:(message:AcpMessage)=>void,onDeath:(error:Error)=>void)=>AcpStdio;
  track:(client:AcpStdio)=>void;
  untrack:(client:AcpStdio)=>void;
@@ -225,20 +234,25 @@ export async function driveAcpSession(input:{
  let mailbox:AcpMailbox|undefined;
  let sessionId:string|undefined;
  let stopping=false;
+ let keepWarm=false;
  let stopOnce:Promise<void>|undefined;
  let protocolError:AcpProtocolError|undefined;
+ let clientDead=false;
+ let setHandlers:((handlers:WarmAcpHandlers)=>void)|undefined;
+ let deadCheck:(()=>boolean) = ()=>clientDead;
  const abortTurn=()=>{try{input.abort();}catch{/* Already aborted. */}};
  const stopClient=()=>{
   stopping=true;
   return stopOnce??=(async()=>{
    mailbox?.close();
    if(!client)return;
-   try{if(sessionId)client.notify('session/cancel',{sessionId});}catch{}
+   try{if(sessionId&&!deadCheck())client.notify('session/cancel',{sessionId});}catch{}
    await delay(100);
    await client.close();
    input.untrack(client);
   })();
  };
+ const onAbort=()=>{if(!keepWarm)void stopClient();};
  const receive=(message:AcpMessage)=>{
   if(input.signal.aborted)return;
   try{
@@ -272,6 +286,7 @@ export async function driveAcpSession(input:{
   }
  };
  const onDeath=(error:Error)=>{
+  clientDead=true;
   if(!stopping){
    protocolError=new AcpProtocolError(error.message);
    abortTurn();
@@ -283,62 +298,93 @@ export async function driveAcpSession(input:{
  };
  try{
   input.check();
-  client=input.transport
-   ?input.transport(receive,onDeath)
-   :new AcpStdio(input.cwd,receive,onDeath,input.executable!,[...policy.launchArgs]);
-  input.track(client);
-  input.signal.addEventListener('abort',()=>{void stopClient();},{once:true});
-  log.progress='Connecting…';
-  await log.flushNow();
-  const init=await client.rpc('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'bob-chat-runtime',version:'1'}},ACP_SETUP_TIMEOUT_MS);
-  guard();
-  if(init?.protocolVersion!==1)throw new AcpProtocolError(`Unsupported ${policy.name} ACP protocol version`);
-  mailbox=await input.attachMailbox(client);
-  guard();
-  const canResume=!!init.agentCapabilities?.sessionCapabilities?.resume;
-  const canLoad=!!init.agentCapabilities?.loadSession;
   let resumed=false;
+  let supportsImages=false;
   let sessionConfigOptions:unknown;
   let sessionModels:any;
-  if(!input.rolloverReason&&input.savedSession&&(canResume||canLoad)){
-   try{
-    const method=canResume?'session/resume':'session/load';
-    const attachingAt=Date.now();
-    const loaded=await client.rpc(method,{sessionId:input.savedSession.sessionId,cwd:input.cwd,mcpServers:mailbox?.servers()??[]},ACP_SETUP_TIMEOUT_MS);
+  let applied:{modelId?:string;thinkingLevel?:string};
+  input.signal.addEventListener('abort',onAbort,{once:true});
+  if(input.warmSession&&!input.warmSession.dead()){
+   const warm=input.warmSession;
+   client=warm.client;
+   mailbox=warm.mailbox;
+   sessionId=warm.sessionId;
+   supportsImages=warm.supportsImages;
+   sessionConfigOptions=warm.sessionConfigOptions;
+   sessionModels=warm.sessionModels;
+   setHandlers=warm.setHandlers;
+   deadCheck=warm.dead;
+   resumed=true;
+   warm.setHandlers({receive,onDeath});
+   if(mailbox&&input.rebindMailbox){
+    mailbox=await input.rebindMailbox(client,mailbox);
     guard();
-    const loadedId=typeof loaded?.sessionId==='string'?loaded.sessionId:input.savedSession.sessionId;
-    if(loadedId===input.savedSession.sessionId&&policy.resumeRequiresMailboxList&&mailbox){
-     if(!mailbox.listedWithin(attachingAt,ACP_MCP_LIST_LIMIT_MS)){
-      await mailbox.waitForList(attachingAt,ACP_MCP_LIST_LIMIT_MS,input.signal);
-      guard();
-      if(mailbox.dropped(attachingAt,ACP_MCP_LIST_LIMIT_MS))throw Error('AGY did not reattach the Bob mailbox');
-     }
-    }
-    if(loadedId===input.savedSession.sessionId){
-     sessionId=input.savedSession.sessionId;
-     sessionConfigOptions=loaded?.configOptions;
-     sessionModels=loaded?.models;
-     resumed=true;
-    }
-   }catch{
-    guard();
-    mailbox?.renew();
    }
-  }
-  if(!resumed){
-   const created=await client.rpc('session/new',{cwd:input.cwd,mcpServers:mailbox?.servers()??[]},ACP_SETUP_TIMEOUT_MS);
+   const needsChoice=(input.choice?.modelId&&input.choice.modelId!==warm.appliedModelId)||(input.choice?.thinkingLevel&&input.choice.thinkingLevel!==warm.appliedThinkingLevel);
+   if(needsChoice){
+    applied=await applyChoice(client,policy,sessionId,sessionConfigOptions,sessionModels,input.choice,true,guard);
+   }else{
+    applied={modelId:warm.appliedModelId,thinkingLevel:warm.appliedThinkingLevel};
+   }
+  }else{
+   let activeHandlers:WarmAcpHandlers={receive,onDeath};
+   setHandlers=handlers=>{activeHandlers=handlers;};
+   const dispatchReceive=(message:AcpMessage)=>activeHandlers.receive(message);
+   const dispatchDeath=(error:Error)=>{clientDead=true;activeHandlers.onDeath(error);};
+   client=input.transport
+    ?input.transport(dispatchReceive,dispatchDeath)
+    :new AcpStdio(input.cwd,dispatchReceive,dispatchDeath,input.executable!,[...policy.launchArgs]);
+   input.track(client);
+   log.progress='Connecting…';
+   await log.flushNow();
+   const init=await client.rpc('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'bob-chat-runtime',version:'1'}},ACP_SETUP_TIMEOUT_MS);
    guard();
-   const createdId=created?.sessionId;
-   if(typeof createdId!=='string'||!createdId||createdId.length>256||input.redact(createdId).redacted){
-    throw new AcpProtocolError(`Invalid ${policy.name} session identifier`);
+   if(init?.protocolVersion!==1)throw new AcpProtocolError(`Unsupported ${policy.name} ACP protocol version`);
+   supportsImages=init.agentCapabilities?.promptCapabilities?.image===true;
+   mailbox=await input.attachMailbox(client);
+   guard();
+   const canResume=!!init.agentCapabilities?.sessionCapabilities?.resume;
+   const canLoad=!!init.agentCapabilities?.loadSession;
+   if(!input.rolloverReason&&input.savedSession&&(canResume||canLoad)){
+    try{
+     const method=canResume?'session/resume':'session/load';
+     const attachingAt=Date.now();
+     const loaded=await client.rpc(method,{sessionId:input.savedSession.sessionId,cwd:input.cwd,mcpServers:mailbox?.servers()??[]},ACP_SETUP_TIMEOUT_MS);
+     guard();
+     const loadedId=typeof loaded?.sessionId==='string'?loaded.sessionId:input.savedSession.sessionId;
+     if(loadedId===input.savedSession.sessionId&&policy.resumeRequiresMailboxList&&mailbox){
+      if(!mailbox.listedWithin(attachingAt,ACP_MCP_LIST_LIMIT_MS)){
+       await mailbox.waitForList(attachingAt,ACP_MCP_LIST_LIMIT_MS,input.signal);
+       guard();
+       if(mailbox.dropped(attachingAt,ACP_MCP_LIST_LIMIT_MS))throw Error('AGY did not reattach the Bob mailbox');
+      }
+     }
+     if(loadedId===input.savedSession.sessionId){
+      sessionId=input.savedSession.sessionId;
+      sessionConfigOptions=loaded?.configOptions;
+      sessionModels=loaded?.models;
+      resumed=true;
+     }
+    }catch{
+     guard();
+     mailbox?.renew();
+    }
    }
-   sessionId=createdId;
-   sessionConfigOptions=created?.configOptions;
-   sessionModels=created?.models;
+   if(!resumed){
+    const created=await client.rpc('session/new',{cwd:input.cwd,mcpServers:mailbox?.servers()??[]},ACP_SETUP_TIMEOUT_MS);
+    guard();
+    const createdId=created?.sessionId;
+    if(typeof createdId!=='string'||!createdId||createdId.length>256||input.redact(createdId).redacted){
+     throw new AcpProtocolError(`Invalid ${policy.name} session identifier`);
+    }
+    sessionId=createdId;
+    sessionConfigOptions=created?.configOptions;
+    sessionModels=created?.models;
+   }
+   applied=await applyChoice(client,policy,sessionId!,sessionConfigOptions,sessionModels,input.choice,resumed,guard);
   }
-  const applied=await applyChoice(client,policy,sessionId!,sessionConfigOptions,sessionModels,input.choice,resumed,guard);
   log.contextModelId=applied.modelId;
-  const prepared=await input.preparePrompt({resumed,images:init.agentCapabilities?.promptCapabilities?.image===true});
+  const prepared=await input.preparePrompt({resumed,images:supportsImages});
   log.sessionOrigin=sessionOriginFor(resumed,prepared.handoff);
   await log.flushNow();
   log.progress='Thinking…';
@@ -348,15 +394,47 @@ export async function driveAcpSession(input:{
   input.bindPrompt(()=>log.prompting&&!log.promptDone&&input.promptActive());
   const rawResult=await client.rpc('session/prompt',{sessionId,prompt:prepared.blocks},ACP_TURN_TIMEOUT_MS,()=>log.finishPrompt(),{idleTimeoutMs:ACP_IDLE_TURN_TIMEOUT_MS});
   guard();
-  mailbox?.close();
-  await mailbox?.drain();
-  guard();
   const result=verifyPromptResult(rawResult);
   const redactedOutput=result.stopReason==='cancelled'?'':log.redactedOutput();
   const cancelled=result.stopReason==='cancelled';
   const partial=result.stopReason==='max_tokens'||result.stopReason==='max_turn_requests';
   const refused=result.stopReason==='refusal';
   const status:RuntimeRunStatus=cancelled?'cancelled':partial?'partial':refused?'refused':'completed';
+  const canPark=status==='completed'&&!!input.parkWarm&&input.chatId!==undefined&&!!client&&!!sessionId&&!!setHandlers&&!protocolError&&!input.signal.aborted&&!deadCheck();
+  if(canPark){
+   mailbox?.suspend?.();
+   await mailbox?.drain();
+   guard();
+   const warmClient=client!;
+   const warmMailbox=mailbox;
+   const warmSessionId=sessionId!;
+   const warmClose=async()=>{
+    warmMailbox?.close();
+    await warmClient.close().catch(()=>{});
+    input.untrack(warmClient);
+   };
+   keepWarm=input.parkWarm!({
+    chatId:input.chatId!,
+    runtime:policy.id,
+    cwd:input.cwd,
+    sessionId:warmSessionId,
+    client:warmClient,
+    mailbox:warmMailbox,
+    supportsImages,
+    sessionConfigOptions,
+    sessionModels,
+    appliedModelId:applied.modelId,
+    appliedThinkingLevel:applied.thinkingLevel,
+    setHandlers:setHandlers!,
+    dead:deadCheck,
+    close:warmClose,
+   });
+  }
+  if(!keepWarm){
+   mailbox?.close();
+   await mailbox?.drain();
+   guard();
+  }
   const finalText=partial||refused?redactedOutput:redactedOutput||(cancelled?`${policy.name} turn was cancelled.`:`${policy.name} completed without text output.`);
   return {
    stopReason:result.stopReason,status,finalText,redactedOutput,steps:log.settledActivity(status),plan:log.plan,context:log.context,
@@ -367,9 +445,10 @@ export async function driveAcpSession(input:{
   if(protocolError)throw protocolError;
   throw error;
  }finally{
+  input.signal.removeEventListener('abort',onAbort);
   // Settlement belongs to the host and must not wait for process-group teardown.
   log.stopPublishing();
-  void stopClient().catch(()=>{});
+  if(!keepWarm)void stopClient().catch(()=>{});
  }
 }
 

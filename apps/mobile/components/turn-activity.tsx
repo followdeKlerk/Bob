@@ -30,17 +30,21 @@ function formatStepHeadline(step:TurnStep):string{
  return step.text;
 }
 
-function liveHeadline(activity:TurnActivity):string{
- if(activity.label)return activity.label;
+function tidyHeadline(text:string):string{
+ return text.replace(/[`*_~]+/g,'').replace(/\s+/g,' ').trim();
+}
+
+export function liveHeadline(activity:TurnActivity):string{
+ if(activity.label)return tidyHeadline(activity.label)||'Working…';
  const steps=activity.steps.filter(step=>!isMetadataStep(step));
  const activeAction=[...steps].reverse().find(s=>s.kind!=='reasoning'&&s.status==='running');
- if(activeAction)return formatStepHeadline(activeAction);
+ if(activeAction)return tidyHeadline(formatStepHeadline(activeAction))||'Working…';
  const activePlan=activity.plan?.entries.find(item=>item.status==='in_progress');
- if(activePlan)return activePlan.text;
+ if(activePlan)return tidyHeadline(activePlan.text)||'Working…';
  const activeReasoning=[...steps].reverse().find(s=>s.kind==='reasoning'&&s.status==='running');
- if(activeReasoning)return formatStepHeadline(activeReasoning);
+ if(activeReasoning)return tidyHeadline(formatStepHeadline(activeReasoning))||'Thinking…';
  const last=steps.at(-1);
- if(last)return formatStepHeadline(last);
+ if(last)return tidyHeadline(formatStepHeadline(last))||'Working…';
  return 'Working…';
 }
 
@@ -72,7 +76,7 @@ const Step=memo(function Step({step,last,onExpand}:{step:TurnStep;last:boolean;o
   </View>
   <View style={styles.stepBody}>
    <Text selectable style={[step.kind==='update'?styles.updateText:styles.toolText,{color:ink}]}>{step.text}</Text>
-   {!!step.subtitle&&<Text numberOfLines={2} style={[styles.subtitle,{color:colors.muted}]}>{step.subtitle}</Text>}
+   {!!step.subtitle&&<Text numberOfLines={4} style={[styles.subtitle,{color:colors.muted}]}>{step.subtitle}</Text>}
    {(step.kind==='agent'||step.status)&&<Text typography="ui" style={[styles.caption,{color:failed?colors.danger:colors.muted}]}>{[step.kind==='agent'?'Agent':undefined,step.status==='unknown'?'Status unknown':step.status].filter(Boolean).join(' · ')}</Text>}
    {!!step.detail&&<>
     <Pressable accessibilityRole="button" accessibilityLabel={`${expanded?'Hide':'Show'} step details`} accessibilityState={{expanded}} onPress={toggle} style={styles.detailsButton}>

@@ -33,14 +33,14 @@ const secretPattern=/(?:api[_ -]?key|password|authorization|access[_ -]?token|se
 function publicText(value:unknown):string|undefined{
  const text=replyText(value).trim();
  if(!text||/<\/?(?:think|thinking|analysis|reasoning|tool_call|tool_result)\b/i.test(text)||secretPattern.test(text))return undefined;
- return text.length>600?text.slice(0,600)+'…':text;
+ return text.length>1200?text.slice(0,1200)+'…':text;
 }
-function safeExcerpt(value:string|undefined,max=160):string|undefined{
+function safeExcerpt(value:string|undefined,max=320):string|undefined{
  const trimmed=value?.replace(/\s+/g,' ').trim();
  if(!trimmed||secretPattern.test(trimmed))return undefined;
  return trimmed.length>max?trimmed.slice(0,max)+'…':trimmed;
 }
-function safeDetail(value:string|undefined,max=2400):string|undefined{
+function safeDetail(value:string|undefined,max=4800):string|undefined{
  const trimmed=value?.trim();
  if(!trimmed||secretPattern.test(trimmed))return undefined;
  return trimmed.length>max?trimmed.slice(0,max)+'\n…':trimmed;
@@ -50,7 +50,7 @@ function formatToolStep(name:unknown,args:unknown,result?:LinkedResult,slot?:any
  const serializedArgs=args!==undefined?typeof args==='string'?args:JSON.stringify(args):'';
  const presented=serializedArgs?toolPresentation(rawName,serializedArgs):{title:action(name)};
  const title=presented.title&&presented.title!=='Tool output'&&presented.title!=='Tool result'?presented.title:action(name);
- const subtitle=safeExcerpt(presented.command??presented.detail,120);
+ const subtitle=safeExcerpt(presented.command??presented.detail,240);
  const detailParts:string[]=[];
  if(presented.command){
   const cmd=safeDetail(presented.command,1200);
@@ -258,8 +258,8 @@ export function buildTurnActivities(entries:readonly ReplyEntry[],results:Readon
      const thinking=m.content.filter((b:any)=>b?.type==='thinking'&&typeof b.thinking==='string'&&b.thinking.trim()).map((b:any)=>b.thinking.trim()).join('\n\n');
      if(thinking){
       hasToolOrThinking=true;
-      const body=safeDetail(thinking,2400);
-      if(body)add({id:`reasoning:${e.id}:${index}`,kind:'reasoning',text:'Reasoning',subtitle:safeExcerpt(thinking,100),detail:body,status:'completed',at});
+      const body=safeDetail(thinking,4800);
+      if(body)add({id:`reasoning:${e.id}:${index}`,kind:'reasoning',text:'Reasoning',subtitle:safeExcerpt(thinking,200),detail:body,status:'completed',at});
      }
      for(const b of m.content)if(b?.type==='toolCall'&&typeof b.id==='string'&&b.id){hasToolOrThinking=true;tool(b.id,b.name,at,undefined,b.arguments);}
     }
