@@ -43,6 +43,7 @@
     "assets/architecture-light.svg",
     "assets/architecture-dark.svg",
     "packages/memory/README.md",
+    "apps/tui/README.md",
     "apps/mobile/android/app/src/main/assets/fonts/README.md",
     "apps/mobile/android/app/src/main/assets/fonts/OFL.txt",
     "apps/mobile/android/app/src/main/assets/fonts/nunito",

@@ -788,7 +788,7 @@ function drawBody(
       c.px(16 + ox, 25 + oy, ledOn ? (state === 'error' ? p.alert : p.spark) : p.outline);
       c.px(18 + ox, 25 + oy, p.outline);
     } else {
-      // Friendly full-face robot (Tecglass Expert with glasses!)
+      // Friendly full-face robot with glasses
       // Subtle nose & warm smile
       c.px(15 + ox, 20 + oy, p.outline);
       c.px(16 + ox, 20 + oy, p.outline);
@@ -1197,7 +1197,7 @@ function drawEyes(
   }
 
   if (eyes === 'glasses') {
-    // Chunky rounded pixel glasses with glossy blue-white lenses (matches tecglass-expert.png & researcher.png!)
+    // Chunky rounded pixel glasses with glossy blue-white lenses
     const pupilShift = glanceX > 0 ? 1 : glanceX < 0 ? -1 : 0;
     // Side white temple arms
     c.hline(6 + ox, 15 + oy, 2, p.eyeLight);
@@ -1264,7 +1264,7 @@ function drawHat(
   const oy = dy;
 
   if (hat === 'hardhat') {
-    // Chunky 3-rib construction hard-hat (matches worker.png & tecglass-expert.png!)
+    // Chunky 3-rib construction hard-hat
     c.hline(13 + ox, 2 + oy, 6, p.outline);
     c.hline(10 + ox, 3 + oy, 12, p.outline);
     c.hline(8 + ox, 4 + oy, 16, p.outline);
