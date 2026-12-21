@@ -40,17 +40,20 @@ const RollingActivityText=memo(function RollingActivityText({text,color}:{text:s
  const motion=useAppMotion();
  const [current,setCurrent]=useState(text);
  const [previous,setPrevious]=useState<string|null>(null);
+ const lastText=useRef(text);
  const progress=useRef(new Animated.Value(1)).current;
 
  useEffect(()=>{
-  if(text===current)return;
+  if(text===lastText.current)return;
+  const outgoing=lastText.current;
+  lastText.current=text;
   if(!motion){
    setPrevious(null);
    setCurrent(text);
    progress.setValue(1);
    return;
   }
-  setPrevious(current);
+  setPrevious(outgoing);
   setCurrent(text);
   progress.stopAnimation();
   progress.setValue(0);
@@ -66,7 +69,7 @@ const RollingActivityText=memo(function RollingActivityText({text,color}:{text:s
    if(active&&finished)setPrevious(null);
   });
   return()=>{active=false;animation.stop();};
- },[text,current,motion,progress]);
+ },[text,motion,progress]);
 
  const outgoingY=progress.interpolate({inputRange:[0,1],outputRange:[0,-ROLL_DISTANCE]});
  const outgoingOpacity=progress.interpolate({inputRange:[0,1],outputRange:[1,0]});

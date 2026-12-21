@@ -92,7 +92,9 @@ test('running chain of thought renders under agent name, updates cleanly, and op
  expect(onActivityPress).toHaveBeenCalledTimes(1);
 
  await act(async()=>{tree!.update(render(turn('Running tests')));});
- expect(tree!.root.findByProps({testID:'chat-header-activity'}).props.accessibilityLabel).toBe('Running tests');
+ const updatedPill=tree!.root.findByProps({testID:'chat-header-activity'});
+ expect(updatedPill.props.accessibilityLabel).toBe('Running tests');
+ expect(texts(updatedPill)).toContain('Running tests');
 
  await act(async()=>{tree!.update(render(turn('Running tests',false)));});
  expect(tree!.root.findAllByProps({testID:'chat-header-activity'})).toHaveLength(0);

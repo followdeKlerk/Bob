@@ -163,18 +163,8 @@ export function createAcpToolBridge(input:{
    const utilityTools=await buildUtilityTools(client);
    input.check();
    for(const server of mailbox.servers())input.noteBearer(server.headers[0].value.slice(7));
-   mailbox.rebind?.(utilityTools);
-   return {
-    servers:()=>mailbox.servers(),
-    listedWithin:(since,limit)=>mailbox.listedWithin(since,limit),
-    waitForList:(since,limit,signal)=>mailbox.waitForList(since,limit,signal),
-    dropped:(since,limit)=>mailbox.dropped(since,limit),
-    renew:()=>mailbox.renew(),
-    suspend:()=>mailbox.suspend?.(),
-    rebind:nextExtra=>mailbox.rebind?.(nextExtra),
-    close:()=>mailbox.close(),
-    drain:async()=>{await Promise.allSettled(calls);},
-   };
+   mailbox.rebind?.(utilityTools,async()=>{await Promise.allSettled(calls);});
+   return mailbox;
   },
   async attach(client:Touchable):Promise<AcpMailbox|undefined>{
    const utilityTools=await buildUtilityTools(client);
@@ -182,6 +172,7 @@ export function createAcpToolBridge(input:{
    input.check();
    if(!session)return undefined;
    const current=session;
+   let drainCurrent=async()=>{await Promise.allSettled(calls);};
    return {
     servers(){
      const servers=current.servers;
@@ -193,9 +184,12 @@ export function createAcpToolBridge(input:{
     dropped:(since,limit)=>current.dropped(since,limit),
     renew(){current.renew();},
     suspend(){current.suspend();},
-    rebind(nextExtra){current.rebind(nextExtra);},
+    rebind(nextExtra,nextDrain){
+     current.rebind(nextExtra);
+     if(nextDrain)drainCurrent=nextDrain;
+    },
     close(){current.close();},
-    drain:async()=>{await Promise.allSettled(calls);},
+    drain:()=>drainCurrent(),
    };
   },
  };

@@ -142,6 +142,13 @@ test('warm ACP pool reuses subprocess across turns, fails closed while idle, reb
   assert.equal(chatRecords().length,1);
   assert.deepEqual(chatRecords()[0].rpcs.map(r=>r.method),['initialize','session/new','session/prompt','session/prompt','session/set_config_option','session/prompt']);
 
+  // Turn 3b: switching BACK to m1 MUST also call session/set_config_option (not skip due to stale configOptions!)
+  await runtime.chatRuntime.selectRuntime(chat,{runtime:'agy',modelId:'m1'});
+  const v3b=await sendAndWait('back to model 1');
+  assert.equal(v3b.lastRun?.status,'completed');
+  assert.equal(chatRecords().length,1);
+  assert.deepEqual(chatRecords()[0].rpcs.map(r=>r.method),['initialize','session/new','session/prompt','session/prompt','session/set_config_option','session/prompt','session/set_config_option','session/prompt']);
+
   // Idle TTL expiration evicts & closes the warm process and revokes the MCP token
   await delay(750);
   assert.equal(chatRecords()[0].closed,true);

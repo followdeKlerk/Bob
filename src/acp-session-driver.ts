@@ -33,7 +33,7 @@ export type AcpMailbox={
  dropped(since:number,limit:number):boolean;
  renew():void;
  suspend?():void;
- rebind?(extra:LocalMcpTools):void;
+ rebind?(extra:LocalMcpTools,drain?:()=>Promise<void>):void;
  close():void;
  drain():Promise<void>;
 };
@@ -235,6 +235,7 @@ export async function driveAcpSession(input:{
  let sessionId:string|undefined;
  let stopping=false;
  let keepWarm=false;
+ let warmAdopted=false;
  let stopOnce:Promise<void>|undefined;
  let protocolError:AcpProtocolError|undefined;
  let clientDead=false;
@@ -302,10 +303,11 @@ export async function driveAcpSession(input:{
   let supportsImages=false;
   let sessionConfigOptions:unknown;
   let sessionModels:any;
-  let applied:{modelId?:string;thinkingLevel?:string};
+  let applied:{modelId?:string;thinkingLevel?:string;sessionConfigOptions?:unknown;sessionModels?:any};
   input.signal.addEventListener('abort',onAbort,{once:true});
   if(input.warmSession&&!input.warmSession.dead()){
    const warm=input.warmSession;
+   warmAdopted=true;
    client=warm.client;
    mailbox=warm.mailbox;
    sessionId=warm.sessionId;
@@ -323,10 +325,13 @@ export async function driveAcpSession(input:{
    const needsChoice=(input.choice?.modelId&&input.choice.modelId!==warm.appliedModelId)||(input.choice?.thinkingLevel&&input.choice.thinkingLevel!==warm.appliedThinkingLevel);
    if(needsChoice){
     applied=await applyChoice(client,policy,sessionId,sessionConfigOptions,sessionModels,input.choice,true,guard);
+    sessionConfigOptions=applied.sessionConfigOptions;
+    sessionModels=applied.sessionModels;
    }else{
-    applied={modelId:warm.appliedModelId,thinkingLevel:warm.appliedThinkingLevel};
+    applied={modelId:warm.appliedModelId,thinkingLevel:warm.appliedThinkingLevel,sessionConfigOptions,sessionModels};
    }
   }else{
+   if(input.warmSession)void input.warmSession.close().catch(()=>{});
    let activeHandlers:WarmAcpHandlers={receive,onDeath};
    setHandlers=handlers=>{activeHandlers=handlers;};
    const dispatchReceive=(message:AcpMessage)=>activeHandlers.receive(message);
@@ -382,6 +387,8 @@ export async function driveAcpSession(input:{
     sessionModels=created?.models;
    }
    applied=await applyChoice(client,policy,sessionId!,sessionConfigOptions,sessionModels,input.choice,resumed,guard);
+   sessionConfigOptions=applied.sessionConfigOptions;
+   sessionModels=applied.sessionModels;
   }
   log.contextModelId=applied.modelId;
   const prepared=await input.preparePrompt({resumed,images:supportsImages});
@@ -448,6 +455,7 @@ export async function driveAcpSession(input:{
   input.signal.removeEventListener('abort',onAbort);
   // Settlement belongs to the host and must not wait for process-group teardown.
   log.stopPublishing();
+  if(input.warmSession&&!warmAdopted)void input.warmSession.close().catch(()=>{});
   if(!keepWarm)void stopClient().catch(()=>{});
  }
 }
@@ -501,5 +509,5 @@ async function applyChoice(client:AcpStdio,policy:AcpRuntimePolicy,sessionId:str
  }
  const modelId=choice?.modelId??findConfigOption(sessionConfigOptions,'model')?.currentValue??(typeof sessionModels?.currentModelId==='string'?sessionModels.currentModelId:undefined);
  const thinkingLevel=choice?.thinkingLevel??findConfigOption(sessionConfigOptions,'thinking')?.currentValue;
- return {modelId,thinkingLevel};
+ return {modelId,thinkingLevel,sessionConfigOptions,sessionModels};
 }
