@@ -14,32 +14,31 @@
 
 I built Bob because I wanted to hand real work to agents on my own Linux boxes from my phone, lock the screen, and come back later—without babysitting a remote terminal or routing everything through someone else's cloud.
 
-There is no hosted Bob service. The backend runs on your machine, keeps your conversations in [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), runs multiple agent runtimes (**Pi Durable**, **Oh My Pi**, and **Antigravity** over ACP) against your own accounts, and pairs directly with the Android app over Tailscale HTTPS.
-
-## Multiple runtimes, one conversation
-
-Switch runtimes per chat without losing your thread—Bob persists canonical history in Pi Durable and bridges your Bob tools, skills, and agent mailbox into external ACP sessions automatically:
-
-| Runtime | How it runs |
-|---|---|
-| **Pi Durable** (built-in) | Bob's native durable runtime with full provider/model picker, thinking effort, tools, subagents, schedules, and background recovery. |
-| **Oh My Pi (OMP)** | Direct `omp` CLI over ACP with per-chat model & thinking selection, live activity/plan streaming, and Bob MCP tools. |
-| **Antigravity (AGY)** | Direct `agy` CLI over ACP with per-chat model & thinking selection, reported context tracking, automatic session rollover, and Bob MCP tools. |
+There is no hosted Bob service. The backend runs on your machine, keeps your conversations in [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), runs multiple agent runtimes against your own accounts, and pairs directly with the Android app over Tailscale HTTPS.
 
 ## What Bob does
 
-| Area | What's in there |
-|---|---|
-| **Durable multi-runtime chats** | Start work on a Linux machine, switch apps or lock your phone, and pick up the live stream later—across multiple paired workstations. Run conversations on **Pi Durable**, **Oh My Pi (OMP)**, or **Antigravity (AGY)** over ACP with per-chat model & thinking pickers, same-chat handoffs, reported context tracking, and `/btw` side chats. |
-| **Agents, pixel mascots & delegation** | Switch between Bob and saved Agent profiles, give each agent an uploaded photo or a customizable **24×24 animated pixel mascot** (mix-and-match characters, eyes, hats, and palettes including auto-inverting 1-bit Ink with live state animations), message other local agents, and delegate to bounded helpers or a managed AGY agent. |
-| **Live activity & search** | Concise inline chain-of-thought progress with an expandable Activity sheet (tool calls, reasoning, plans, and context reports), Work & queue status, and loaded + cross-session message search. |
-| **Tools, MCP, skills & memory** | File, shell, web, browser, and native Android phone tools (location, attachments, diagnostics), plus MCP servers with OAuth, codemode tool execution, reusable native skills, and optional Hindsight long-term memory. |
-| **Voice & terminal** | Push-to-talk dictation with live waveform, local Android TTS (including downloadable on-device Kokoro voice models), and an embedded Mosh/tmux **Terminal** (Linux + arm64 Android). |
-| **Schedules, notes & self-updates** | Recurring cron jobs on your backend, a shared Markdown notebook synced across chats and the app, and supervised backend updates + signed Android APK builds right from **Settings → App & updates**. |
-| **Keep connected** | Optional Android foreground service with a screen-off wake lock so returning to a chat reuses the live stream instead of reloading. |
+- **Durable chats that survive your phone.** Start work on a Linux machine, switch apps or lock your phone, and pick up the live stream later—across multiple paired workstations. Steer Bob mid-task or queue a follow-up, ask side questions with `/btw` without interrupting, search loaded and cross-session messages, and optionally keep the live stream running with a foreground service so returning to a chat doesn't reload it.
+- **Multiple runtimes, one conversation.** Run chats on **Pi Durable**, **Oh My Pi (OMP)**, or **Antigravity (AGY)** over ACP, with per-chat model and thinking pickers. Switch runtimes without losing your thread: Bob persists canonical history in Pi Durable and bridges your Bob tools, skills, and agent mailbox into external ACP sessions automatically.
+- **Agents with faces.** Switch between Bob and saved Agent profiles, give each agent an uploaded photo or a customizable **32×32 shaded, animated pixel mascot** (mix-and-match characters, eyes, hats, and palettes, including auto-inverting 1-bit Ink), message other local agents, and delegate to bounded helpers or a managed AGY agent.
+- **See what the agent is doing.** Concise inline chain-of-thought progress with an expandable Activity sheet—tool calls, reasoning, plans, and context reports—plus Work & queue status.
+- **Tools, memory, and your phone.** File, shell, web, and browser tools, MCP servers with OAuth, codemode tool execution, and reusable native skills. With your permission, Bob can also use the phone itself: calendars, contacts, alarms, app launching, clipboard, flashlight, and on-demand location.
+- **Interactive views.** Bob can show interactive cards, diagrams, and small workspaces right in chat, and update a saved card's data as the conversation develops.
+- **Learns how you work.** `/learn` turns a finished workflow into a reusable skill, automatic reviews keep memory and skills current, and a private `soul.md` controls Bob's identity and standing behaviour. Optional Hindsight memory adds long-term recall.
+- **Voice and a real terminal.** Push-to-talk dictation with a live waveform, local Android TTS (including downloadable on-device Kokoro voice models), and an embedded Mosh/tmux terminal (arm64 Android).
+- **Runs itself, mostly.** Reminders and recurring read-only checks on your backend, a shared Markdown notebook synced across chats and the app, and supervised backend updates plus signed Android APK builds from **Settings → App & updates**.
+
+The full, exhaustive list lives in [FEATURES.md](FEATURES.md).
 
 > [!NOTE]
 > **Honest boundaries:** Bob is a personal project that changes as I need things. Agents run under your Linux user account—the working directory is **not** an OS sandbox. Prompts and context still go to whichever model providers or local CLI runtimes you configure. Android + Linux `x86_64` (systemd user session) only; no iOS support.
+
+## You'll need
+
+- A Linux `x86_64` machine with a systemd user session and a glibc-based distribution, left running
+- An Android phone running Android 7 or later
+- [Tailscale](https://tailscale.com/) on both devices, on the same tailnet
+- A supported OpenAI or Anthropic model account (model use may cost money)
 
 ## How it's wired
 
@@ -86,21 +85,24 @@ Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob runtimes`, `bob e
 
 ### 2. Android app
 
-Install Tailscale on your phone and sign in to the same tailnet, then grab a signed APK from [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) or [build it yourself](INSTALL.md#android-installation). Once paired, you can also trigger supervised backend updates and signed APK builds directly from **Settings → App & updates** (or via `npm run ship:apk` from a configured checkout). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
+Install Tailscale on your phone and sign in to the same tailnet, then get the Android APK via `bob extras` on the backend (scannable QR code or `--download`), use a trusted signed APK if one is available, or [build it yourself](INSTALL.md#android-installation). Once paired, you can also trigger supervised backend updates and signed APK builds directly from **Settings → App & updates** (or via `npm run ship:apk` from a configured checkout). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
 
 For terminal chat, build and pair the optional [Rust TUI](apps/tui/README.md) to the same backend.
 
-## Repository layout
+<details>
+<summary>Repository layout</summary>
 
 | Path | Contents |
 |---|---|
 | `src/` | Backend CLI, HTTP/SSE server, Pi Durable runtime, OMP/AGY ACP transport & local MCP bridge, agent profiles/mascots, delegation, MCP OAuth, schedules, and self-update builder. |
 | `packages/` | Workspace modules (`core`, `coding`, `resources`, `subagents`, `web`, `interactive`, `peers`, `memory`). |
-| `apps/mobile/` | React Native Android app, 24×24 animated pixel mascots, native Kotlin modules (voice/Kokoro TTS, speech, files, Mosh terminal, foreground service), and Jest tests. |
+| `apps/mobile/` | React Native Android app, 32×32 animated pixel mascots, native Kotlin modules (voice/Kokoro TTS, speech, files, Mosh terminal, foreground service), and Jest tests. |
 | `apps/interactive/` | Sandboxed interactive visual host bundle shipped into the Android app. |
 | `apps/tui/` | Rust terminal client for Bob conversations. |
 | `tools/` | Release and maintenance scripts (`ship-apk.sh`, icon generation, and evaluation tools). |
 | `test/` | Backend integration and unit tests (`npm test`). |
+
+</details>
 
 ## Bugs, PRs & license
 
