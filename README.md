@@ -16,8 +16,6 @@ I built Bob because I wanted to hand real work to agents on my own Linux boxes f
 
 There is no hosted Bob service. The backend runs on your machine, keeps your conversations in [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), runs multiple agent runtimes against your own accounts, and pairs directly with the Android app over Tailscale HTTPS.
 
-<!-- TODO: add phone screenshots here — chat, agents/mascots, and the Activity sheet. -->
-
 ## What Bob does
 
 - **Durable chats that survive your phone.** Start work on a Linux machine, switch apps or lock your phone, and pick up the live stream later—across multiple paired workstations. Side chats with `/btw`, loaded and cross-session message search, and an optional foreground service so returning to a chat reuses the live stream instead of reloading.
