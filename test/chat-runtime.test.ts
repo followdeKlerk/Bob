@@ -4,11 +4,12 @@ import {mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createModels} from '@earendil-works/pi-ai/models';
+import {LiveDoc} from '@earendil-works/pi-durable';
 import {fauxProvider,fauxAssistantMessage,fauxToolCall} from '@earendil-works/pi-ai/providers/faux';
 import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {serve} from '../src/server.js';
-import {AgyAcp,type AcpMessage} from '../src/agy-acp.js';
+import {AcpStdio,type AcpMessage} from '../src/acp-stdio.js';
 import {ChatRuntime,buildRuntimeHandoff,type ExternalRuntimeId} from '../src/chat-runtime.js';
 import type {LocalMcpSession} from '../src/local-mcp-bridge.js';
 import type {AgentExchangeEntryData} from '../src/agent-mailbox.js';
@@ -55,7 +56,7 @@ type FakeBehavior=(args:{
 
 function createFakeRuntimeTransport(behavior:FakeBehavior){
  const records:FakeTransportRecord[]=[];
- const factory=(runtime:ExternalRuntimeId,cwd:string,receive:(m:AcpMessage)=>void,onDeath:(e:Error)=>void):AgyAcp=>{
+ const factory=(runtime:ExternalRuntimeId,cwd:string,receive:(m:AcpMessage)=>void,onDeath:(e:Error)=>void):AcpStdio=>{
   const record:FakeTransportRecord={runtime,cwd,rpcs:[],notifications:[],replies:[],closed:false};
   records.push(record);
   const fake={
@@ -76,7 +77,7 @@ function createFakeRuntimeTransport(behavior:FakeBehavior){
     record.closed=true;
    },
   };
-  return fake as unknown as AgyAcp;
+  return fake as unknown as AcpStdio;
  };
  return {factory,records};
 }
@@ -738,6 +739,57 @@ test('POST /v1/chats/:id/reset inserts inline pi.reset, retires external session
  }
 });
 
+test('stale pi.live.compactionFailure clears on reset, external runtime switch/turn, and new Pi turn',async()=>{
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1,agentCapabilities:{}};
+  if(method==='session/new')return {sessionId:'sess-clear'};
+  if(method==='session/prompt'){
+   receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Clean.'}}}});
+   return {stopReason:'end_turn'};
+  }
+  throw Error('Unexpected '+method);
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  const chat=(await t.runtime.harness.conversation(t.chatId,ctx))!;
+  const seedFailure=async(withRunFailure=false)=>{
+   await chat.commit(async tx=>{
+    const live=await tx.doc(LiveDoc,t.chatId);
+    live.compactionFailure={taskId:99 as never,trigger:'auto',error:'old compaction error'};
+    if(withRunFailure)live.runFailure={taskId:98 as never,first:1 as never,inputs:[],reason:'model_error',detail:'old run error'};
+   },ctx);
+   assert.ok((await t.runtime.harness.snapshot(LiveDoc,t.chatId,ctx))?.compactionFailure);
+  };
+
+  // 1. /reset clears both compactionFailure and runFailure.
+  await seedFailure(true);
+  assert.equal((await t.req('POST',path+'/reset',{})).status,200);
+  const afterReset=await t.runtime.harness.snapshot(LiveDoc,t.chatId,ctx);
+  assert.equal(afterReset?.compactionFailure,undefined);
+  assert.equal(afterReset?.runFailure,undefined);
+
+  // 2. Switching away from Pi clears compactionFailure.
+  await seedFailure();
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'agy'})).status,200);
+  assert.equal((await t.runtime.harness.snapshot(LiveDoc,t.chatId,ctx))?.compactionFailure,undefined);
+
+  // 3. Starting an external runtime turn clears compactionFailure.
+  await seedFailure();
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Hello AGY',mode:'followUp'})).status,202);
+  assert.equal((await t.waitForIdleRuntime()).lastRun?.status,'completed');
+  assert.equal((await t.runtime.harness.snapshot(LiveDoc,t.chatId,ctx))?.compactionFailure,undefined);
+
+  // 4. Sending a new Pi turn clears compactionFailure.
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'pi'})).status,200);
+  t.faux.setResponses([fauxAssistantMessage('Hello Pi')]);
+  await seedFailure();
+  assert.equal((await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'Hello Pi',mode:'followUp'})).status,202);
+  assert.equal((await t.runtime.harness.snapshot(LiveDoc,t.chatId,ctx))?.compactionFailure,undefined);
+ }finally{
+  await t.close();
+ }
+});
+
 test('OMP loads with a new chat token and AGY recovers from a dropped mailbox on resume',async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.now()});
  let sessionCounter=0;
@@ -1026,7 +1078,7 @@ for(const runtime of ['agy','omp'] as const)test(`${runtime} managed utility sha
    return {stopReason:'end_turn'};
   }
   throw Error(`Unexpected RPC ${method}`);
- },[],{agyTransport:(cwd,receive,onDeath)=>new AgyAcp(cwd,receive,onDeath,process.execPath,[fixture])});
+ },[],{agyTransport:(cwd,receive,onDeath)=>new AcpStdio(cwd,receive,onDeath,process.execPath,[fixture])});
  try{
   const path=`/chats/${s.chatId}`;
   assert.equal((await s.req('PUT',path+'/runtime',{runtime})).status,200);
@@ -1550,5 +1602,160 @@ test('context counts stay bound to the verified model and are not reused after a
   const stored=(await t.chat.entries({},20,undefined,ctx)).items.filter(e=>e.kind==='bob.runtime-assistant').map(e=>(e.data as {context?:{modelId?:string;used?:number}}).context);
   assert.deepEqual(stored.map(item=>[item?.modelId,item?.used]),[['astra',20],['luna',10]]);
   assert.equal(JSON.stringify(stored).includes('USD'),false);
+ }finally{await t.close();}
+});
+
+test('/new, /compact, /learn, and /refine slash commands work on external runtimes (AGY and OMP)',{timeout:15000},async()=>{
+ const prompts:string[]=[];
+ const t=await setupServer(async({method,params,receive})=>{
+  if(method==='initialize')return {protocolVersion:1,agentCapabilities:{promptCapabilities:{image:true}}};
+  if(method==='session/new')return {sessionId:`sess-${prompts.length+1}`};
+  if(method==='session/resume')return {sessionId:params.sessionId};
+  if(method==='session/close')return {};
+  if(method!=='session/prompt')throw Error('Unexpected '+method);
+  const blocks=Array.isArray(params.prompt)?params.prompt:[];
+  const text=blocks.filter((b:any)=>b?.type==='text'&&typeof b.text==='string').map((b:any)=>b.text).join('\n');
+  prompts.push(text);
+  receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'ack'}}}});
+  return {stopReason:'end_turn'};
+ });
+ try{
+  const path=`/chats/${t.chatId}`;
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'agy'})).status,200);
+
+  // /learn expands to the structured learn prompt while keeping raw /learn in durable history.
+  const learnRes=await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'/learn git bisect workflow',mode:'followUp'});
+  assert.equal(learnRes.status,202);
+  const afterLearn=await t.waitForIdleRuntime();
+  assert.equal(afterLearn.lastRun?.status,'completed',afterLearn.lastRun?.error);
+  assert.match(prompts[0]??'',/\[\/learn\] The user wants you to learn a reusable skill/);
+  assert.match(prompts[0]??'',/git bisect workflow/);
+  const userEntries=(await t.chat.entries({},20,undefined,ctx)).items.filter(e=>e.kind==='bob.user');
+  assert.equal((userEntries[0]?.data as {text?:string})?.text,'/learn git bisect workflow');
+
+  // /refine expands to the combined review prompt when no Pi model/auth is configured on the chat.
+  const refineRes=await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'/refine focus on testing',mode:'followUp'});
+  assert.equal(refineRes.status,202);
+  const afterRefine=await t.waitForIdleRuntime();
+  assert.equal(afterRefine.lastRun?.status,'completed',afterRefine.lastRun?.error);
+  assert.match(prompts[1]??'',/focus on testing/);
+  assert.match(prompts[1]??'',/memory|skill/i);
+
+  // /compact on AGY schedules pendingAgyRotation and clears sessions.agy without calling AGY.
+  const promptCountBeforeCompact=prompts.length;
+  const compactAgy=await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'/compact',mode:'followUp'});
+  assert.equal(compactAgy.status,200);
+  assert.equal(prompts.length,promptCountBeforeCompact,'/compact does not invoke external inference');
+  const afterCompactDoc=await t.app.runtime.harness.snapshot(ChatRuntime,t.chatId,ctx);
+  assert.ok(afterCompactDoc?.pendingAgyRotation,'/compact schedules AGY rotation');
+  assert.equal(afterCompactDoc?.sessions.agy,undefined,'/compact retires cached AGY session');
+
+  // /new resets context, clears pendingAgyRotation, and does not invoke inference.
+  const newRes=await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'/new',mode:'followUp'});
+  assert.equal(newRes.status,200);
+  assert.equal(prompts.length,promptCountBeforeCompact,'/new does not invoke external inference');
+  const ctxAfterNew=await t.chat.context(ctx);
+  assert.equal(ctxAfterNew.entries.at(-1)?.kind,'pi.reset');
+  const afterNewDoc=await t.app.runtime.harness.snapshot(ChatRuntime,t.chatId,ctx);
+  assert.equal(afterNewDoc?.pendingAgyRotation,undefined);
+  assert.deepEqual(afterNewDoc?.sessions,{});
+
+  // /compact on OMP returns a clean receipt without invoking inference or failing.
+  assert.equal((await t.req('PUT',path+'/runtime',{runtime:'omp'})).status,200);
+  const compactOmp=await t.req('POST',path+'/messages',{requestId:randomUUID(),text:'/compact',mode:'followUp'});
+  assert.equal(compactOmp.status,200);
+  assert.equal((compactOmp.json as any).status,'done');
+  assert.equal(prompts.length,promptCountBeforeCompact);
+ }finally{await t.close();}
+});
+
+test('send_agent_message delivers to recipient visible chat using its configured AGY/OMP runtime and relays back on sender runtime',{timeout:15000},async()=>{
+ let eggProfileId='';
+ let eggChatId=0;
+ const promptsByRuntime:{runtime:ExternalRuntimeId;sessionId:string;text:string}[]=[];
+ let sessionSeq=0;
+ let bobSentToEgg=false;
+ let bobReceivedRelay=false;
+ const t=await setupServer(async({method,params,receive,record,runtime})=>{
+  if(method==='initialize')return {protocolVersion:1};
+  if(method==='session/new')return {sessionId:`${runtime}-mb-${++sessionSeq}`};
+  if(method==='session/prompt'){
+   const text=params.prompt.map((b:any)=>b.text??'').join('\n');
+   promptsByRuntime.push({runtime,sessionId:params.sessionId,text});
+   const servers=record.rpcs.find(r=>r.method==='session/new'&&r.result?.sessionId===params.sessionId)?.params.mcpServers
+    ??record.rpcs.findLast(r=>r.method==='session/new')!.params.mcpServers;
+   if(text.includes('Eggbot audit complete via omp')){
+    bobReceivedRelay=true;
+    receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Got OMP Eggbot reply.'}}}});
+    return {stopReason:'end_turn'};
+   }
+   if(text.includes('Please review the Email agent on OMP.')){
+    receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Eggbot audit complete via '+runtime}}}});
+    return {stopReason:'end_turn'};
+   }
+   if(text.includes('Ask Eggbot to review again')){
+    const sent=(await mailboxRpc(servers,'tools/call',{name:'send_agent_message',arguments:{recipientAgentIds:[eggProfileId],text:'Please review the Email agent on OMP.',expectsReply:true}})).result;
+    assert.equal(sent.isError,false,sent.content[0]?.text);
+    receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Sent second request to Dr. Eggbot.'}}}});
+    return {stopReason:'end_turn'};
+   }
+   if(text.includes('Eggbot audit complete via agy')){
+    bobReceivedRelay=true;
+    receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Got AGY Eggbot reply.'}}}});
+    return {stopReason:'end_turn'};
+   }
+   if(text.includes('Please review the Email agent.')){
+    // Verify mailbox ACP turn can list_agents, but cannot forge owner-only agent_dispatch.
+    const listed=(await mailboxRpc(servers,'tools/call',{name:'list_agents',arguments:{}})).result;
+    assert.equal(listed.isError,false,listed.content[0]?.text);
+    const deniedDispatch=(await mailboxRpc(servers,'tools/call',{name:'agent_dispatch',arguments:{profileId:eggProfileId,message:'forged'}})).result;
+    assert.equal(deniedDispatch.isError,true,'mailbox ACP turn must not obtain owner-only agent_dispatch authority');
+    receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Eggbot audit complete via '+runtime}}}});
+    return {stopReason:'end_turn'};
+   }
+   if(text.includes('Ask Eggbot to review')){
+    bobSentToEgg=true;
+    const sent=(await mailboxRpc(servers,'tools/call',{name:'send_agent_message',arguments:{recipientAgentIds:[eggProfileId],text:'Please review the Email agent.',expectsReply:true}})).result;
+    assert.equal(sent.isError,false,sent.content[0]?.text);
+    const parsed=JSON.parse(sent.content[0].text);
+    assert.equal(parsed.deliveries[0].conversationId,eggChatId);
+    receive({jsonrpc:'2.0',method:'session/update',params:{sessionId:params.sessionId,update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'Sent to Dr. Eggbot.'}}}});
+    return {stopReason:'end_turn'};
+   }
+   return {stopReason:'end_turn'};
+  }
+  throw Error(`Unexpected ${method}`);
+ });
+ try{
+  // Create Dr. Eggbot profile, start its visible chat, and set both Bob and Eggbot chats to AGY.
+  const created=await t.req('POST','/agent-profiles',{name:'Dr. Eggbot',purpose:'Audit agents',instructions:'You are Dr. Eggbot.',wisp:{variant:'spark',palette:'sand'}});
+  assert.equal(created.status,201);
+  eggProfileId=created.json.profile.id;
+  const started=await t.req('POST',`/agent-profiles/${eggProfileId}/start`,{requestId:randomUUID()});
+  assert.equal(started.status,200);
+  eggChatId=started.json.conversationId;
+  assert.equal((await t.req('PUT',`/chats/${t.chatId}/runtime`,{runtime:'agy'})).status,200);
+  assert.equal((await t.req('PUT',`/chats/${eggChatId}/runtime`,{runtime:'agy'})).status,200);
+
+  // Send owner prompt to Bob -> Bob sends mailbox message to Dr. Eggbot -> Eggbot runs on AGY -> relays back to Bob on AGY.
+  assert.equal((await t.req('POST',`/chats/${t.chatId}/messages`,{requestId:randomUUID(),text:'Ask Eggbot to review',mode:'followUp'})).status,202);
+  const deadline=Date.now()+8000;
+  while(!bobReceivedRelay&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));
+  await t.waitForIdleRuntime();
+  assert.equal(bobSentToEgg,true);
+  assert.equal(bobReceivedRelay,true,`Bob on AGY should receive Eggbot reply relay on AGY: ${JSON.stringify({bobSentToEgg,prompts:promptsByRuntime.map(p=>({rt:p.runtime,text:p.text.slice(0,100)})),bobView:await t.runtime.chatRuntime.view(t.chatId as any),eggView:await t.runtime.chatRuntime.view(eggChatId as any)})}`);
+  assert.equal(t.faux.state.callCount,0,'Pi Durable must not be invoked when both chats use AGY');
+  assert.ok(promptsByRuntime.some(p=>p.runtime==='agy'&&p.text.includes('Please review the Email agent.')),'Eggbot ran on AGY');
+
+  // Switch Eggbot's visible chat to OMP and send another mailbox message directly: Eggbot now runs on OMP automatically.
+  assert.equal((await t.req('PUT',`/chats/${eggChatId}/runtime`,{runtime:'omp'})).status,200);
+  bobReceivedRelay=false;
+  assert.equal((await t.req('POST',`/chats/${t.chatId}/messages`,{requestId:randomUUID(),text:'Ask Eggbot to review again',mode:'followUp'})).status,202);
+  const deadline2=Date.now()+8000;
+  while(!bobReceivedRelay&&Date.now()<deadline2)await new Promise(r=>setTimeout(r,25));
+  await t.waitForIdleRuntime();
+  assert.equal(bobReceivedRelay,true,'Bob on AGY should receive Eggbot reply relay after Eggbot switched to OMP');
+  assert.ok(promptsByRuntime.some(p=>p.runtime==='omp'&&p.text.includes('Please review the Email agent on OMP.')),'Eggbot automatically used OMP after runtime switch');
+  assert.equal(t.faux.state.callCount,0,'Pi Durable still never invoked');
  }finally{await t.close();}
 });

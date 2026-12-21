@@ -71,4 +71,19 @@ describe('agent-roster',()=>{
   expect(filterAgentRoster(roster,'10').map(r=>r.key)).toEqual(['bob']);
   expect(filterAgentRoster(roster,'nonexistent')).toEqual([]);
  });
+
+ test('prefers assistant replyPreview over owner preview and purpose, exposing hasReply and replyUpdatedAt',()=>{
+  const profiles:CachedCarouselProfile[]=[
+   {id:'eggbot',name:'Dr. Eggbot',purpose:'Design focused bots',archived:false},
+  ];
+  const sessions:AgentSession[]=[
+   {conversationId:50,title:'Eggbot',status:'idle',agents:[],presentation:{agentName:'Dr. Eggbot',profileId:'eggbot',wisp,updatedAt:9000,preview:'Owner question',replyPreview:'Lab coat starched and ready!',replyUpdatedAt:9000}},
+  ];
+  const roster=buildAgentRoster(sessions,profiles,undefined,false);
+  const eggbot=roster.find(r=>r.key==='eggbot')!;
+  expect(eggbot.subtitle).toBe('Lab coat starched and ready!');
+  expect(eggbot.hasReply).toBe(true);
+  expect(eggbot.replyUpdatedAt).toBe(9000);
+  expect(filterAgentRoster(roster,'starched').map(r=>r.key)).toEqual(['eggbot']);
+ });
 });

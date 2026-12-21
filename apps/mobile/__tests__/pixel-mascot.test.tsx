@@ -32,7 +32,7 @@ const withTheme = (node: React.ReactNode, scheme: 'light' | 'dark' = 'dark', mot
   </ThemeContext.Provider>
 );
 
-test('renders all 6 bodies with crisp run-length merged 24x24 SVG rects', async () => {
+test('renders all 9 bodies with crisp run-length merged 32x32 SVG rects', async () => {
   for (const body of MASCOT_BODIES) {
     let tree!: Renderer.ReactTestRenderer;
     await act(async () => {
@@ -57,10 +57,10 @@ test('renders all 6 bodies with crisp run-length merged 24x24 SVG rects', async 
     });
     expect(style.borderRadius).toBeUndefined();
     const svg = tree.root.findByType('Svg' as any);
-    expect(svg.props.viewBox).toBe('0 0 24 24');
+    expect(svg.props.viewBox).toBe('0 0 32 32');
     const rects = tree.root.findAllByType('Rect' as any);
-    expect(rects.length).toBeGreaterThan(15);
-    expect(rects.length).toBeLessThan(120);
+    expect(rects.length).toBeGreaterThan(25);
+    expect(rects.length).toBeLessThan(240);
     await act(async () => tree.unmount());
   }
 });

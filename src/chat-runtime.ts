@@ -4,23 +4,19 @@ export type {ExternalRuntimeId,RuntimeActivityStep,RuntimeContextCount,RuntimeRu
 import {SessionUI} from './session-controls.js';
 import {consumeAgentQuestion} from './agent-owner-surfaces.js';
 import {PhoneLocationSource} from './phone-location.js';
-import {AgentRunLedger} from './agent-run-ledger.js';
-import {AcpAuthority,registerAcpHost,registerAcpCall,bindAcpTools,bindAcpPrompt,isHostAcpCall,acpPairingCurrent,forgetAcpHost,readAcpOwnerReceipt} from './acp-authority.js';
+import {AcpAuthority,registerAcpHost,bindAcpPrompt,acpPairingCurrent,forgetAcpHost} from './acp-authority.js';
 import {hash} from './state.js';
 import {registerDelegationOwnerInTransaction} from './delegation-budget.js';
 import type {CatalogueHandoffFence} from './agent-catalogue-fence.js';
 import {claimMessageAttachments} from './message-attachments.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {access,mkdtemp,open,rm} from 'node:fs/promises';
+import {access,open} from 'node:fs/promises';
 import {constants} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {isAbsolute,join,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {
  AgentDoc,
  LiveDoc,
- ToolTask,
- AssistantEntry,
  defineDoc,
  type Conversation,
  type ConversationId,
@@ -28,18 +24,24 @@ import {
  type EntryRecord,
  type Harness,
  type JsonObject,
+ type TaskId,
 } from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
+import {BACKGROUND_CONTEXT as ctx,withAbortSignal,type Context} from '@earendil-works/chord/context';
+import type {Models} from '@earendil-works/pi-ai/models';
+import {buildLearnPrompt,buildRefinePrompt} from './learning-prompts.js';
 import type {AssistantMessage,Usage} from '@earendil-works/pi-ai';
 import {z} from 'zod';
-import {AgyAcp,offeredOptions,verifyPromptResult,type AcpMessage} from './agy-acp.js';
+import {AcpStdio,type AcpMessage} from './acp-stdio.js';
+import {createAcpToolBridge} from './acp-tool-bridge.js';
+import {AcpActivityLog} from './acp-activity-log.js';
+import {AcpProtocolError,driveAcpSession,probeAcpCatalog,type AcpMailbox} from './acp-session-driver.js';
+import {ACP_POLICY,formatAgyRolloverReason,measuredAgyRollover,sessionOriginFor} from './acp-runtime-policy.js';
 import {findAgy} from './agy-usage.js';
 import {HttpError} from './errors.js';
 import {redactSensitiveDetails} from './managed-agy-review.js';
 import type {State} from './state.js';
-import type {LocalMcpBridge,LocalMcpSession,LocalMcpTools} from './local-mcp-bridge.js';
+import type {LocalMcpBridge} from './local-mcp-bridge.js';
 import type {ExternalMemory} from '@bob-local/memory';
-import type {CallToolResult} from '@modelcontextprotocol/server';
 
 export const CHAT_RUNTIME_IDS=['pi','omp','agy'] as const;
 export type ChatRuntimeId=(typeof CHAT_RUNTIME_IDS)[number];
@@ -130,12 +132,6 @@ export const ChatRuntime=defineDoc<ChatRuntimeDoc>({
  checkpointWhen:()=>true,
 });
 
-const OMP_EXECUTABLE='/usr/bin/omp';
-const OMP_ACP_ARGS=['acp'] as const;
-// Owner-authorized foreground runtime actions auto-approve via CLI-native permissions.
-const AGY_ACP_ARGS=['acp','--dangerously-skip-permissions','--disable-telemetry','--log-file','/dev/null'] as const;
-// Ephemeral model discovery probes never need auto-approval and deny all permission requests.
-const AGY_PROBE_ACP_ARGS=['acp','--disable-telemetry','--log-file','/dev/null'] as const;
 
 const HANDOFF_TOTAL_CHARS=32_000;
 const HANDOFF_RECENT_CHARS=24_000;
@@ -147,22 +143,7 @@ const HANDOFF_STEP_ITEM_MAX_CHARS=480;
 const HANDOFF_CAPTURED_STEPS_MAX=24;
 export const OWNER_AGY_ROTATION_REASON='Owner asked to start a new AGY session before this turn. No context measurement was inferred.';
 export const NEW_CHAT_CONTEXT_NOTE='A new chat started. Messages from before it are not in your context. Do not bring them up yourself. When the user refers to earlier work, find it with conversation_history.';
-const MAX_OUTPUT_CHARS=256_000;
-const MAX_ACTIVITY_STEPS=128;
-const MAX_PLAN_ENTRIES=20;
-const MAX_PLAN_TEXT_INPUT=4_000;
-const MAX_COMMENTARY_PREVIEW_CHARS=2_400;
-const PROGRESS_INTERVAL_MS=350;
 const MAX_PREVIEW_CHARS=4_000;
-const TURN_TIMEOUT_MS=1_800_000;
-const IDLE_TURN_TIMEOUT_MS=300_000;
-const SETUP_TIMEOUT_MS=45_000;
-const PROBE_INIT_TIMEOUT_MS=15_000;
-const PROBE_SESSION_TIMEOUT_MS=20_000;
-const MCP_LIST_LIMIT_MS=5_000;
-const PROBE_MODEL_STEP_TIMEOUT_MS=1_500;
-const PROBE_SWEEP_BUDGET_MS=8_000;
-const PROBE_MAX_MODELS=32;
 const CATALOG_CACHE_TTL_MS=60_000;
 
 const ZERO_USAGE:Usage={
@@ -466,116 +447,6 @@ export function buildRuntimeHandoff(entries:readonly EntryRecord[],excludeEntryI
  return packet.length<=HANDOFF_TOTAL_CHARS?packet:excerptMiddle(packet,HANDOFF_TOTAL_CHARS);
 }
 
-const THINKING_DISPLAY_LABELS:Record<string,string>={
- off:'Off',
- auto:'Auto',
- none:'None',
- minimal:'Minimal',
- low:'Low',
- medium:'Medium',
- high:'High',
- xhigh:'Extra high',
- max:'Maximum',
-};
-
-type ParsedSelectEntry={value:string;name:string;description?:string};
-type ParsedSelectConfig={id:string;category?:string;currentValue?:string;options:ParsedSelectEntry[]};
-
-function flattenSelectEntries(raw:unknown):ParsedSelectEntry[]{
- if(!Array.isArray(raw))return [];
- const out:ParsedSelectEntry[]=[];
- const seen=new Set<string>();
- const pushEntry=(item:any)=>{
-  if(!item||typeof item!=='object')return;
-  if(typeof item.value!=='string'||!item.value||item.value.length>256)return;
-  if(seen.has(item.value))return;
-  seen.add(item.value);
-  const name=typeof item.name==='string'&&item.name.trim()?item.name.trim():item.value;
-  const description=typeof item.description==='string'&&item.description.trim()?item.description.trim():undefined;
-  out.push({value:item.value,name,...(description?{description}:{})});
- };
- for(const item of raw){
-  if(item&&typeof item==='object'&&Array.isArray((item as any).options)){
-   for(const nested of (item as any).options)pushEntry(nested);
-  }else{
-   pushEntry(item);
-  }
- }
- return out;
-}
-
-function findConfigOption(configOptions:unknown,kind:'model'|'thinking'):ParsedSelectConfig|undefined{
- if(!Array.isArray(configOptions))return undefined;
- const match=(o:any)=>{
-  if(!o||typeof o!=='object'||o.type!=='select'||typeof o.id!=='string'||!o.id)return false;
-  if(kind==='model')return o.category==='model'||o.id==='model';
-  return o.category==='thought_level'||o.category==='reasoning_effort'||o.id==='thought_level'||o.id==='thinking';
- };
- const found=configOptions.find(match);
- if(!found)return undefined;
- return {
-  id:found.id,
-  category:typeof found.category==='string'?found.category:undefined,
-  currentValue:typeof found.currentValue==='string'&&found.currentValue?found.currentValue:undefined,
-  options:flattenSelectEntries(found.options),
- };
-}
-
-function formatThinkingLabel(value:string,name?:string):string{
- const trimmed=name?.trim();
- if(trimmed&&trimmed.toLowerCase()!==value.toLowerCase())return trimmed;
- return THINKING_DISPLAY_LABELS[value.toLowerCase()]??trimmed??value;
-}
-
-function toThinkingOptions(option:ParsedSelectConfig|undefined):{thinkingLevels:RuntimeThinkingOption[];defaultThinkingLevel?:string}{
- if(!option||!option.options.length)return {thinkingLevels:[]};
- const thinkingLevels=option.options.map(entry=>({value:entry.value,label:formatThinkingLabel(entry.value,entry.name)}));
- const defaultThinkingLevel=option.currentValue&&thinkingLevels.some(t=>t.value===option.currentValue)
-  ?option.currentValue
-  :thinkingLevels[0]?.value;
- return {thinkingLevels,...(defaultThinkingLevel?{defaultThinkingLevel}:{})};
-}
-
-function verifyConfigOption(configOptions:unknown,kind:'model'|'thinking',expectedValue:string):boolean{
- const option=findConfigOption(configOptions,kind);
- if(!option)return false;
- return option.currentValue===expectedValue&&option.options.some(entry=>entry.value===expectedValue);
-}
-
-/** Safe integer occupancy only. Malformed updates and any cost or quota fields are ignored. */
-function readContextCount(update:any):{used:number;size:number}|undefined{
-if(update?.sessionUpdate!=='usage_update')return;
-const used=update.used,size=update.size;
-if(typeof used!=='number'||typeof size!=='number'||!Number.isSafeInteger(used)||!Number.isSafeInteger(size)||used<0||size<1)return;
-return {used,size};
-}
-
-/** 80% of a reported window, compared in integers so a boundary cannot flip on float rounding. */
-function atRolloverLine(used:number,size:number):boolean{
-return BigInt(used)*5n>=BigInt(size)*4n;
-}
-
-function measuredAgyRollover(input:{runtime:ExternalRuntimeId;saved?:RuntimeSessionAssociation;modelId?:string;cwd:string;canReuse:boolean}){
-if(input.runtime!=='agy'||!input.canReuse||!input.saved)return;
-const saved=input.saved,report=saved.context;
-if(!report||report.runtime!=='agy'||report.sessionId!==saved.sessionId||saved.cwd!==input.cwd)return;
-if(!report.modelId||!saved.modelId||!input.modelId)return;
-if(report.modelId!==saved.modelId||report.modelId!==input.modelId)return;
-if(!Number.isSafeInteger(report.used)||!Number.isSafeInteger(report.size)||report.used<0||report.size<1)return;
-if(!atRolloverLine(report.used,report.size))return;
-return {used:report.used,size:report.size,sessionId:report.sessionId,modelId:report.modelId};
-}
-
-function formatAgyRolloverReason(measured:{used:number;size:number;sessionId:string;modelId:string}){
-return `Measured AGY context is ${measured.used}/${measured.size} of the reported window for session ${measured.sessionId} and model ${measured.modelId}, at or above the 80% rollover line.`;
-}
-
-function sessionOriginFor(resumed:boolean,handoff:string|undefined):RuntimeSessionOrigin{
-if(resumed)return 'resumed';
-if(handoff&&/(?:^|\n)(?:User|Assistant)(?: \[#[1-9]\d*\])?: /u.test(handoff))return 'recovered-from-handoff';
-return 'new';
-}
-
 function assistantModelMessage(runtime:ExternalRuntimeId,text:string,stopReason:'stop'|'aborted'|'error'|'length',timestamp:number,errorMessage?:string,modelId?:string):AssistantMessage{
  return {
   role:'assistant',
@@ -595,20 +466,23 @@ export type ExternalRuntimeTransportFactory=(
  cwd:string,
  receive:(message:AcpMessage)=>void,
  onDeath:(error:Error)=>void,
-)=>AgyAcp;
+)=>AcpStdio;
 
 export type ChatRuntimeOptions={
  transport?:ExternalRuntimeTransportFactory;
  executables?:Partial<Record<ExternalRuntimeId,()=>Promise<string|undefined>>>;
  mailboxBridge?:LocalMcpBridge;
  memory?:ExternalMemory;
+ learning?:{queueExplicitRefine:(conversationId:ConversationId,submissionId:number,answerId:number,focus:string,context:Context)=>Promise<TaskId>};
+ models?:Pick<Models,'getAuth'>;
  catalogueFence?:CatalogueHandoffFence;
 };
 
 export function createChatRuntime(state:State,getHarness:()=>Harness,options:ChatRuntimeOptions={}){
  const instance=randomUUID();
  const activeRuns=new Map<ConversationId,{runId:string;controller:AbortController;done:Promise<void>}>();
- const clients=new Set<AgyAcp>();
+ const mailboxQueues=new Map<ConversationId,Promise<void>>();
+ const clients=new Set<AcpStdio>();
  const registeredRuns=new Map<ConversationId,string>();
  const catalogCache=new Map<ExternalRuntimeId,{catalog:RuntimeModelCatalog;fetchedAt:number}>();
  const catalogInFlight=new Map<ExternalRuntimeId,Promise<RuntimeModelCatalog>>();
@@ -616,9 +490,9 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
 
  const resolveExecutable=async(runtime:ExternalRuntimeId):Promise<string|undefined>=>{
   if(options.executables?.[runtime])return options.executables[runtime]!();
-  if(options.transport)return runtime==='omp'?OMP_EXECUTABLE:'/usr/bin/agy';
+  if(options.transport)return ACP_POLICY[runtime].transportExecutable;
   if(runtime==='omp'){
-   try{await access(OMP_EXECUTABLE,constants.X_OK);return OMP_EXECUTABLE;}catch{return undefined;}
+   try{await access(ACP_POLICY.omp.transportExecutable,constants.X_OK);return ACP_POLICY.omp.transportExecutable;}catch{return undefined;}
   }
   return findAgy();
  };
@@ -654,128 +528,18 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   if(closed)throw new HttpError(503,'Backend runtime is shutting down');
   const executable=options.transport?undefined:await resolveExecutable(runtime);
   if(!options.transport&&!executable)throw new HttpError(412,`${runtimeLabel(runtime)} CLI is not available on this host.`);
-
-  const probeDir=await mkdtemp(join(tmpdir(),`bob-acp-probe-${runtime}-`));
-  let client:AgyAcp|undefined;
-  let sessionId:string|undefined;
-  let canCloseSession=false;
-  let deathError:Error|undefined;
-  let closing=false;
   try{
-   const receive=(message:AcpMessage)=>{
-    if(message.method==='session/request_permission'&&message.id!==undefined){
-     try{client?.reply(message.id,{outcome:{outcome:'cancelled'}});}catch{}
-     return;
-    }
-    if(message.method&&message.id!==undefined){
-     try{client?.unsupported(message.id);}catch{}
-    }
-   };
-   const onDeath=(error:Error)=>{
-    if(!closing)deathError=error;
-   };
-   const args=runtime==='omp'?[...OMP_ACP_ARGS]:[...AGY_PROBE_ACP_ARGS];
-   client=options.transport
-    ?options.transport(runtime,probeDir,receive,onDeath)
-    :new AgyAcp(probeDir,receive,onDeath,executable!,args);
-   clients.add(client);
-
-   const init=await client.rpc('initialize',{
-    protocolVersion:1,
-    clientCapabilities:{},
-    clientInfo:{name:'bob-chat-runtime-probe',version:'1'},
-   },PROBE_INIT_TIMEOUT_MS);
-   if(deathError)throw deathError;
-   if(init?.protocolVersion!==1)throw Error(`Unsupported ${runtimeLabel(runtime)} ACP protocol version`);
-   canCloseSession=!!init.agentCapabilities?.sessionCapabilities?.close;
-
-   const created=await client.rpc('session/new',{cwd:probeDir,mcpServers:[]},PROBE_SESSION_TIMEOUT_MS);
-   if(deathError)throw deathError;
-   sessionId=typeof created?.sessionId==='string'&&created.sessionId?created.sessionId:undefined;
-
-   const modelOpt=findConfigOption(created?.configOptions,'model');
-   const initialThinkingOpt=findConfigOption(created?.configOptions,'thinking');
-   const initialThinking=toThinkingOptions(initialThinkingOpt);
-
-   const models:RuntimeModelOption[]=[];
-   let thinkingConfigId=initialThinkingOpt?.id;
-
-   if(modelOpt&&modelOpt.options.length){
-    const sweepDeadline=Date.now()+PROBE_SWEEP_BUDGET_MS;
-    const entries=modelOpt.options.slice(0,PROBE_MAX_MODELS);
-    for(const entry of entries){
-     if(entry.value===modelOpt.currentValue){
-      models.push({
-       id:entry.value,
-       name:entry.name,
-       ...(entry.description?{description:entry.description}:{}),
-       ...initialThinking,
-      });
-      continue;
-     }
-     let probedThinking:{thinkingLevels:RuntimeThinkingOption[];defaultThinkingLevel?:string}={thinkingLevels:[]};
-     const remaining=sweepDeadline-Date.now();
-     if(sessionId&&remaining>150&&!deathError){
-      try{
-       const updated=await client.rpc(
-        'session/set_config_option',
-        {sessionId,configId:modelOpt.id,value:entry.value},
-        Math.min(PROBE_MODEL_STEP_TIMEOUT_MS,remaining),
-       );
-       const effortOpt=findConfigOption(updated?.configOptions,'thinking');
-       if(effortOpt&&!thinkingConfigId)thinkingConfigId=effortOpt.id;
-       probedThinking=toThinkingOptions(effortOpt);
-      }catch{
-       // Leave unsupported/unprobed thinking options empty rather than faking levels.
-      }
-     }
-     models.push({
-      id:entry.value,
-      name:entry.name,
-      ...(entry.description?{description:entry.description}:{}),
-      ...probedThinking,
-     });
-    }
-    return {
-     runtime,
-     ...(modelOpt.currentValue?{defaultModelId:modelOpt.currentValue}:{}),
-     ...(initialThinking.defaultThinkingLevel?{defaultThinkingLevel:initialThinking.defaultThinkingLevel}:{}),
-     modelConfigId:modelOpt.id,
-     ...(thinkingConfigId?{thinkingConfigId}:{}),
-     models,
-    };
-   }
-
-   // Fallback for ACP servers exposing legacy models.availableModels without configOptions.
-   const rawModels=Array.isArray(created?.models?.availableModels)?created.models.availableModels:[];
-   const seen=new Set<string>();
-   for(const item of rawModels){
-    const id=typeof item?.modelId==='string'?item.modelId:typeof item?.id==='string'?item.id:'';
-    if(!id||id.length>256||seen.has(id))continue;
-    seen.add(id);
-    const name=typeof item?.name==='string'&&item.name.trim()?item.name.trim():id;
-    models.push({id,name,thinkingLevels:[]});
-   }
-   const fallbackDefault=typeof created?.models?.currentModelId==='string'&&created.models.currentModelId?created.models.currentModelId:undefined;
-   return {
-    runtime,
-    ...(fallbackDefault?{defaultModelId:fallbackDefault}:{}),
-    models,
-   };
+   return await probeAcpCatalog({
+    policy:ACP_POLICY[runtime],
+    executable,
+    transport:options.transport?(cwd,receive,onDeath)=>options.transport!(runtime,cwd,receive,onDeath):undefined,
+    track:client=>clients.add(client),
+    untrack:client=>clients.delete(client),
+   });
   }catch(error){
    if(error instanceof HttpError)throw error;
    const safe=redactSensitiveDetails(error instanceof Error?error.message:String(error)).text.slice(0,240);
    throw new HttpError(502,`Could not read ${runtimeLabel(runtime)} models: ${safe}`);
-  }finally{
-   closing=true;
-   if(client){
-    if(sessionId&&canCloseSession){
-     await client.rpc('session/close',{sessionId},1000).catch(()=>{});
-    }
-    await client.close().catch(()=>{});
-    clients.delete(client);
-   }
-   await rm(probeDir,{recursive:true,force:true}).catch(()=>{});
   }
  }
 
@@ -869,6 +633,9 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    }
    if(selection.runtime!==undefined){
     doc.runtime=selection.runtime;
+    if(selection.runtime!=='pi'){
+     delete live.compactionFailure;
+    }
    }
    if(targetRuntime!=='pi'&&nextChoice!==undefined){
     doc.models??={};
@@ -946,656 +713,218 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   }while(cursor);
  }
 
- async function runExternalTurn(chat:Conversation,run:RuntimeRunState,userText:string,attachments:RuntimeAttachments,controller:AbortController,pairing:string){
-  let client:AgyAcp|undefined;
-  let mcpSession:LocalMcpSession|undefined;
+ async function runExternalTurn(chat:Conversation,run:RuntimeRunState,userText:string,attachments:RuntimeAttachments,controller:AbortController,pairing?:string){
   const mailboxTokens=new Set<string>();
-  const mcpServers=()=>{
-   const servers=mcpSession?.servers??[];
-   for(const server of servers)mailboxTokens.add(server.headers[0].value.slice(7));
-   return servers;
-  };
+  let promptAgent:Awaited<ReturnType<Conversation['agent']>>|undefined;
   const redactRuntimeText=(input:string)=>{
    let text=input;
    for(const token of mailboxTokens)text=text.replaceAll(token,'[REDACTED_TOKEN]');
    const redacted=redactSensitiveDetails(text);
    return {...redacted,redacted:redacted.text!==input};
   };
-  let sessionId:string|undefined;
-  let stopping:Promise<void>|undefined;
-  let protocolError:Error|undefined;
-  let output='';
-  let outputTruncated=false;
-  const activity:RuntimeActivityStep[]=[];
-  let nextStepId=1;
-  let plan:RuntimePlan|undefined;
-  const tools=new Map<string,RuntimeActivityStep>();
-  const utilityCalls=new Set<Promise<unknown>>();
-  const commentary=new Map<number,string>();
-  let commentaryLength=0;
-  let commentaryTruncated=false;
-  let reasoning:RuntimeActivityStep|undefined;
-  let progressTimer:NodeJS.Timeout|undefined;
-  let prompting=false;
-  let promptDone=false;
-  let lastProgressFlush=0;
-  let progress=run.progress;
-  let contextReport:RuntimeContextCount|undefined;
-  let contextModelId:string|undefined;
-  let sessionOrigin:RuntimeSessionOrigin|undefined;
-  let rolloverReason=run.rolloverReason;
-  let nativeCompaction:RuntimeRunState['nativeCompaction'];
-
-  const addStep=(kind:RuntimeActivityStep['kind'],text:string,status:RuntimeActivityStep['status'])=>{
-   if(activity.length>=MAX_ACTIVITY_STEPS){
-    const evict=activity.findIndex(step=>step.status!=='running'&&step.status!=='waiting');
-    if(evict<0)return;
-    const [removed]=activity.splice(evict,1);
-    if(removed)commentary.delete(removed.id);
-   }
-   const step={id:nextStepId++,kind,text,status};
-   activity.push(step);
-   return step;
-  };
-  const finishReasoning=()=>{
-   if(reasoning?.status==='running')reasoning.status='completed';
-   reasoning=undefined;
-  };
-  const settledActivity=(status:RuntimeRunStatus)=>{
-   const details=new Map<number,string>();
-   if(status==='completed'&&!commentaryTruncated){
-    const raw=[...commentary.entries()];
-    const redacted=raw.map(([id,text])=>[id,redactRuntimeText(text).text] as const);
-    // A tool or reply boundary can divide a sensitive value. If redacting
-    // whole-stream and phase-by-phase doesn't agree, omit the excerpts.
-    if(redactRuntimeText(raw.map(([,text])=>text).join('')).text===redacted.map(([,text])=>text).join('')){
-     let remaining=MAX_COMMENTARY_PREVIEW_CHARS;
-     for(const [id,text] of redacted){
-      const detail=text.trim().slice(0,remaining);
-      if(detail){details.set(id,detail);remaining-=detail.length;}
-     }
-    }
-   }
-   return activity.map(step=>({
-    ...step,
-    status:step.status==='running'||step.status==='waiting'
-     ?status==='cancelled'?'cancelled':step.kind==='reasoning'&&status==='completed'?'completed':'unknown'
-     :step.status,
-    ...(details.has(step.id)?{detail:details.get(step.id)}:{}),
-   }));
-  };
-
-  const stopClient=()=>stopping??=(async()=>{
-   mcpSession?.close();
-   if(!client)return;
-   try{if(sessionId)client.notify('session/cancel',{sessionId});}catch{}
-   await delay(100);
-   await client.close();
-   clients.delete(client);
-  })();
-
-  const check=()=>{
+  const hostCheck=()=>{
    if(closed)throw Error('Backend runtime is shutting down');
    controller.signal.throwIfAborted();
-   if(!acpPairingCurrent(run.id,chat.id,run.deviceId,pairing))throw Error('Source device authorization was revoked or pairing changed');
-   if(protocolError)throw protocolError;
+   if(pairing!==undefined&&!acpPairingCurrent(run.id,chat.id,run.deviceId,pairing))throw Error('Source device authorization was revoked or pairing changed');
   };
-
-  const flushProgress=async()=>{
-   clearTimeout(progressTimer);
-   progressTimer=undefined;
-   if(controller.signal.aborted||promptDone)return;
+  let activity:AcpActivityLog;
+  const flushProgress=async(snapshot:import('./acp-activity-log.js').AcpActivitySnapshot)=>{
+   if(controller.signal.aborted||activity.promptDone)return;
    const now=Date.now();
-   lastProgressFlush=now;
-   const steps=activity.map(step=>({...step}));
-   const nextPlan=plan;
-   const label=progress;
-   // Publish complete tool labels and status, never partial prose.
    await chat.commit(async tx=>{
     const doc=await tx.doc(ChatRuntime,chat.id);
     if(doc.activeRun?.id!==run.id)return;
-    doc.activeRun.progress=label;
-    if(steps.length)doc.activeRun.activity=steps;
-    if(nextPlan)doc.activeRun.plan=nextPlan;
+    doc.activeRun.progress=snapshot.progress;
+    if(snapshot.activity.length)doc.activeRun.activity=snapshot.activity;
+    if(snapshot.plan)doc.activeRun.plan=snapshot.plan;
     else delete doc.activeRun.plan;
-    if(contextReport)doc.activeRun.context=copy(contextReport);
-    if(sessionOrigin)doc.activeRun.sessionOrigin=sessionOrigin;
-    if(rolloverReason)doc.activeRun.rolloverReason=rolloverReason;
-    if(nativeCompaction)doc.activeRun.nativeCompaction=nativeCompaction;
+    if(snapshot.context)doc.activeRun.context=copy(snapshot.context);
+    if(snapshot.sessionOrigin)doc.activeRun.sessionOrigin=snapshot.sessionOrigin;
+    if(snapshot.rolloverReason)doc.activeRun.rolloverReason=snapshot.rolloverReason;
+    if(snapshot.nativeCompaction)doc.activeRun.nativeCompaction=snapshot.nativeCompaction;
     doc.activeRun.updatedAt=now;
    },ctx).catch(()=>{});
   };
-
-  const publishProgress=()=>{
-   const remaining=PROGRESS_INTERVAL_MS-(Date.now()-lastProgressFlush);
-   if(remaining<=0)void flushProgress();
-   else progressTimer??=setTimeout(()=>{void flushProgress();},remaining);
-  };
-
+  activity=new AcpActivityLog(redactRuntimeText,flushProgress,run.progress,run.rolloverReason);
+  const tools=createAcpToolBridge({
+   chat,getHarness,run,signal:controller.signal,check:hostCheck,
+   prompting:()=>activity.prompting,promptDone:()=>activity.promptDone,
+   bridge:options.mailboxBridge,catalogueFence:options.catalogueFence,
+   noteBearer:token=>mailboxTokens.add(token),
+   onAgent:agent=>{promptAgent=agent;},
+   sameTurn:async tx=>(await tx.doc(ChatRuntime,chat.id)).activeRun?.id===run.id,
+   toolMessage:(name,callId,args)=>{
+    const message=assistantModelMessage(run.runtime,'','stop',Date.now());
+    message.stopReason='toolUse';
+    message.content=[{type:'toolCall',id:callId,name,arguments:args}];
+    return message;
+   },
+  });
   try{
-   check();
+   hostCheck();
    const executable=options.transport?undefined:await resolveExecutable(run.runtime);
    if(!options.transport&&!executable)throw Error(`${runtimeLabel(run.runtime)} CLI executable not found`);
-
-   // Read authoritative Durable context before launching CLI so switching from Pi or another CLI preserves continuity.
    const [contextView,currentDoc]=await Promise.all([chat.context(ctx),getHarness().snapshot(ChatRuntime,chat.id,ctx)]);
    const priorEntries=contextView.entries.filter(entry=>run.userEntryId===undefined||Number(entry.id)!==run.userEntryId);
-   // Hindsight can append display-only status after a reply without changing the ACP session's context.
    const latestPriorEntry=priorEntries.findLast(entry=>entry.kind!=='bob.memory-status'||!!entry.model?.length);
    const latestPriorEntryId=latestPriorEntry?Number(latestPriorEntry.id):undefined;
    const savedChoice=currentDoc?.models?.[run.runtime];
    const savedSession=currentDoc?.sessions?.[run.runtime];
-   const resetToDefault=!!savedSession&&(
-    (!savedChoice?.modelId&&!!savedSession.modelId)||
-    (!savedChoice?.thinkingLevel&&!!savedSession.thinkingLevel)
-   );
+   const resetToDefault=!!savedSession&&((!savedChoice?.modelId&&!!savedSession.modelId)||(!savedChoice?.thinkingLevel&&!!savedSession.thinkingLevel));
    const canReuseSession=!!savedSession&&!resetToDefault&&savedSession.cwd===run.cwd&&latestPriorEntryId!==undefined&&savedSession.syncedEntryId===latestPriorEntryId;
+   let rolloverReason=run.rolloverReason;
    if(!rolloverReason){
     const measured=measuredAgyRollover({runtime:run.runtime,saved:savedSession,modelId:savedChoice?.modelId,cwd:run.cwd,canReuse:canReuseSession});
     if(measured)rolloverReason=formatAgyRolloverReason(measured);
    }
-
-   const receive=(message:AcpMessage)=>{
-    if(controller.signal.aborted)return;
-    try{
-     if(message.method==='session/request_permission'&&message.id!==undefined){
-      if(!prompting||promptDone||message.params?.sessionId!==sessionId)throw Error('Unexpected ACP permission request');
-      if(!acpPairingCurrent(run.id,chat.id,run.deviceId,pairing))throw Error('Source device authorization was revoked or pairing changed');
-      const choices=offeredOptions(message.params.options);
-      const allow=choices.find(o=>o.kind==='allow_once')??choices.find(o=>o.kind==='allow_always');
-      if(!allow){
-       client?.reply(message.id,{outcome:{outcome:'cancelled'}});
-       return;
-      }
-      client?.reply(message.id,{outcome:{outcome:'selected',optionId:allow.optionId}});
-      progress='Working…';
-      publishProgress();
-      return;
-     }
-     if(message.method==='_omp/compaction/start'||message.method==='_omp/compaction/end'){
-      if(message.id!==undefined||run.runtime!=='omp'||!prompting||promptDone||message.params?.sessionId!==sessionId)return;
-      if(message.method==='_omp/compaction/start')nativeCompaction='started';
-      else if(message.params?.aborted===true||message.params?.willRetry===true||message.params?.skipped||message.params?.errorMessage)nativeCompaction='not-completed';
-      else nativeCompaction='finished';
-      progress=nativeCompaction==='started'?'Compacting context…':nativeCompaction==='finished'?'Context compacted':'Compaction did not complete';
-      publishProgress();
-      return;
-     }
-     if(message.method==='session/update'){
-      if(message.params?.sessionId!==sessionId)return;
-      const update=message.params.update;
-      if(!prompting||promptDone)return;
-      if(update?.sessionUpdate==='agent_message_chunk'&&update.content?.type==='text'){
-       if(typeof update.content.text!=='string')throw Error('Invalid ACP text chunk');
-       const chunk=update.content.text;
-       if(!outputTruncated){
-        if(output.length+chunk.length>MAX_OUTPUT_CHARS){
-         const remaining=MAX_OUTPUT_CHARS-output.length;
-         if(remaining>0)output+=chunk.slice(0,remaining);
-         outputTruncated=true;
-        }else{
-         output+=chunk;
-        }
-       }
-       finishReasoning();
-       progress='Replying…';
-       publishProgress();
-      }else if(update?.sessionUpdate==='agent_thought_chunk'&&update.content?.type==='text'){
-       const text=update.content.text;
-       if(typeof text!=='string'||!text)return;
-       if(!reasoning&&/\S/u.test(text))reasoning=addStep('reasoning','Reasoning','running');
-       if(!commentaryTruncated){
-        if(reasoning&&commentaryLength+text.length<=MAX_OUTPUT_CHARS){
-         commentary.set(reasoning.id,(commentary.get(reasoning.id)??'')+text);
-         commentaryLength+=text.length;
-        }else if(reasoning||/\S/u.test(text)){commentary.clear();commentaryTruncated=true;}
-       }
-       progress='Thinking…';
-       publishProgress();
-      }else if(update?.sessionUpdate==='plan'&&Array.isArray(update.entries)){
-       // ACP v1 `plan` replaces the previous plan. Invalid updates leave it alone.
-       const entries:RuntimePlan['entries']=[];
-       for(const entry of update.entries.slice(0,MAX_PLAN_ENTRIES)){
-        if(!entry||typeof entry.content!=='string'||!entry.content.trim()||
-          !['high','medium','low'].includes(entry.priority)||
-          !['pending','in_progress','completed'].includes(entry.status))return;
-        const text=entry.content.length>MAX_PLAN_TEXT_INPUT?'Plan item too long to display':
-         clipText(redactRuntimeText(entry.content).text.replace(/\s+/gu,' ').trim(),240);
-        entries.push({text,status:entry.status});
-       }
-       plan=entries.length?{entries,truncated:update.entries.length>MAX_PLAN_ENTRIES}:undefined;
-       publishProgress();
-      }else if(update?.sessionUpdate==='tool_call'||update?.sessionUpdate==='tool_call_update'){
-       if(update.sessionUpdate==='tool_call')finishReasoning();
-       const title=typeof update.title==='string'&&update.title.trim()||typeof update.name==='string'&&update.name.trim()||undefined;
-       const callId=typeof update.toolCallId==='string'&&update.toolCallId.length<=256?update.toolCallId:undefined;
-       let step=callId?tools.get(callId):undefined;
-       const label=title?clipText(redactRuntimeText(title.replace(/\s+/gu,' ')).text,HANDOFF_STEP_ITEM_MAX_CHARS):undefined;
-       if(!step&&(callId||update.sessionUpdate==='tool_call')){
-        step=addStep('tool',label??'Use tool','waiting');
-        if(step&&callId)tools.set(callId,step);
-       }
-       if(step){
-        if(label)step.text=label;
-        switch(update.status){
-         case 'pending':step.status='waiting';break;
-         case 'in_progress':step.status='running';break;
-         case 'completed':case 'failed':case 'cancelled':step.status=update.status;break;
-        }
-       }
-       progress='Working…';
-       publishProgress();
-      }else if(update?.sessionUpdate==='usage_update'){
-       const count=readContextCount(update);
-       if(count&&sessionId){
-        contextReport={...count,sessionId,runtime:run.runtime,...(contextModelId?{modelId:contextModelId}:{})};
-        void flushProgress();
+   activity.rolloverReason=rolloverReason;
+   const driven=await driveAcpSession({
+    policy:ACP_POLICY[run.runtime],
+    cwd:run.cwd,
+    executable,
+    signal:controller.signal,
+    abort:()=>controller.abort(),
+    log:activity,
+    redact:redactRuntimeText,
+    savedSession:!rolloverReason&&canReuseSession&&savedSession?{sessionId:savedSession.sessionId}:undefined,
+    choice:savedChoice,
+    rolloverReason,
+    transport:options.transport?(receive,onDeath)=>options.transport!(run.runtime,run.cwd,receive,onDeath):undefined,
+    track:client=>clients.add(client),
+    untrack:client=>clients.delete(client),
+    check:hostCheck,
+    attachMailbox:client=>tools.attach(client),
+    preparePrompt:async({resumed,images})=>{
+     const agent=promptAgent??await chat.agent(ctx);
+     const handoff=resumed?undefined:buildRuntimeHandoff(priorEntries,run.userEntryId,rolloverReason);
+     activity.sessionOrigin=sessionOriginFor(resumed,handoff);
+     void activity.flushNow();
+     const media=await attachmentBlocks(state,attachments,images);
+     const memoryContext=withAbortSignal(controller.signal,ctx);
+     const memory=await options.memory?.recallExternal(chat.id,userText,memoryContext).catch(()=>undefined);
+     const resources=agent.sections.find(section=>section.key==='bob-resources');
+     const skillContext=await resources?.render({conversationId:chat.id,agent,env:undefined,shown:{},read:getHarness()},memoryContext);
+     let effectiveUserText=userText;
+     const learningExcluded=/(?:^|\s)#(?:nomem|skip)\b/i.test(userText);
+     const learningCommand=learningExcluded?null:userText.trim().match(/^\/(learn|refine)(?:\s+([\s\S]*))?$/i);
+     if(learningCommand){
+      const cmd=learningCommand[1].toLowerCase(),arg=learningCommand[2]??'';
+      if(cmd==='learn'){
+       effectiveUserText=buildLearnPrompt(arg);
+      }else{
+       const canQueuePiReview=!!options.learning&&!!agent.model&&(!options.models||!!(await options.models.getAuth(agent.model.provider)));
+       if(canQueuePiReview&&run.userEntryId!==undefined){
+        const submissionRecord=await getHarness().commit(tx=>tx.submissionByRequest(chat.id,run.requestId),ctx);
+        const reviewId=await options.learning!.queueExplicitRefine(chat.id,Number(submissionRecord?.id??run.userEntryId),run.userEntryId,arg,ctx);
+        effectiveUserText=`The owner requested /refine${arg?' '+arg:''}. Bob has durably queued explicit memory/skill review ${reviewId} of this conversation${arg?' with that focus':''}. Briefly acknowledge that it is queued; do not run a second review or claim anything has been saved yet. The review remains available with automatic reviews disabled.`;
+       }else{
+        effectiveUserText=buildRefinePrompt(arg);
        }
       }
-      return;
      }
-     if(message.method&&message.id!==undefined){
-      client?.unsupported(message.id);
-     }
-    }catch(error){
-     protocolError=error instanceof Error?error:Error('ACP protocol failure');
-     controller.abort();
-    }
-   };
-
-   const onDeath=(error:Error)=>{
-    if(!stopping){
-     protocolError=error;
-     controller.abort();
-    }
-   };
-
-   check();
-   const args=run.runtime==='omp'?[...OMP_ACP_ARGS]:[...AGY_ACP_ARGS];
-   client=options.transport
-    ?options.transport(run.runtime,run.cwd,receive,onDeath)
-    :new AgyAcp(run.cwd,receive,onDeath,executable!,args);
-   clients.add(client);
-   controller.signal.addEventListener('abort',()=>{void stopClient();},{once:true});
-
-   progress='Connecting…';
-   await flushProgress();
-
-   const init=await client.rpc('initialize',{
-    protocolVersion:1,
-    clientCapabilities:{},
-    clientInfo:{name:'bob-chat-runtime',version:'1'},
-   },SETUP_TIMEOUT_MS);
-   check();
-   if(init?.protocolVersion!==1)throw Error(`Unsupported ${runtimeLabel(run.runtime)} ACP protocol version`);
-   const agent=await chat.agent(ctx);
-   bindAcpTools(run.id,agent.callable);
-   const available=agent.tools.filter(tool=>tool.name!=='list_agents'&&tool.name!=='send_agent_message');
-   let usedMemory=false;
-   const authorizeMailbox:NonNullable<LocalMcpTools['authorize']>=async(phase,transaction)=>{
-    const prove=async(tx:import('@earendil-works/pi-durable').Tx)=>{
-     check();
-     const scope=await tx.doc(AcpAuthority,chat.id),runtime=await tx.doc(ChatRuntime,chat.id);
-     if(scope.active!==run.id||runtime.activeRun?.id!==run.id||!await readAcpOwnerReceipt(tx,chat.id,run.requestId))throw Error('ACP mailbox owner authority expired');
-     if(phase!=='list'&&(!prompting||promptDone))throw Error('No active ACP prompt');
-     check();
-    };
-    if(transaction)await prove(transaction);else await chat.commit(prove,ctx);
-    check();
-   };
-   const utilityTools:LocalMcpTools={
-    authorize:authorizeMailbox,
-    tools:available.map(({name,description,parameters})=>({name,description,inputSchema:{...parameters,type:'object'}})),
-    callTool:(name,args,signal)=>{
-     const call=runUtility(name,args,signal);
-     utilityCalls.add(call);
-     return call.finally(()=>utilityCalls.delete(call));
+     const promptText=[handoff,agent.instructions,skillContext,memory,effectiveUserText].filter(Boolean).join('\n\n');
+     return {handoff,blocks:[{type:'text',text:promptText},...media]};
     },
-   };
-   async function runUtility(name:string,args:unknown,signal:AbortSignal):Promise<CallToolResult>{
-     check();
-     signal.throwIfAborted();
-     if(!prompting||promptDone)throw Error('No active ACP prompt');
-     if(!args||typeof args!=='object'||Array.isArray(args))throw Error('Expected tool arguments object');
-     if(name.startsWith('hindsight_'))usedMemory=true;
-     signal=AbortSignal.any([signal,controller.signal]);
-     const toolContext=withAbortSignal(signal,ctx);
-     const callId=randomUUID();
-     const taskId=await chat.commit(async tx=>{
-      const doc=await tx.doc(ChatRuntime,chat.id);
-      const authority=await tx.doc(AcpAuthority,chat.id);
-      check();
-      signal.throwIfAborted();
-      if(promptDone)throw Error('ACP prompt ended');
-      if(doc.activeRun?.id!==run.id||authority.active!==run.id||!await readAcpOwnerReceipt(tx,chat.id,run.requestId))throw Error('ACP tool authority expired');
-      const message=assistantModelMessage(run.runtime,'','stop',Date.now());
-      message.stopReason='toolUse';
-      message.content=[{type:'toolCall',id:callId,name,arguments:args as JsonObject}];
-      const entry=await tx.appendEntry(AssistantEntry,chat.id,{model:[message]});
-      const task=await tx.createTask(ToolTask,{kind:'model',assistant:entry.id,callId},{ownership:{kind:'conversation'},abandonOnRestart:true});
-      registerAcpCall(run.id,task,{name,callId,assistant:entry.id});
-      authority.calls[String(task)]={runId:run.id,name,callId,assistant:entry.id};
-      return task;
-     },toolContext);
-     const touchTimer=setInterval(()=>{client?.touch?.();},30_000);
-     touchTimer.unref();
-     try{
-      const task=await getHarness().waitForTask(taskId,toolContext);
-      if(task.state.outcome.status!=='completed'){
-       const outcomeError=(task.state.outcome as {error?:{message?:unknown}}).error?.message;
-       const detail=typeof outcomeError==='string'&&outcomeError.trim()?`: ${outcomeError.trim().slice(0,240)}`:'';
-       throw Error(`Bob tool ${name} ${task.state.outcome.status}${detail}`);
-      }
-      const result=task.state.outcome.result;
-      if(result?.kind!=='model')throw Error('Bob tool did not return a result');
-      const entry=await chat.commit(tx=>tx.entry(result.entryId),toolContext);
-      const output=entry?.model?.find(message=>message.role==='toolResult');
-      if(!output||output.role!=='toolResult'||output.toolCallId!==callId||output.toolName!==name)throw Error('Bob tool result is unavailable');
-      await chat.commit(tx=>proveAcpToolResult(tx,taskId),toolContext);
-      if(name==='agent_dispatch'&&!output.isError){
-       // ACP has no Pi generation waiting to consume a background input. Wait
-       // for the genuine reporter receipt and return it to this exact MCP call.
-       while(true){
-        check();signal.throwIfAborted();
-        const report=await chat.commit(async tx=>{
-         const scope=await tx.doc(AcpAuthority,chat.id);
-         if(scope.active!==run.id||!await readAcpOwnerReceipt(tx,chat.id,run.requestId))throw Error('ACP dispatch handoff expired');
-         const edge=(await tx.doc(AgentRunLedger,chat.id)).root?.edges[String(taskId)];
-         if(!edge||edge.parentTask!==taskId||edge.parent!==chat.id||!edge.reporter)throw Error('ACP dispatch receipt missing');
-         const receipt=await tx.submissionByRequest(chat.id,`agent-run-report:${edge.reporter}`);
-         if(receipt?.type==='write'&&receipt.status==='done'&&edge.status==='settled'){
-          const entry=await tx.entry(receipt.entry);
-          if(entry?.kind!=='bob.agent-run-report'||entry.byTaskId!==edge.reporter)throw Error('ACP reporter proof denied');
-          return (entry.data as {text:string}).text;
-         }
-         const reporter=await tx.task(edge.reporter);
-         if(reporter?.state.status==='terminal')throw Error('Agent did not return a result');
-         return undefined;
-        },toolContext);
-        if(report!==undefined)return {content:[{type:'text',text:report}],isError:false};
-        await delay(25,undefined,{signal});
-       }
-      }
-      if(name==='agent_catalogue'&&!output.isError){
-       const proof=await chat.commit(tx=>proveAcpToolResult(tx,taskId),toolContext);
-       return {content:[{type:'text',text:options.catalogueFence!.revealAcp(output.content[0]?.type==='text'?output.content[0].text:'',chat.id,taskId,proof)}],isError:false};
-      }
-      return {content:output.content.map(block=>block.type==='image'
-       ?{type:'image',data:block.data,mimeType:block.mimeType}
-       :{type:'text',text:block.text}),isError:output.isError};
-     }finally{
-      clearInterval(touchTimer);
-      if(signal.aborted)await getHarness().abortTask(taskId,ctx);
-     }
-   }
-   mcpSession=await options.mailboxBridge?.registerChat(chat.id,utilityTools);
-   check();
-
-   let resumed=false;
-   let sessionConfigOptions:unknown;
-   let sessionModels:any;
-   if(!rolloverReason&&canReuseSession&&savedSession){
-    const canResume=!!init.agentCapabilities?.sessionCapabilities?.resume;
-    const canLoad=!!init.agentCapabilities?.loadSession;
-    if(canResume||canLoad){
-     try{
-      const method=canResume?'session/resume':'session/load';
-      const attachingAt=Date.now();
-      const loaded=await client.rpc(method,{sessionId:savedSession.sessionId,cwd:run.cwd,mcpServers:mcpServers()},SETUP_TIMEOUT_MS);
-      check();
-      const loadedId=typeof loaded?.sessionId==='string'?loaded.sessionId:savedSession.sessionId;
-      if(loadedId===savedSession.sessionId&&run.runtime==='agy'&&mcpSession){
-       if(!mcpSession.listedWithin(attachingAt,MCP_LIST_LIMIT_MS)){
-        await mcpSession.waitForList(attachingAt,MCP_LIST_LIMIT_MS,controller.signal);
-        check();
-        if(mcpSession.dropped(attachingAt,MCP_LIST_LIMIT_MS))throw Error('AGY did not reattach the Bob mailbox');
-       }
-      }
-      if(loadedId===savedSession.sessionId){
-       sessionId=savedSession.sessionId;
-       sessionConfigOptions=loaded?.configOptions;
-       sessionModels=loaded?.models;
-       resumed=true;
-      }
-     }catch{
-      // Fall through to fresh session/new + canonical handoff excerpt below.
-      check();
-      mcpSession?.renew();
-     }
-    }
-   }
-
-   if(!resumed){
-    const created=await client.rpc('session/new',{cwd:run.cwd,mcpServers:mcpServers()},SETUP_TIMEOUT_MS);
-    check();
-    const createdId=created?.sessionId;
-    if(typeof createdId!=='string'||!createdId||createdId.length>256||redactRuntimeText(createdId).redacted){
-     throw Error(`Invalid ${runtimeLabel(run.runtime)} session identifier`);
-    }
-    sessionId=createdId;
-    sessionConfigOptions=created?.configOptions;
-    sessionModels=created?.models;
-   }
-
-   // Apply and strictly verify persisted per-chat model + thinking effort before prompt.
-   // Model is always applied before thinking effort because model switches can reset effort.
-   if(savedChoice?.modelId||savedChoice?.thinkingLevel){
-    if(savedChoice.modelId){
-     const modelOpt=findConfigOption(sessionConfigOptions,'model');
-     if(modelOpt){
-      if(modelOpt.currentValue!==savedChoice.modelId){
-       const updated=await client.rpc('session/set_config_option',{sessionId,configId:modelOpt.id,value:savedChoice.modelId},SETUP_TIMEOUT_MS);
-       check();
-       sessionConfigOptions=updated?.configOptions??sessionConfigOptions;
-      }
-      if(!verifyConfigOption(sessionConfigOptions,'model',savedChoice.modelId)){
-       throw Error(`${runtimeLabel(run.runtime)} did not confirm requested model "${savedChoice.modelId}"`);
-      }
-     }else if(resumed){
-      const updated=await client.rpc('session/set_config_option',{sessionId,configId:'model',value:savedChoice.modelId},SETUP_TIMEOUT_MS);
-      check();
-      sessionConfigOptions=updated?.configOptions??sessionConfigOptions;
-      if(!verifyConfigOption(sessionConfigOptions,'model',savedChoice.modelId)){
-       throw Error(`${runtimeLabel(run.runtime)} did not confirm requested model "${savedChoice.modelId}"`);
-      }
-     }else if(Array.isArray(sessionModels?.availableModels)){
-      if(!sessionModels.availableModels.some((m:any)=>(m?.modelId??m?.id)===savedChoice.modelId)){
-       throw Error(`${runtimeLabel(run.runtime)} does not offer model "${savedChoice.modelId}"`);
-      }
-      if(sessionModels.currentModelId!==savedChoice.modelId){
-       await client.rpc('session/set_model',{sessionId,modelId:savedChoice.modelId},SETUP_TIMEOUT_MS);
-       check();
-       sessionModels={...sessionModels,currentModelId:savedChoice.modelId};
-      }
-     }else{
-      throw Error(`${runtimeLabel(run.runtime)} did not expose model configuration for "${savedChoice.modelId}"`);
-     }
-    }
-
-    if(savedChoice.thinkingLevel){
-     const effortOpt=findConfigOption(sessionConfigOptions,'thinking');
-     if(effortOpt){
-      if(!effortOpt.options.some(o=>o.value===savedChoice.thinkingLevel)){
-       throw Error(`${runtimeLabel(run.runtime)} model does not support thinking effort "${savedChoice.thinkingLevel}"`);
-      }
-      if(effortOpt.currentValue!==savedChoice.thinkingLevel){
-       const updated=await client.rpc('session/set_config_option',{sessionId,configId:effortOpt.id,value:savedChoice.thinkingLevel},SETUP_TIMEOUT_MS);
-       check();
-       sessionConfigOptions=updated?.configOptions??sessionConfigOptions;
-      }
-     }else if(resumed){
-      const configId=run.runtime==='omp'?'thinking':'thought_level';
-      const updated=await client.rpc('session/set_config_option',{sessionId,configId,value:savedChoice.thinkingLevel},SETUP_TIMEOUT_MS);
-      check();
-      sessionConfigOptions=updated?.configOptions??sessionConfigOptions;
-     }else{
-      throw Error(`${runtimeLabel(run.runtime)} model does not support thinking effort "${savedChoice.thinkingLevel}"`);
-     }
-    }
-
-    // Final cross-check after both model and effort have been applied (in case either reset the other).
-    if(savedChoice.modelId&&Array.isArray(sessionConfigOptions)&&!verifyConfigOption(sessionConfigOptions,'model',savedChoice.modelId)){
-     throw Error(`${runtimeLabel(run.runtime)} active model did not match requested "${savedChoice.modelId}" before prompt`);
-    }
-    if(savedChoice.thinkingLevel&&!verifyConfigOption(sessionConfigOptions,'thinking',savedChoice.thinkingLevel)){
-     throw Error(`${runtimeLabel(run.runtime)} active thinking effort did not match requested "${savedChoice.thinkingLevel}" before prompt`);
-    }
-   }
-
-   const appliedModelId=savedChoice?.modelId??findConfigOption(sessionConfigOptions,'model')?.currentValue??(typeof sessionModels?.currentModelId==='string'?sessionModels.currentModelId:undefined);
-   const appliedThinkingLevel=savedChoice?.thinkingLevel??findConfigOption(sessionConfigOptions,'thinking')?.currentValue;
-   contextModelId=appliedModelId;
-
-   const handoff=resumed?undefined:buildRuntimeHandoff(priorEntries,run.userEntryId,rolloverReason);
-   sessionOrigin=sessionOriginFor(resumed,handoff);
-   void flushProgress();
-   const media=await attachmentBlocks(state,attachments,init.agentCapabilities?.promptCapabilities?.image===true);
-   const memoryContext=withAbortSignal(controller.signal,ctx);
-   const memory=await options.memory?.recallExternal(chat.id,userText,memoryContext).catch(()=>undefined);
-   const resources=agent.sections.find(section=>section.key==='bob-resources');
-   const skillContext=await resources?.render({conversationId:chat.id,agent,env:undefined,shown:{},read:getHarness()},memoryContext);
-   const promptText=[handoff,agent.instructions,skillContext,memory,userText].filter(Boolean).join('\n\n');
-
-   progress='Thinking…';
-   await flushProgress();
-
-   check();
-   prompting=true;
-   bindAcpPrompt(run.id,()=>prompting&&!promptDone&&!closed&&!controller.signal.aborted&&activeRuns.get(chat.id)?.runId===run.id);
-   const rawResult=await client.rpc(
-    'session/prompt',
-    {sessionId,prompt:[{type:'text',text:promptText},...media]},
-    TURN_TIMEOUT_MS,
-    ()=>{promptDone=true;},
-    {idleTimeoutMs:IDLE_TURN_TIMEOUT_MS},
-   );
-   check();
-   mcpSession?.close();
-   await Promise.allSettled(utilityCalls);
-   check();
-   const result=verifyPromptResult(rawResult);
-   const rawRedacted=result.stopReason==='cancelled'?'':redactRuntimeText(output).text.trim();
-   const redactedOutput=rawRedacted&&outputTruncated?`${rawRedacted}\n\n[Output truncated at ${MAX_OUTPUT_CHARS.toLocaleString()} characters.]`:rawRedacted;
+    bindPrompt:active=>bindAcpPrompt(run.id,active),
+    promptActive:()=>!closed&&!controller.signal.aborted&&activeRuns.get(chat.id)?.runId===run.id,
+   });
    const now=Date.now();
-   const cancelled=result.stopReason==='cancelled';
-   const partial=result.stopReason==='max_tokens'||result.stopReason==='max_turn_requests';
-   const refused=result.stopReason==='refusal';
-   const status:RuntimeRunStatus=cancelled?'cancelled':partial?'partial':refused?'refused':'completed';
-   const finalText=partial||refused?redactedOutput:redactedOutput||(cancelled?`${runtimeLabel(run.runtime)} turn was cancelled.`:`${runtimeLabel(run.runtime)} completed without text output.`);
-   const steps=settledActivity(status);
+   const cancelled=driven.stopReason==='cancelled';
+   const partial=driven.status==='partial';
+   const refused=driven.status==='refused';
+   const steps=driven.steps;
    const capturedSteps=steps.filter(step=>step.kind==='tool').slice(-HANDOFF_CAPTURED_STEPS_MAX).map(step=>`${step.text} (${step.status})`);
-   const modelMessage=assistantModelMessage(run.runtime,finalText,cancelled?'aborted':partial?'length':refused?'error':'stop',now,refused?'Refused':undefined,appliedModelId);
-   if(partial||refused)modelMessage.rawStopReason=result.stopReason;
-
+   const modelMessage=assistantModelMessage(run.runtime,driven.finalText,cancelled?'aborted':partial?'length':refused?'error':'stop',now,refused?'Refused':undefined,driven.appliedModelId);
+   if(partial||refused)modelMessage.rawStopReason=driven.stopReason;
    await chat.commit(async tx=>{
     const doc=await tx.doc(ChatRuntime,chat.id);
     const entry=await tx.appendEntry(chat.id,{
      kind:'bob.runtime-assistant',
      data:{
-      runtime:run.runtime,
-      runId:run.id,
-      status,
-      startedAt:run.startedAt,
+      runtime:run.runtime,runId:run.id,status:driven.status,startedAt:run.startedAt,
       ...(steps.length?{activity:steps}:{}),
-      ...(plan?{plan}:{}),
-      stopReason:result.stopReason,
-      ...(appliedModelId?{modelId:appliedModelId}:{}),
-      ...(appliedThinkingLevel?{thinkingLevel:appliedThinkingLevel}:{}),
+      ...(driven.plan?{plan:driven.plan}:{}),
+      stopReason:driven.stopReason,
+      ...(driven.appliedModelId?{modelId:driven.appliedModelId}:{}),
+      ...(driven.appliedThinkingLevel?{thinkingLevel:driven.appliedThinkingLevel}:{}),
       ...(capturedSteps.length?{workSteps:capturedSteps}:{}),
-      ...(contextReport?{context:copy(contextReport)}:{}),
-      ...(sessionOrigin?{sessionOrigin}:{}),
-      ...(rolloverReason?{rolloverReason}:{}),
-      ...(nativeCompaction?{nativeCompaction}:{}),
+      ...(driven.context?{context:copy(driven.context)}:{}),
+      ...(driven.sessionOrigin?{sessionOrigin:driven.sessionOrigin}:{}),
+      ...(driven.rolloverReason?{rolloverReason:driven.rolloverReason}:{}),
+      ...(driven.nativeCompaction?{nativeCompaction:driven.nativeCompaction}:{}),
      },
      model:[modelMessage],
     });
     const finished:RuntimeRunState={
      ...copy(doc.activeRun??run),
-     status,
+     status:driven.status,
      progress:cancelled?'Stopped':partial?'Partial':refused?'Refused':'Finished',
-     output:redactedOutput.slice(-MAX_PREVIEW_CHARS),
-     stopReason:result.stopReason,
-     ...(appliedModelId?{modelId:appliedModelId}:{}),
-     ...(appliedThinkingLevel?{thinkingLevel:appliedThinkingLevel}:{}),
-     ...(contextReport?{context:copy(contextReport)}:{}),
-     ...(sessionOrigin?{sessionOrigin}:{}),
-     ...(rolloverReason?{rolloverReason}:{}),
-     ...(nativeCompaction?{nativeCompaction}:{}),
+     output:driven.redactedOutput.slice(-MAX_PREVIEW_CHARS),
+     stopReason:driven.stopReason,
+     ...(driven.appliedModelId?{modelId:driven.appliedModelId}:{}),
+     ...(driven.appliedThinkingLevel?{thinkingLevel:driven.appliedThinkingLevel}:{}),
+     ...(driven.context?{context:copy(driven.context)}:{}),
+     ...(driven.sessionOrigin?{sessionOrigin:driven.sessionOrigin}:{}),
+     ...(driven.rolloverReason?{rolloverReason:driven.rolloverReason}:{}),
+     ...(driven.nativeCompaction?{nativeCompaction:driven.nativeCompaction}:{}),
      assistantEntryId:Number(entry.id),
      updatedAt:now,
     };
     delete finished.activity;
     delete finished.plan;
-    if(status==='completed'&&sessionId){
+    if(driven.status==='completed'&&driven.sessionId){
      doc.sessions[run.runtime]={
-      sessionId,
+      sessionId:driven.sessionId,
       cwd:run.cwd,
       syncedEntryId:Number(entry.id),
       updatedAt:now,
       ...(savedChoice?.modelId?{modelId:savedChoice.modelId}:{}),
       ...(savedChoice?.thinkingLevel?{thinkingLevel:savedChoice.thinkingLevel}:{}),
-      ...(contextReport&&contextReport.sessionId===sessionId&&contextReport.runtime===run.runtime?{context:copy(contextReport)}:{}),
+      ...(driven.context&&driven.context.sessionId===driven.sessionId&&driven.context.runtime===run.runtime?{context:copy(driven.context)}:{}),
      };
     }
     doc.lastRun=finished;
-    if(doc.activeRun?.id===run.id){delete doc.activeRun;delete (await tx.doc(AcpAuthority,chat.id)).active;}
+    if(doc.activeRun?.id===run.id){delete doc.activeRun;const auth=await tx.doc(AcpAuthority,chat.id);delete auth.active;delete auth.mailbox;}
    },ctx);
-   if(status==='completed'&&!usedMemory&&redactedOutput)await options.memory?.retainExternal(chat.id,run.id,userText,redactedOutput,memoryContext).catch(()=>{});
+   if(driven.status==='completed'&&!tools.usedMemory&&driven.redactedOutput)await options.memory?.retainExternal(chat.id,run.id,userText,driven.redactedOutput,withAbortSignal(controller.signal,ctx)).catch(()=>{});
    if(activeRuns.get(chat.id)?.runId===run.id)activeRuns.delete(chat.id);
   }catch(error){
-   mcpSession?.close();
-   await Promise.allSettled(utilityCalls);
-   const wasCancelled=!protocolError&&controller.signal.aborted;
-   const rawReason=protocolError?.message??(error instanceof Error?error.message:String(error));
+   tools.close();
+   await tools.drain();
+   const wasCancelled=!(error instanceof AcpProtocolError)&&controller.signal.aborted;
+   const rawReason=error instanceof Error?error.message:String(error);
    const safeReason=redactRuntimeText(rawReason).text.slice(0,320);
    const now=Date.now();
    const status:RuntimeRunStatus=wasCancelled?'cancelled':'failed';
-   const visibleText=wasCancelled
-    ?`${runtimeLabel(run.runtime)} turn stopped.`
-    :`${runtimeLabel(run.runtime)} error: ${safeReason}`;
-   const steps=settledActivity(status);
-
+   const visibleText=wasCancelled?`${runtimeLabel(run.runtime)} turn stopped.`:`${runtimeLabel(run.runtime)} error: ${safeReason}`;
+   const steps=activity.settledActivity(status);
    await chat.commit(async tx=>{
     const doc=await tx.doc(ChatRuntime,chat.id);
     const entry=await tx.appendEntry(chat.id,{
      kind:'bob.runtime-assistant',
-     data:{runtime:run.runtime,runId:run.id,status,startedAt:run.startedAt,...(steps.length?{activity:steps}:{}),...(plan?{plan}:{}),...(contextReport?{context:copy(contextReport)}:{}),...(sessionOrigin?{sessionOrigin}:{}),...(rolloverReason?{rolloverReason}:{}),...(nativeCompaction?{nativeCompaction}:{}),...(wasCancelled?{}:{error:safeReason})},
+     data:{runtime:run.runtime,runId:run.id,status,startedAt:run.startedAt,...(steps.length?{activity:steps}:{}),...(activity.plan?{plan:activity.plan}:{}),...(activity.context?{context:copy(activity.context)}:{}),...(activity.sessionOrigin?{sessionOrigin:activity.sessionOrigin}:{}),...(activity.rolloverReason?{rolloverReason:activity.rolloverReason}:{}),...(activity.nativeCompaction?{nativeCompaction:activity.nativeCompaction}:{}),...(wasCancelled?{}:{error:safeReason})},
      model:[assistantModelMessage(run.runtime,visibleText,wasCancelled?'aborted':'error',now,wasCancelled?undefined:safeReason)],
     });
     const finished:RuntimeRunState={
-     ...copy(doc.activeRun??run),
-     status,
-     progress:wasCancelled?'Stopped':'Failed',
+     ...copy(doc.activeRun??run),status,progress:wasCancelled?'Stopped':'Failed',
      ...(wasCancelled?{}:{error:safeReason}),
-     ...(contextReport?{context:copy(contextReport)}:{}),
-     ...(sessionOrigin?{sessionOrigin}:{}),
-     ...(rolloverReason?{rolloverReason}:{}),
-     ...(nativeCompaction?{nativeCompaction}:{}),
-     assistantEntryId:Number(entry.id),
-     updatedAt:now,
+     ...(activity.context?{context:copy(activity.context)}:{}),
+     ...(activity.sessionOrigin?{sessionOrigin:activity.sessionOrigin}:{}),
+     ...(activity.rolloverReason?{rolloverReason:activity.rolloverReason}:{}),
+     ...(activity.nativeCompaction?{nativeCompaction:activity.nativeCompaction}:{}),
+     assistantEntryId:Number(entry.id),updatedAt:now,
     };
-    delete finished.activity;
-    delete finished.plan;
+    delete finished.activity;delete finished.plan;
     doc.lastRun=finished;
-    if(doc.activeRun?.id===run.id){delete doc.activeRun;delete (await tx.doc(AcpAuthority,chat.id)).active;}
+    if(doc.activeRun?.id===run.id){delete doc.activeRun;const auth=await tx.doc(AcpAuthority,chat.id);delete auth.active;delete auth.mailbox;}
    },ctx).catch(()=>{});
    if(activeRuns.get(chat.id)?.runId===run.id)activeRuns.delete(chat.id);
   }finally{
-   clearTimeout(progressTimer);
-   mcpSession?.close();
+   activity.stopPublishing();
+   tools.close();
    controller.abort();
-   await stopClient().catch(()=>{});
    if(activeRuns.get(chat.id)?.runId===run.id)activeRuns.delete(chat.id);
   }
- }
-
- async function proveAcpToolResult(tx:import('@earendil-works/pi-durable').Tx,task:import('@earendil-works/pi-durable').TaskId){
-  const native=await tx.task(task);if(!native||native.state.status!=='terminal'||native.state.outcome.status!=='completed')throw Error('ACP tool not completed');
-  const doc=await tx.doc(AcpAuthority,native.conversationId);
-  const receipt=doc.receipt;
-  const slot=doc.calls[String(task)];
-  if(!receipt||doc.active!==receipt.runId||slot?.runId!==receipt.runId||!isHostAcpCall(receipt.runId,task,slot)||!await readAcpOwnerReceipt(tx,native.conversationId,receipt.requestId))throw Error('ACP handoff authority expired');
-  return {...receipt};
  }
 
  async function submitTurn(chat:Conversation,params:{
@@ -1632,6 +961,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    // Clear any stale Pi Durable failure before starting an external runtime turn
    // so ACP MCP tool entries are never attached to an old Pi failure banner.
    delete live.runFailure;
+   delete live.compactionFailure;
    let ownerRotation=false;
    if(params.runtime==='agy'&&doc.pendingAgyRotation){
     ownerRotation=true;
@@ -1676,6 +1006,7 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
    };
    if(ownerRotation)run.rolloverReason=OWNER_AGY_ROTATION_REASON;
    if(String(state.authenticate(params.token!)?.id??'')!==params.deviceId)throw new HttpError(401,'Owner pairing changed');
+   delete authority.mailbox;
    authority.receipt={runId,requestId:params.requestId,clientRequestId:params.clientRequestId,deviceId:params.deviceId,pairing:hash(hash(params.token!)),allowSubagents:params.allowSubagents===true,submissionId};
    authority.active=runId;authority.calls={};
    doc.activeRun=run;
@@ -1703,6 +1034,130 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   return {existing:admitted.existing,status};
  }
 
+ async function submitMailboxTurn(chat:Conversation,params:{
+  runtime:ExternalRuntimeId;
+  text:string;
+  requestId:string;
+  entry:{kind:string;data:JsonObject};
+ }){
+  if(closed)throw new HttpError(503,'Backend runtime is shutting down');
+  const executable=await resolveExecutable(params.runtime);
+  if(!executable){
+   throw new HttpError(412,`${runtimeLabel(params.runtime)} CLI is not available on this host.`);
+  }
+  const runId=randomUUID();
+  const now=Date.now();
+  const admitted=await chat.commit(async tx=>{
+   const prior=await tx.submissionByRequest(chat.id,params.requestId);
+   if(prior)return {existing:true as const,submissionId:prior.id,runId:undefined};
+   const live=await tx.doc(LiveDoc,chat.id);
+   const doc=await tx.doc(ChatRuntime,chat.id);
+   if(doc.runtime!==params.runtime){
+    throw new HttpError(409,'Conversation runtime changed; retry sending.');
+   }
+   const agent=await tx.doc(AgentDoc,chat.id);
+   const cwd=resolve(agent.cwd??state.get<string>('cwd')??process.cwd());
+   if(!isAbsolute(cwd))throw new HttpError(400,'Conversation working directory must be absolute');
+   const submissionId=await chat.admit(tx,{
+    type:'write',
+    requestId:params.requestId,
+    entry:{
+     kind:params.entry.kind,
+     data:params.entry.data,
+     model:[{role:'user',content:params.text,timestamp:now}],
+    },
+   });
+   const busy=Boolean(live.run||doc.activeRun?.status==='running'||activeRuns.has(chat.id));
+   const run:RuntimeRunState={
+    id:runId,
+    instance,
+    runtime:params.runtime,
+    requestId:params.requestId,
+    clientRequestId:params.requestId,
+    deviceId:'mailbox',
+    cwd,
+    status:'running',
+    progress:'Starting…',
+    output:'',
+    startedAt:now,
+    updatedAt:now,
+   };
+   if(!busy){
+    delete live.runFailure;
+    delete live.compactionFailure;
+    const authority=await tx.doc(AcpAuthority,chat.id);
+    delete authority.receipt;
+    authority.mailbox={runId,requestId:params.requestId,submissionId};
+    authority.active=runId;
+    authority.calls={};
+    doc.activeRun=run;
+   }
+   return {existing:false as const,submissionId,runId,run,busy};
+  },ctx);
+
+  const submission=await getHarness().submission(admitted.submissionId,ctx);
+  if(!submission)throw Error('Admitted mailbox runtime submission missing');
+  const status=await submission.status(ctx);
+
+  if(!admitted.existing){
+   if(status.type==='write'&&status.status==='done'&&status.entry!==undefined){
+    admitted.run.userEntryId=Number(status.entry);
+   }
+   const startRun=async(alreadyActivated:boolean)=>{
+    if(closed)return;
+    if(!alreadyActivated){
+     while(!closed){
+      const current=activeRuns.get(chat.id);
+      if(current){await current.done.catch(()=>{});continue;}
+      const activated=await chat.commit(async tx=>{
+       const live=await tx.doc(LiveDoc,chat.id);
+       const doc=await tx.doc(ChatRuntime,chat.id);
+       if(doc.runtime!==params.runtime)return 'changed' as const;
+       if(live.run||doc.activeRun?.status==='running'||activeRuns.has(chat.id))return 'busy' as const;
+       delete live.runFailure;
+       delete live.compactionFailure;
+       const authority=await tx.doc(AcpAuthority,chat.id);
+       delete authority.receipt;
+       authority.mailbox={runId:admitted.run.id,requestId:params.requestId,submissionId:admitted.submissionId};
+       authority.active=admitted.run.id;
+       authority.calls={};
+       admitted.run.startedAt=Date.now();
+       admitted.run.updatedAt=admitted.run.startedAt;
+       doc.activeRun=admitted.run;
+       return 'ready' as const;
+      },ctx);
+      if(activated==='changed')return;
+      if(activated==='ready')break;
+      await delay(50);
+     }
+    }else if(admitted.run.userEntryId!==undefined){
+     await chat.commit(async tx=>{
+      const doc=await tx.doc(ChatRuntime,chat.id);
+      if(doc.activeRun?.id===admitted.run.id)doc.activeRun.userEntryId=admitted.run.userEntryId;
+     },ctx).catch(()=>{});
+    }
+    if(closed)return;
+    registerAcpHost(admitted.run.id,state,chat.id);registeredRuns.set(chat.id,admitted.run.id);
+    const controller=new AbortController();
+    const done=runExternalTurn(chat,admitted.run,params.text,[],controller,undefined);
+    activeRuns.set(chat.id,{runId:admitted.run.id,controller,done});
+    await done.catch(()=>{});
+   };
+   if(!admitted.busy){
+    const launched=startRun(true);
+    mailboxQueues.set(chat.id,launched);
+    void launched.finally(()=>{if(mailboxQueues.get(chat.id)===launched)mailboxQueues.delete(chat.id);});
+   }else{
+    const prev=mailboxQueues.get(chat.id)??Promise.resolve();
+    const queued=prev.catch(()=>{}).then(()=>startRun(false));
+    mailboxQueues.set(chat.id,queued);
+    void queued.finally(()=>{if(mailboxQueues.get(chat.id)===queued)mailboxQueues.delete(chat.id);});
+   }
+  }
+
+  return {existing:admitted.existing,status,submissionId:admitted.submissionId,runId:admitted.runId};
+ }
+
  async function close(){
   closed=true;
   for(const id of registeredRuns.values())forgetAcpHost(id);
@@ -1712,5 +1167,5 @@ export function createChatRuntime(state:State,getHarness:()=>Harness,options:Cha
   await Promise.all([...clients].map(c=>c.close().catch(()=>{})));
  }
 
- return {selected,view,discoverModels,selectRuntime,submitTurn,stop,recover,close};
+ return {selected,view,discoverModels,selectRuntime,submitTurn,submitMailboxTurn,stop,recover,close};
 }

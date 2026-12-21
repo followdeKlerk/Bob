@@ -1,7 +1,8 @@
-import {configure,defineDoc,type ConversationId} from '@earendil-works/pi-durable';
+import {configure,defineDoc,type ConversationId,type Cursor,type Harness} from '@earendil-works/pi-durable';
 import {getSupportedThinkingLevels} from '@earendil-works/pi-ai/models';
 import {z} from 'zod';
 import {AgentProfiles,validateAgentProfileRoute,checkAgentRouteProof,type AgentProfile,type MutationFence} from './agent-profiles.js';
+import {safeAgentMascot} from './agent-mascot.js';
 import {ChatMeta} from './documents.js';
 import {HttpError} from './errors.js';
 import {ctx,type Runtime} from './runtime.js';
@@ -55,4 +56,34 @@ export async function startAgentProfile(runtime:Runtime,state:State,deviceId:str
  },ctx);
  if('cleanupReceipt' in started&&started.cleanupReceipt)onCreated?.(started.cleanupReceipt);
  return {conversationId:started.conversationId};
+}
+
+/** Delete old inline uploaded photos from conversation start snapshots once the
+ * live agent profile has switched to a pixel mascot, replaced/removed its photo,
+ * or been deleted. Leaves instructions, name, wisp and active photos untouched. */
+export async function pruneUnusedAgentPhotos(harness:Harness,libraryId:ConversationId,targetProfileId?:string):Promise<number>{
+ const profiles=(await harness.snapshot(AgentProfiles,libraryId,ctx))?.profiles??{};
+ let pruned=0,cursor:Cursor|undefined;
+ do{
+  const page=await harness.commit(tx=>tx.scanConversations({order:'descending'},200,cursor),ctx);
+  for(const conv of page.items){
+   if(conv.id===libraryId)continue;
+   const snap=await harness.snapshot(AgentStartSnapshot,conv.id,ctx);
+   const p=snap?.profile;
+   if(!p?.photo)continue;
+   if(targetProfileId&&p.id!==targetProfileId)continue;
+   const live=profiles[p.id];
+   const stillUsed=!!live&&!safeAgentMascot(live.mascot)&&live.photo===p.photo;
+   if(stillUsed)continue;
+   await harness.commit(async tx=>{
+    const doc=await tx.doc(AgentStartSnapshot,conv.id);
+    if(doc.profile?.photo&&(!targetProfileId||doc.profile.id===targetProfileId)){
+     doc.profile.photo=null;
+     pruned++;
+    }
+   },ctx);
+  }
+  cursor=page.next;
+ }while(cursor);
+ return pruned;
 }

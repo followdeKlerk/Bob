@@ -1,6 +1,7 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {ActivityIndicator,Keyboard,Modal,Pressable,ScrollView,StyleSheet,View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg,{Circle} from 'react-native-svg';
 import {Text} from './app-text';
 import {QuotaProviderIcon} from './quota-provider-icon';
@@ -10,8 +11,10 @@ import {themed,useTheme,useThemedValue} from '../theme';
 type Bucket={id:string;name:string;window:'weekly'|'5h';remaining:number;resetsAt?:string};
 type Group={name:string;buckets:Bucket[]};
 type Snapshot={checkedAt:number;groups:Group[]};
-type Props={scope:string;workstation?:string;request:(signal:AbortSignal)=>Promise<unknown>};
+type Props={scope:string;workstation?:string;autoHideMissing?:boolean;request:(signal:AbortSignal)=>Promise<unknown>};
 const cache=new Map<string,Snapshot>();
+const agyCacheKey=(scope:string)=>'agy-usage:v1:'+encodeURIComponent(scope);
+const AGY_REFRESH_MS=20_000,AGY_MIN_GAP_MS=2500;
 const percent=(value:number)=>Math.round(value*10)/10;
 const windowLabel=(window:Bucket['window'])=>window==='5h'?'5-hour':'Weekly';
 const resetLabel=(iso:string)=>new Date(iso).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
@@ -33,29 +36,45 @@ export function readAgyView(value:unknown):Group[]|undefined{
 }
 // Key internally as well as at the call site: a workstation switch never shows another's reading.
 export function AgyUsageButton(props:Props){return <AgyUsageInstance key={props.scope} {...props}/>;}
-function AgyUsageInstance({scope,workstation,request}:Props){
- const s=useThemedValue(styles),{colors,scheme}=useTheme();
+function AgyUsageInstance({scope,workstation,autoHideMissing=false,request}:Props){
+ const s=useThemedValue(styles),{colors,scheme}=useTheme(),storageKey=agyCacheKey(scope);
  const [open,setOpen]=useState(false),[snapshot,setSnapshot]=useState<Snapshot|undefined>(()=>cache.get(scope)),[selected,setSelected]=useState(0),[error,setError]=useState<ErrorKind>(),[loading,setLoading]=useState(false);
  const last=useRef(snapshot),current=useRef<AbortController|undefined>(undefined),lastAttempt=useRef(-Infinity),reader=useRef(request);reader.current=request;
  const refresh=useCallback((force=false)=>{
-  const now=Date.now();if(current.current||now-lastAttempt.current<4000||(!force&&last.current&&now-last.current.checkedAt<60_000))return;
+  const now=Date.now();if(current.current||now-lastAttempt.current<AGY_MIN_GAP_MS||(!force&&last.current&&now-last.current.checkedAt<AGY_REFRESH_MS))return;
   lastAttempt.current=now;const controller=new AbortController();current.current=controller;setLoading(true);setError(undefined);
   const timeout=setTimeout(()=>{controller.abort();if(current.current===controller){current.current=undefined;setLoading(false);setError('timeout');}},15_000);
   controller.signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true});
   void Promise.resolve().then(()=>controller.signal.aborted?undefined:reader.current(controller.signal)).then(value=>{
    if(controller.signal.aborted)return;
    const groups=readAgyView(value);
-   if(groups){const next={checkedAt:Date.now(),groups};last.current=next;cache.delete(scope);cache.set(scope,next);if(cache.size>16)cache.delete(cache.keys().next().value!);setSnapshot(next);setSelected(i=>Math.min(i,groups.length-1));}
+   if(groups){const next={checkedAt:Date.now(),groups};last.current=next;cache.delete(scope);cache.set(scope,next);if(cache.size>16)cache.delete(cache.keys().next().value!);setSnapshot(next);setSelected(i=>Math.min(i,groups.length-1));void AsyncStorage.setItem(storageKey,JSON.stringify(next)).catch(()=>{});}
    else{
     const status=(value as {status?:unknown}|null)?.status;
     // Clear cached rings when the CLI itself is missing on this workstation;
     // preserve same-workstation last-known readings on transient failures and label them stale.
-    if(status==='missing'){cache.delete(scope);last.current=undefined;setSnapshot(undefined);}
+    if(status==='missing'){cache.delete(scope);last.current=undefined;setSnapshot(undefined);void AsyncStorage.removeItem(storageKey).catch(()=>{});}
     setError(status==='missing'||status==='busy'?status:'unavailable');
    }
   },()=>{if(!controller.signal.aborted)setError('unavailable');}).finally(()=>{clearTimeout(timeout);if(current.current===controller){current.current=undefined;setLoading(false);}});
- },[scope]);
- useEffect(()=>{refresh();return()=>{current.current?.abort();current.current=undefined;};},[refresh]);
+ },[scope,storageKey]);
+ useEffect(()=>{
+  let live=true;
+  if(!last.current){
+   void AsyncStorage.getItem(storageKey).then(raw=>{
+    if(!live||!raw||last.current)return;
+    const parsed=JSON.parse(raw) as {checkedAt?:unknown;groups?:unknown};
+    const groups=readAgyView({status:'ok',groups:parsed?.groups});
+    if(groups&&typeof parsed.checkedAt==='number'&&Number.isFinite(parsed.checkedAt)){
+     const hydrated={checkedAt:parsed.checkedAt,groups};
+     last.current=hydrated;cache.set(scope,hydrated);setSnapshot(hydrated);
+    }
+   }).catch(()=>{});
+  }
+  refresh();
+  return()=>{live=false;current.current?.abort();current.current=undefined;};
+ },[refresh,scope,storageKey]);
+ if(autoHideMissing&&error==='missing'&&!snapshot&&!open)return null;
  const group=snapshot?.groups[selected],green=scheme==='dark'?'#67d894':'#19804a',stale=!!snapshot&&!!error;
  const duplicateWindow=!!group&&(['weekly','5h'] as const).some(w=>group.buckets.filter(b=>b.window===w).length>1);
  const checkedText=snapshot?new Date(snapshot.checkedAt).toLocaleString():undefined;

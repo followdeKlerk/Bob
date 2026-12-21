@@ -227,10 +227,10 @@ test('drawer starts immediately from deterministic window width, refines on layo
   expect(transition.mounted).toBe(true);
   expect(transition.panel.opacity).toBe(1);
   expect(timing).toHaveBeenCalledTimes(1);
-  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:180,useNativeDriver:true}));
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,duration:240,useNativeDriver:true}));
   await act(async()=>transition.onLayout({nativeEvent:{layout:{x:0,y:0,width:300,height:700}}} as any));
   expect(transition.panel.opacity).toBe(1);
-  expect(offset()).toBe(316);
+  expect(offset()).toBe(300);
   expect(timing).toHaveBeenCalledTimes(1);
   const transform=transition.panel.transform[0]!.translateX,presentation=transition;
   await act(async()=>tree!.update(view(true)));
@@ -240,14 +240,14 @@ test('drawer starts immediately from deterministic window width, refines on layo
   phases[0]!.value.setValue(.7);
   await act(async()=>tree!.update(view(false)));
   expect(transition.mounted).toBe(true);
-  expect(offset()).toBeCloseTo(94.8);
+  expect(offset()).toBeCloseTo(90);
   expect(phases[1]!.target).toBe(0);
-  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:0,duration:180,useNativeDriver:true,isInteraction:false}));
+  expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:0,duration:200,useNativeDriver:true,isInteraction:false}));
   phases[1]!.value.setValue(.3);
   await act(async()=>tree!.update(view(true)));
   expect(phases[1]!.stop).toHaveBeenCalled();
   expect(phases[2]!.target).toBe(1);
-  expect(offset()).toBeCloseTo(221.2);
+  expect(offset()).toBeCloseTo(210);
   await act(async()=>phases[1]!.finish?.({finished:true}));
   expect(transition.mounted).toBe(true);
   await act(async()=>tree!.update(view(false)));
@@ -309,7 +309,7 @@ test('hosted drawer starts immediately, ignores invalid layout widths, and never
   expect(timing).toHaveBeenCalledTimes(1);
   await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width:340,height:700}}}));
   const style=StyleSheet.flatten(sheet.props.style);
-  expect(style.opacity).toBe(1);expect(style.transform[0].translateX.__getValue()).toBe(356);
+  expect(style.opacity).toBe(1);expect(style.transform[0].translateX.__getValue()).toBe(340);
   expect(timing).toHaveBeenCalledTimes(1);
   expect(timing).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({toValue:1,useNativeDriver:true,isInteraction:false}));
   const panelProps=sheet.props;
@@ -422,9 +422,48 @@ test('closed drawer invalidates cached width on viewport change and immediately 
   dimensions.mockReturnValue({width:800,height:400,scale:1,fontScale:1});
   await act(async()=>tree.update(view(true)));
   expect(transition.panel.opacity).toBe(1);expect(timing).toHaveBeenCalledTimes(3);
-  const offset=transition.panel.transform[0]!.translateX as unknown as {__getValue:()=>number};expect(offset.__getValue()).toBe(396);
+  const offset=transition.panel.transform[0]!.translateX as unknown as {__getValue:()=>number};expect(offset.__getValue()).toBe(380);
   await act(async()=>transition.onLayout({nativeEvent:{layout:{width:380,height:400}}} as any));
   expect(transition.panel.opacity).toBe(1);expect(timing).toHaveBeenCalledTimes(3);
-  expect(offset.__getValue()).toBe(396);
+  expect(offset.__getValue()).toBe(380);
+ }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
+});
+
+test('hosted drawer pushes main content aside in lockstep and explicitly resets transform on close or unmount',async()=>{
+ const {OverlayHost}=require('../components/overlay-host'),{phases,finish}=controlledDrawerMotion();
+ const onClose=jest.fn();
+ let tree!:Renderer.ReactTestRenderer;
+ const view=(open:boolean,showNav=true)=><AppMotionProvider active><OverlayHost>{showNav&&<ChatNavigation open={open} onOpen={()=>{}} onClose={onClose} onSelect={()=>{}}/>}</OverlayHost></AppMotionProvider>;
+ try{
+  await act(async()=>{tree=Renderer.create(view(true));});
+  const sheet=tree.root.findByProps({testID:'chat-navigation-sheet'});
+  await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width:320,height:700}}}));
+  const content=()=>tree.root.findByProps({testID:'overlay-host-content'});
+  expect(content().props.renderToHardwareTextureAndroid).toBeUndefined();
+  const contentX=()=>StyleSheet.flatten(content().props.style).transform[0].translateX.__getValue();
+  const sheetX=()=>StyleSheet.flatten(tree.root.findByProps({testID:'chat-navigation-sheet'}).props.style).transform[0].translateX.__getValue();
+  // Subpixel Android density rounding must not recreate interpolations mid-animation.
+  const stableOffset=StyleSheet.flatten(content().props.style).transform[0].translateX;
+  await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width:320.4,height:700}}}));
+  expect(StyleSheet.flatten(content().props.style).transform[0].translateX).toBe(stableOffset);
+  // At halfway open, sheet and pushed main content meet edge-to-edge.
+  act(()=>{phases[0]!.value.setValue(0.5);});
+  expect(sheetX()).toBeCloseTo(160);
+  expect(contentX()).toBeCloseTo(-160);
+  await act(async()=>finish(0));
+  expect(sheetX()).toBeCloseTo(0);
+  expect(contentX()).toBeCloseTo(-320);
+  // While exiting, main content stays linked to the drawer progress until unmount.
+  await act(async()=>tree.update(view(false)));
+  act(()=>{phases[1]!.value.setValue(0.25);});
+  expect(sheetX()).toBeCloseTo(240);
+  expect(contentX()).toBeCloseTo(-80);
+  await act(async()=>finish(1));
+  expect(StyleSheet.flatten(content().props.style).transform).toEqual([{translateX:0}]);
+  // Unmounting an open drawer (e.g. navigating away from Agents) also resets transform cleanly.
+  await act(async()=>tree.update(view(true,true)));
+  await act(async()=>finish(2));
+  await act(async()=>tree.update(view(false,false)));
+  expect(StyleSheet.flatten(content().props.style).transform).toEqual([{translateX:0}]);
  }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
 });

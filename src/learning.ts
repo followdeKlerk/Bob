@@ -36,7 +36,7 @@ export function learningTranscript(entries:EntryRecord[],maxChars=60000,boundary
   if(owner(entry))omit=excluded(learningEntryText(entry));
   else if(entry.model?.some(message=>message.role==='user'))omit=true;
   if(omit)continue;
-  if(!owner(entry)&&!['pi.assistant','pi.tool-result'].includes(entry.kind))continue;
+  if(!owner(entry)&&!['pi.assistant','pi.tool-result','bob.runtime-assistant'].includes(entry.kind))continue;
   const text=learningEntryText(entry);if(text)blocks.push(`${entry.kind}: ${text.slice(0,12000)}`);
  }
  const result=blocks.join('\n\n');return result.length>maxChars?'[Earlier evidence omitted to fit review context]\n'+result.slice(-maxChars):result;
@@ -280,5 +280,22 @@ export function createLearning(getHarness:()=>Harness,getLibraryId:()=>Conversat
    return {flush:async()=>{await chain;},close:async()=>{unsubscribe();await chain;closing=true;}};
   }catch(error){unsubscribe();throw error;}
  }
- return {extension,attach,capture};
+ async function queueExplicitRefine(conversationId:ConversationId,submissionId:number,answerId:number,focus:string,context:Context):Promise<TaskId>{
+  const h=getHarness();
+  const activity=await h.snapshot(LearningActivity,conversationId,context);
+  if(activity?.activeTask){
+   const active=await h.getTask(activity.activeTask as TaskId,context);
+   if(active)await h.abortTask(activity.activeTask as TaskId,context);
+  }
+  return h.commit(async tx=>{
+   const receipt=await tx.doc(LearningReceipts,conversationId,`manual:${submissionId}`,null);
+   if(receipt.taskId)return receipt.taskId as TaskId;
+   const taskId=await tx.createTask(Review,{sourceId:conversationId,submissionId,answerId,memory:true,skills:true,explicit:true,focus},{conversationId,ownership:{kind:'conversation'},background:true});
+   receipt.processed=true;receipt.taskId=taskId;
+   const a=await tx.doc(LearningActivity,conversationId);
+   a.activeTask=taskId;a.lastReview={taskId,status:'queued',at:Date.now()};
+   return taskId;
+  },context);
+ }
+ return {extension,attach,capture,queueExplicitRefine};
 }

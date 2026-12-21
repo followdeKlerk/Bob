@@ -93,18 +93,13 @@ test('conditional alias retires its business owner immediately and reopens witho
  await act(async()=>tree.unmount());
 });
 
-test('conditional session filter retains its exit and delivers selection immediately; gate disable settles it',async()=>{
+test('agents screen no longer renders the removed session filter sheet',async()=>{
  const change=jest.fn();let tree!:Renderer.ReactTestRenderer;
  const render=()=><OverlayHost><AgentsScreen sessions={[]} onSelect={jest.fn()} onOpenSession={jest.fn()} onBack={jest.fn()} onHistoryChange={jest.fn()} status="Connected" onFilterChange={change}>{null}</AgentsScreen></OverlayHost>;
  await act(async()=>{tree=Renderer.create(render());});
- act(()=>press(tree,'Session filter: Active').props.onPress());
- expect(tree.root.findAllByType(Modal)).toHaveLength(0);
- act(()=>press(tree,'Trash').props.onPress());expect(change).toHaveBeenCalledWith('trash');
- const closing=exit();expect(closing).toBeDefined();expect(tree.root.findAllByProps({testID:'overlay-exiting'}).length).toBeGreaterThan(0);
- expect(tree.root.findByProps({testID:'session-filter-picker'}).parent!.props.pointerEvents).toBe('none');
- jest.mocked(useAppMotion).mockReturnValue(false);
- await act(async()=>tree.update(render()));expect(tree.root.findAllByProps({testID:'overlay-exiting'})).toHaveLength(0);
- act(()=>closing.callback?.({finished:true}));expect(tree.root.findAllByProps({testID:'overlay-exiting'})).toHaveLength(0);
+ expect(tree.root.findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:'))).toHaveLength(0);
+ expect(tree.root.findAllByProps({testID:'session-filter-picker'})).toHaveLength(0);
+ expect(change).not.toHaveBeenCalled();
  await act(async()=>tree.unmount());
 });
 

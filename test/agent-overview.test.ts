@@ -273,17 +273,17 @@ test('explicit Sessions pagination is signed and rejects cursors from every othe
 test('presentation is opt-in, provenance-limited, immutable-profile based, and cursor scoped',{timeout:30000},async()=>{
  const f=await fixture();try{
   const bob=await f.create('Renamed Bob'),saved=await f.create('Renamed saved'),empty=await f.create('Empty'),restricted=await f.create('Retired'),trash=await f.create('Trash'),unsafe=await f.create('Unproven input');
-  await bob.commit(async tx=>{await tx.appendEntry(bob.id,{kind:'bob.user',data:{text:'  Hello   owner  ',secret:'PRIVATE adjacent'},model:[{role:'user',content:'  Hello   owner  ',timestamp:12345}]});await tx.appendEntry(bob.id,{kind:'pi.assistant',data:{text:'SECRET assistant answer'},model:[{role:'assistant',content:[{type:'text',text:'SECRET assistant answer'}],timestamp:12346} as any]});},ctx);
+  await bob.commit(async tx=>{await tx.appendEntry(bob.id,{kind:'bob.user',data:{text:'  Hello   owner  ',secret:'PRIVATE adjacent'},model:[{role:'user',content:'  Hello   owner  ',timestamp:12345}]});await tx.appendEntry(bob.id,{kind:'pi.assistant',data:{secret:'PRIVATE assistant meta'},model:[{role:'assistant',content:[{type:'thinking',thinking:'SECRET reasoning'},{type:'text',text:'### **Ready** — see [notes](file:///tmp/x) now'}],timestamp:12346} as any]});},ctx);
   await saved.commit(async tx=>{(await tx.doc(AgentStartSnapshot,saved.id)).profile={id:'saved',revision:1,archived:false,updatedAt:1,name:'Original agent',purpose:'purpose',instructions:'SECRET instructions',wisp:{variant:'orbit',palette:'rose'}};},ctx);
-  await restricted.commit(async tx=>{(await tx.doc(RetiredChat,restricted.id)).profile='restricted-local';await tx.appendEntry(restricted.id,{kind:'bob.user',data:{text:'SECRET retired'}});},ctx);
-  await trash.commit(async tx=>{(await tx.doc(SessionUI,trash.id)).trashed=true;await tx.appendEntry(trash.id,{kind:'bob.user',data:{text:'SECRET trash'}});},ctx);
+  await restricted.commit(async tx=>{(await tx.doc(RetiredChat,restricted.id)).profile='restricted-local';await tx.appendEntry(restricted.id,{kind:'bob.user',data:{text:'SECRET retired'}});await tx.appendEntry(restricted.id,{kind:'pi.assistant',model:[{role:'assistant',content:[{type:'text',text:'SECRET retired reply'}],timestamp:12347} as any]});},ctx);
+  await trash.commit(async tx=>{(await tx.doc(SessionUI,trash.id)).trashed=true;await tx.appendEntry(trash.id,{kind:'bob.user',data:{text:'SECRET trash'}});await tx.appendEntry(trash.id,{kind:'pi.assistant',model:[{role:'assistant',content:[{type:'text',text:'SECRET trash reply'}],timestamp:12348} as any]});},ctx);
   await unsafe.commit(async tx=>{await tx.appendEntry(unsafe.id,{kind:'pi.user',model:[{role:'user',content:'SECRET peer delivery',timestamp:999}]});},ctx);
   const before=durableContents(f.dir);
   const legacy=await f.overview(undefined,'all');assert.ok(legacy.sessions.every(s=>!('presentation' in s)));
   assert.equal((await fetch(f.base+'/agent-overview?filter=all&presentation=1')).status,401);
   const response=await f.request('?filter=all&presentation=1');assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');const page=await response.json() as AgentOverview;
   const find=(id:ConversationId)=>page.sessions.find(s=>s.conversationId===id)!.presentation;
-  assert.deepEqual(find(bob.id),{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'},preview:'Hello owner',updatedAt:12346});
+  assert.deepEqual(find(bob.id),{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'},preview:'Hello owner',replyPreview:'Ready — see notes now',replyUpdatedAt:12346,updatedAt:12346});
   assert.deepEqual(find(saved.id),{agentName:'Original agent',wisp:{variant:'orbit',palette:'rose'},profileId:'saved'});
   assert.deepEqual(find(empty.id),{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'}});
   assert.deepEqual(find(restricted.id),{agentName:'Bob',builtin:true,wisp:{variant:'classic',palette:'sage'}});

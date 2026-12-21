@@ -13,6 +13,8 @@ export type AgentRosterEntry={
  mascot?:AgentMascot|null;
  purpose?:string;
  subtitle?:string;
+ hasReply:boolean;
+ replyUpdatedAt?:number;
  status:AgentStatus;
  activeHelpers:number;
  pinned:boolean;
@@ -39,16 +41,18 @@ function compareAgentSessions(a:AgentSession,b:AgentSession):number{
  return b.conversationId-a.conversationId;
 }
 
-function resolveSubtitle(name:string,primary:AgentSession|undefined,purpose:string|undefined,builtin:boolean):string|undefined{
+function resolveSubtitle(name:string,primary:AgentSession|undefined,purpose:string|undefined,builtin:boolean):{subtitle?:string;hasReply:boolean}{
  const cleanPurpose=purpose?.trim()||undefined;
- if(!primary)return cleanPurpose??(builtin?'Default agent':undefined);
+ if(!primary)return {subtitle:cleanPurpose??(builtin?'Default agent':undefined),hasReply:false};
+ const replyPreview=primary.presentation?.replyPreview?.trim();
+ if(replyPreview)return {subtitle:replyPreview,hasReply:true};
  const preview=primary.presentation?.preview?.trim();
- if(preview)return preview;
+ if(preview)return {subtitle:preview,hasReply:false};
  const title=primary.title.trim();
  if(title&&!GENERIC_TITLES.has(title.toLowerCase())&&title.toLowerCase()!==name.trim().toLowerCase()){
-  return title;
+  return {subtitle:title,hasReply:false};
  }
- return cleanPurpose;
+ return {subtitle:cleanPurpose,hasReply:false};
 }
 
 /** Build a deduplicated, one-row-per-agent roster from active sessions and
@@ -82,6 +86,7 @@ export function buildAgentRoster(
  bobSessions.sort(compareAgentSessions);
  const bobPrimary=bobSessions[0];
  const bobActiveHelpers=bobPrimary?bobPrimary.agents.filter(a=>isWorking(a.status)).length:0;
+ const bobSub=resolveSubtitle('Bob',bobPrimary,'Default agent',true);
  entries.push({
   key:'bob',
   name:'Bob',
@@ -90,7 +95,9 @@ export function buildAgentRoster(
   photo:bobPhoto!==undefined?bobPhoto:bobPrimary?.presentation?.photo,
   mascot:bobMascot!==undefined?safeAgentMascot(bobMascot)??null:safeAgentMascot(bobPrimary?.presentation?.mascot),
   purpose:'Default agent',
-  subtitle:resolveSubtitle('Bob',bobPrimary,'Default agent',true),
+  subtitle:bobSub.subtitle,
+  hasReply:bobSub.hasReply,
+  replyUpdatedAt:bobPrimary?.presentation?.replyUpdatedAt,
   status:bobPrimary?.status??'idle',
   activeHelpers:bobActiveHelpers,
   pinned:!!bobPrimary?.pinned,
@@ -108,6 +115,7 @@ export function buildAgentRoster(
   const owned=(byProfile.get(profile.id)??[]).slice().sort(compareAgentSessions);
   const primary=owned[0];
   const activeHelpers=primary?primary.agents.filter(a=>isWorking(a.status)).length:0;
+  const sub=resolveSubtitle(profile.name,primary,profile.purpose,false);
   entries.push({
    key:profile.id,
    name:profile.name,
@@ -117,7 +125,9 @@ export function buildAgentRoster(
    photo:profile.photo!==undefined?profile.photo:primary?.presentation?.photo,
    mascot:profile.mascot!==undefined?safeAgentMascot(profile.mascot)??null:safeAgentMascot(primary?.presentation?.mascot),
    purpose:profile.purpose,
-   subtitle:resolveSubtitle(profile.name,primary,profile.purpose,false),
+   subtitle:sub.subtitle,
+   hasReply:sub.hasReply,
+   replyUpdatedAt:primary?.presentation?.replyUpdatedAt,
    status:primary?.status??'idle',
    activeHelpers,
    pinned:!!primary?.pinned,
@@ -137,6 +147,7 @@ export function buildAgentRoster(
   const archivedProfile=profiles.find(p=>p.id===profileId);
   const name=archivedProfile?.name??primary.presentation?.agentName??'Agent';
   const activeHelpers=primary.agents.filter(a=>isWorking(a.status)).length;
+  const sub=resolveSubtitle(name,primary,archivedProfile?.purpose,false);
   entries.push({
    key:profileId,
    name,
@@ -147,7 +158,9 @@ export function buildAgentRoster(
    photo:archivedProfile?.photo!==undefined?archivedProfile.photo:primary.presentation?.photo,
    mascot:archivedProfile?.mascot!==undefined?safeAgentMascot(archivedProfile.mascot)??null:safeAgentMascot(primary.presentation?.mascot),
    purpose:archivedProfile?.purpose,
-   subtitle:resolveSubtitle(name,primary,archivedProfile?.purpose,false),
+   subtitle:sub.subtitle,
+   hasReply:sub.hasReply,
+   replyUpdatedAt:primary.presentation?.replyUpdatedAt,
    status:primary.status,
    activeHelpers,
    pinned:!!primary.pinned,
@@ -190,11 +203,13 @@ export function filterAgentRoster(entries:readonly AgentRosterEntry[],query:stri
   if(entry.primarySession){
    if(entry.primarySession.title.toLowerCase().includes(term))return true;
    if(String(entry.primarySession.conversationId).includes(term))return true;
+   if(entry.primarySession.presentation?.replyPreview?.toLowerCase().includes(term))return true;
    if(entry.primarySession.presentation?.preview?.toLowerCase().includes(term))return true;
   }
   return entry.otherSessions.some(session=>
    session.title.toLowerCase().includes(term)
    ||String(session.conversationId).includes(term)
+   ||session.presentation?.replyPreview?.toLowerCase().includes(term)
    ||session.presentation?.preview?.toLowerCase().includes(term),
   );
  });

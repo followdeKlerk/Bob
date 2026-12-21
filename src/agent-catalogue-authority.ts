@@ -29,7 +29,7 @@ export async function ownerRootGenerationAuthority(tx:Tx,conversationId:Conversa
   }
 }
 
-export function ownerRootCatalogueAuthority(admission:OwnerAdmissionProof):CatalogueAuthorization{
+export function ownerRootCatalogueAuthority(admission:OwnerAdmissionProof,toolName='agent_catalogue'):CatalogueAuthorization{
  if(typeof admission!=='function')throw Error('Owner admission proof required');
  return async(tx,conversationId,taskId)=>{
   const conversation=await tx.conversation(conversationId);
@@ -44,7 +44,7 @@ export function ownerRootCatalogueAuthority(admission:OwnerAdmissionProof):Catal
   const child=task.input as {kind?:unknown;parent?:TaskId;parentCallId?:unknown;key?:unknown;call?:{name?:unknown}};
   let outer=task;
   if(child.kind==='nested'){
-   if(!child.parent||typeof child.key!=='string'||!/^c[1-9][0-9]*$/.test(child.key)||child.call?.name!=='agent_catalogue'||task.owner!==child.parent)return denied();
+   if(!child.parent||typeof child.key!=='string'||!/^c[1-9][0-9]*$/.test(child.key)||child.call?.name!==toolName||task.owner!==child.parent)return denied();
    const parent=await tx.task(child.parent);
    if(!parent||parent.kind!=='pi.tool'||parent.conversationId!==conversationId||parent.abortRequested||parent.abortReason||parent.state.status!=='running')return denied();
    if((await tx.doc(NestedCallDoc,child.parent,child.key,null)).taskId!==taskId)return denied();
@@ -55,7 +55,7 @@ export function ownerRootCatalogueAuthority(admission:OwnerAdmissionProof):Catal
   const checkpoint=generation.state.checkpoint as {phase?:unknown;assistant?:unknown;tools?:unknown};
   if(input?.kind!=='model'||typeof input.callId!=='string'||checkpoint?.phase!=='tools'||checkpoint.assistant!==input.assistant||!Array.isArray(checkpoint.tools)||!checkpoint.tools.includes(outer.id))return denied();
   if(child.kind==='nested'&&child.parentCallId!==input.callId)return denied();
-  if(!live.tools?.some(slot=>slot.taskId===outer.id&&slot.name===(child.kind==='nested'?'codemode':'agent_catalogue')&&slot.callId===input.callId&&!slot.unoffered))return denied();
+  if(!live.tools?.some(slot=>slot.taskId===outer.id&&slot.name===(child.kind==='nested'?'codemode':toolName)&&slot.callId===input.callId&&!slot.unoffered))return denied();
   for(const id of run.inputs){
    const submission=await tx.submission(id);
    if(!submission||submission.conversationId!==conversationId||submission.type!=='input'||submission.status!=='placed'||!submission.requestId)return denied();

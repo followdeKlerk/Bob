@@ -1,9 +1,9 @@
 import {z} from 'zod';
 
-export const MASCOT_BODIES=['blob','bot','cat','ghost','sprout','owl'] as const;
-export const MASCOT_EYES=['dots','visor','happy','glasses','sleepy'] as const;
-export const MASCOT_HATS=['none','antenna','beanie','leaf','headphones','crown','wizard'] as const;
-export const MASCOT_PALETTES=['terracotta','sage','cobalt','amber','plum','ink'] as const;
+export const MASCOT_BODIES=['blob','bot','cat','ghost','sprout','owl','frog','egg','mailbot'] as const;
+export const MASCOT_EYES=['dots','visor','happy','glasses','sleepy','focused'] as const;
+export const MASCOT_HATS=['none','antenna','beanie','leaf','headphones','crown','wizard','hardhat','envelope'] as const;
+export const MASCOT_PALETTES=['terracotta','sage','cobalt','amber','plum','silver','ink'] as const;
 
 export const AgentMascot=z.object({
  body:z.enum(MASCOT_BODIES),

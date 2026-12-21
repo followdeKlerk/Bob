@@ -75,6 +75,14 @@ test('compact trigger has no timers, completed duration summary and live public 
  expect(intervals).not.toHaveBeenCalled();
 });
 
+test('running TurnActivityRow renders the pixel mascot when provided instead of the green dot',()=>{
+ const mascot={body:'bot',eyes:'glasses',hat:'antenna',palette:'amber'} as const;
+ const tree=mount(<TurnActivityRow activity={sample} mascot={mascot} animate={false} onPress={()=>{}}/>);
+ expect(find(tree,'turn-activity-mascot')).toBeTruthy();
+ act(()=>tree.update(<TurnActivityRow activity={{...sample,running:false,endedAt:start+5000}} mascot={mascot} animate={false} onPress={()=>{}}/>));
+ expect(tree.root.findAllByProps({testID:'turn-activity-mascot'})).toHaveLength(0);
+});
+
 test('missing or invalid time is never invented and partial coverage is explicit',()=>{
  const intervals=jest.spyOn(globalThis,'setInterval');
  const tree=mount(<TurnActivitySheet activity={{...sample,startedAt:undefined,partial:true}} onClose={()=>{}}/>);

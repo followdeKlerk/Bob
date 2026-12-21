@@ -37,7 +37,8 @@ import {ChatMotionProvider} from './chat-motion';
 import {useTranscriptLayout,TranscriptGaps,TranscriptSeparator,entryTimestamp} from './transcript-layout';
 import {AppMotionProvider} from './app-motion';
 import {composerActivity} from './composer-activity';
-import {mascotStateFromPhase} from './agent-mascot';
+import {mascotStateFromPhase,safeAgentMascot,DEFAULT_MASCOT,type AgentMascot} from './agent-mascot';
+import {useReplySeen} from './use-reply-seen';
 import {MotionSurface,PersistentMotionSurface} from './components/motion-surface';
 import {OverlayHost,useOverlayHost,useOverlayScope} from './components/overlay-host';
 import {MessageEntrance,MessageEntrances} from './components/message-entrance';
@@ -144,7 +145,7 @@ import {reuseSnapshotEntries,sameSnapshotValue} from './snapshot-cache';
 import {snapshotStream,type SnapshotStream,type SnapshotLifecycle} from './snapshot-stream';
 import {chatSnapshotStream,continuousSnapshotSupported,type ChatSnapshotStream} from './continuous-snapshot-stream';
 import {useStoredHistory} from './stored-history';
-import {readHistoryCache} from './history-cache';
+import {createHotHistoryCache,readHistoryCache,type HotHistoryCache} from './history-cache';
 import {snapshotPersistence} from './snapshot-persistence';
 import {useKeyboardInset} from './keyboard-inset';
 import { v4 as uuid } from 'uuid';
@@ -235,8 +236,8 @@ function BubbleDeliveryStatus({delivery,failed,itemId,ordinaryChat,onRemove,onRe
     {failed&&<View style={{gap:4}}>{failed.attachmentRecovery&&editableUnsentAttachments(failed)&&failed.files.map(file=><Button key={file.id} label={`Remove ${file.name} from unsent message`} disabled={!ordinaryChat} onPress={()=>onRemove(failed.id,file.id)}/>)}{!!failed.lastError&&<Text style={{color:colors.bubbleMuted,fontSize:12,lineHeight:19}}>{failed.lastError}</Text>}<Button disabled={!ordinaryChat} label={failed.admitted||failed.uncertain?"Check delivery":"Retry sending"} onPress={()=>onRetry(failed)}/></View>}
   </>;
 }
-const TranscriptRow=React.memo(function TranscriptRow({item,turn,inActivity=false,onTurn,dateLabel,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurface,scheduleJob,optimistic,remoteArtifactIds,results,messageEntrances,actionsRef}:{
-  item:Entry;turn?:TurnActivity;inActivity?:boolean;onTurn:(id:string)=>void;dateLabel?:string;isChild:boolean;backend?:Backend;backends:Backend[];active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;
+const TranscriptRow=React.memo(function TranscriptRow({item,turn,inActivity=false,onTurn,turnMascot,turnAnimate=false,dateLabel,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurface,scheduleJob,optimistic,remoteArtifactIds,results,messageEntrances,actionsRef}:{
+  item:Entry;turn?:TurnActivity;inActivity?:boolean;onTurn:(id:string)=>void;turnMascot?:AgentMascot;turnAnimate?:boolean;dateLabel?:string;isChild:boolean;backend?:Backend;backends:Backend[];active:boolean;screen:string;navigationOpen:boolean;actions:boolean;drawingEditor:boolean;ordinaryChat:boolean;
   inlineSurface?:{backendId:string;rootScope:string;value:ReturnType<typeof InteractiveSummary.parse>};
   scheduleJob?:any;optimistic?:OutgoingMessage;remoteArtifactIds:string[];
   results:Map<string,any>;messageEntrances:MessageEntrances;actionsRef:React.RefObject<TranscriptActions>;
@@ -267,7 +268,7 @@ const TranscriptRow=React.memo(function TranscriptRow({item,turn,inActivity=fals
   const onBubbleLongPress=copyableText&&!(assistant&&needsWideBubble(copyableText))?()=>actionsRef.current.openMessageActions({text:copyableText,timestamp:entryTimestamp(item),canBtw:ordinaryChat&&!isChild}):undefined;
   return <View testID={`history-entry-${item.id}`}>
     {!!dateLabel&&<View testID={`chat-date-divider-${item.id}`} style={{alignItems:'center',paddingVertical:10}}><View style={{paddingHorizontal:12,paddingVertical:4,borderRadius:999,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border}}><Text typography="ui" style={{fontSize:11,lineHeight:16,color:colors.muted}}>{dateLabel}</Text></View></View>}
-    {turn&&<TurnActivityRow activity={turn} onPress={()=>onTurn(turn.id)}/>}
+    {turn&&<TurnActivityRow activity={turn} mascot={turnMascot} animate={turnAnimate} onPress={()=>onTurn(turn.id)}/>}
     {!hiddenByActivity&&(isContextResetEntry(item)?<View testID={`context-reset-divider-${item.id}`} accessible accessibilityLabel="Context cleared" style={{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:14,paddingHorizontal:8}}><View style={{flex:1,height:StyleSheet.hairlineWidth,backgroundColor:colors.border}}/><Text typography="ui" style={{fontSize:12,lineHeight:16,color:colors.muted}}>Context cleared</Text><View style={{flex:1,height:StyleSheet.hairlineWidth,backgroundColor:colors.border}}/></View>:agentExchange?<ChatExchangeMarker exchange={agentExchange} onOpenConversation={actionsRef.current.openConversation}/>:memoryStatus!==undefined?<HindsightActivity entry={item}/>:learningStatus!==undefined?<LearningActivity entry={item}/>:item.kind==='bob.subagent-report'?<AgentReportActivity entry={item}>{body}</AgentReportActivity>:hasInlineChatContent(item)&&<MessageEntrance registry={messageEntrances} id={item.kind==='bob.user'?(item.data as {requestId?:string}|undefined)?.requestId:undefined}><ChatBubble onLongPress={onBubbleLongPress} style={imageGroup||(messageImages&&messageImages.length>1)?{width:'100%'}:undefined} variant={user?'owner':artifact&&item.kind==='bob.artifact'?'upload':'activity'}>{user||assistant||artifact||peerAdmission||scheduleReceipt||scheduleAlert?body:<Disclosure label={attribution.label??item.kind.replace(/^(pi|bob)\./,'').replaceAll('-',' ')}>{body}</Disclosure>}{!!messageImages?.length&&backend&&<ImageAttachments backend={backend} artifacts={messageImages} pendingAttachments={optimistic&&optimistic.files.length>0?<OutgoingAttachments inline item={optimistic} remoteArtifactIds={remoteArtifactIds}/>:undefined} active={mediaActive} fromBob={false} onOpen={image=>actionsRef.current.attachmentAction('preview',image)}/>}
   {!messageImages?.length&&optimistic&&optimistic.files.length>0&&<OutgoingAttachments item={optimistic} remoteArtifactIds={remoteArtifactIds}/>}<BubbleDeliveryStatus delivery={delivery} failed={failed} itemId={item.id} ordinaryChat={ordinaryChat} onRemove={(id,fileId)=>actionsRef.current.removeUnsentAttachment(id,fileId)} onRetry={value=>actionsRef.current.retryOutgoing(value)}/></ChatBubble></MessageEntrance>)}
   </View>;
@@ -307,6 +308,8 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
   },[optimisticByLocalId,recorded.rawEntries]);
   const timelineScope=JSON.stringify([scope,backend?.endpoint,backend?.deviceId,isChild?child:null]);
   const timelineVisible=active&&(isChild?screen==='Agents'&&!navigationOpen:screen==='Chat'&&!navigationOpen&&!actions&&!drawingEditor);
+  const turnIdentity=v?.docs['bob.agent-identity'];
+  const turnMascot=safeAgentMascot(turnIdentity?.mascot)??(!turnIdentity?.photo?DEFAULT_MASCOT:undefined);
   const {byAnswer,live:liveTurn,ownedEntryIds,selected,openTurn,closeTurn}=useTurnTimeline(
     timelineScope,timelineVisible,recorded.rawEntries,recorded.results,v?.docs['pi.live'],v?.docs['bob.runtime']?.activeRun,
   );
@@ -325,8 +328,8 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
     const optimistic=item.id<0?optimisticByLocalId?.get(item.id):undefined;
     const remoteArtifactIds=optimistic?(remoteArtifactIdsByChat?.get(optimistic.chat)??EMPTY_STRING_ARRAY):EMPTY_STRING_ARRAY;
     const turn=!item.liveResponse?byAnswer.get(item.id):undefined;
-    return <TranscriptRow item={item} turn={turn&&(turn.steps.length||turn.plan||hasAcpOutcome(item))?turn:undefined} inActivity={ownedEntryIds.has(item.id)} onTurn={openTurn} dateLabel={display.dates.get(item.id)} isChild={isChild} backend={backend} backends={backends} active={active} screen={screen} navigationOpen={navigationOpen} actions={actions} drawingEditor={drawingEditor} ordinaryChat={ordinaryChat} inlineSurface={inlineSurface} scheduleJob={scheduleId?schedules?.[scheduleId]:undefined} optimistic={optimistic} remoteArtifactIds={remoteArtifactIds} results={recorded.results} messageEntrances={messageEntrances} actionsRef={actionsRef}/>;
-  },[byAnswer,ownedEntryIds,openTurn,display.dates,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurfaceById,schedules,optimisticByLocalId,remoteArtifactIdsByChat,recorded.results,messageEntrances,actionsRef]);
+    return <TranscriptRow item={item} turn={turn&&(turn.steps.length||turn.plan||hasAcpOutcome(item))?turn:undefined} inActivity={ownedEntryIds.has(item.id)} onTurn={openTurn} turnMascot={turnMascot} turnAnimate={timelineVisible} dateLabel={display.dates.get(item.id)} isChild={isChild} backend={backend} backends={backends} active={active} screen={screen} navigationOpen={navigationOpen} actions={actions} drawingEditor={drawingEditor} ordinaryChat={ordinaryChat} inlineSurface={inlineSurface} scheduleJob={scheduleId?schedules?.[scheduleId]:undefined} optimistic={optimistic} remoteArtifactIds={remoteArtifactIds} results={recorded.results} messageEntrances={messageEntrances} actionsRef={actionsRef}/>;
+  },[byAnswer,ownedEntryIds,openTurn,turnMascot,timelineVisible,display.dates,isChild,backend,backends,active,screen,navigationOpen,actions,drawingEditor,ordinaryChat,inlineSurfaceById,schedules,optimisticByLocalId,remoteArtifactIdsByChat,recorded.results,messageEntrances,actionsRef]);
   const contentContainerStyle=useMemo(()=>[styles.messages,{gap:0},!isChild?{paddingTop:16,paddingBottom:topClearance+12}:{paddingTop:footerClearance+16}],[styles.messages,isChild,footerClearance,topClearance]);
   const scrollIndicatorInsets=useMemo(()=>({top:isChild?0:topClearance,bottom:isChild?footerClearance:0}),[isChild,footerClearance,topClearance]);
   const maintainVisibleContentPosition=useMemo(()=>follow.following?undefined:{minIndexForVisible:0},[follow.following]);
@@ -380,7 +383,7 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
       scrollIndicatorInsets={scrollIndicatorInsets}
       ListHeaderComponent={<View style={{gap:CHAT_CONTENT_GAP}} onLayout={event=>{const {width,height}=event.nativeEvent.layout;if(!isChild)actionsRef.current.setVisualWidth(width);follow.setHeaderHeight(height);}}>
         {!isChild&&!!outboxError&&<Text testID="outbox-storage-error" accessibilityLiveRegion="polite" style={styles.caption}>Device storage issue • keep Bob open. Pending messages may not be saved.</Text>}
-        {!!visibleLiveTurn&&<TurnActivityRow activity={visibleLiveTurn} onPress={()=>openTurn(visibleLiveTurn.id)}/>}
+        {!!visibleLiveTurn&&<TurnActivityRow activity={visibleLiveTurn} mascot={turnMascot} animate={timelineVisible} onPress={()=>openTurn(visibleLiveTurn.id)}/>}
         <LiveStatus live={v?.docs['pi.live']} showProgress={isChild}/>
         {/* Native generation rows retain their list identity when committed.
             Older servers without a task identity keep the bounded legacy slot. */}
@@ -401,7 +404,7 @@ const TranscriptView=React.memo(function TranscriptView({v,onLiveRowChange,isChi
     </ChatMotionProvider>
   );
 });
-const SessionMain=React.memo(function SessionMain({target,active,command,destination,shell,menuReads,updateIndicator,updatesOpen=false,onUpdates,onUpdatesVisible,onEditorReady,onNoteDraftReady}:{updateIndicator?:React.ReactNode;onEditorReady?:()=>void;updatesOpen?:boolean;menuReads:MenuReadCache;target?:SessionTarget;active:boolean;command:number;destination:SessionDestination;shell:SessionShell;onUpdates?:()=>void;onUpdatesVisible?:(value:{scope:string;visible:boolean})=>void;onNoteDraftReady?:(handler?:{scope:string;backendId:string;insert:(text:string)=>boolean})=>void}) {
+const SessionMain=React.memo(function SessionMain({target,active,command,destination,shell,menuReads,hotHistory,updateIndicator,updatesOpen=false,onUpdates,onUpdatesVisible,onEditorReady,onNoteDraftReady}:{updateIndicator?:React.ReactNode;onEditorReady?:()=>void;updatesOpen?:boolean;menuReads:MenuReadCache;hotHistory?:HotHistoryCache;target?:SessionTarget;active:boolean;command:number;destination:SessionDestination;shell:SessionShell;onUpdates?:()=>void;onUpdatesVisible?:(value:{scope:string;visible:boolean})=>void;onNoteDraftReady?:(handler?:{scope:string;backendId:string;insert:(text:string)=>boolean})=>void}) {
   const {backends,setBackends,notifyEnabled,setNotifyEnabled,phoneTools,phoneLocation,keepConnected}=shell;
   const {outbox,backgroundOutbox,outgoing,outboxError,backgroundReady,drainOutbox,drainLatest,drafts,draftAttachments,setDraftAttachments,reportLoaded,attachmentCleanup}=shell.runtime;
   const backend=backends.find(value=>value.backendId===target?.backendId),chat=target?.chat;
@@ -510,7 +513,9 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const renderedDraftWriteVersion=draftWriteVersion.current;
   const composerReady=!!scope&&draftLoadedVisit===currentDraftVisit&&pendingLoadedVisit===currentDraftVisit;
   identity.current = scope;
-  const [view,setView]=useScopedSnapshot<Snapshot>(scope),[childView,setChildView]=useScopedSnapshot<Snapshot>(`${scope}:child:${child}`);
+  const hotSnapshot=scope?hotHistory?.read<Snapshot>(`history:${scope}`):undefined;
+  const hotChildSnapshot=backend&&child?hotHistory?.read<Snapshot>(`history:${backend.backendId}:${child}`):undefined;
+  const [view,setView]=useScopedSnapshot<Snapshot>(scope,hotSnapshot),[childView,setChildView]=useScopedSnapshot<Snapshot>(`${scope}:child:${child}`,hotChildSnapshot);
   // Portraits are ephemeral live evidence, never restored from the history cache.
   const [liveHelperPortraits,setLiveHelperPortraits]=useScopedSnapshot<unknown>(JSON.stringify([scope,backend?.endpoint,shell.connectionRevisions[backend?.backendId??'']??0]));
   const listedChat=chatListBackend===backend?.backendId?chats.find(item=>item.id===chat):undefined;
@@ -635,9 +640,9 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
   const pendingOperations=useRef(new Map<string,string>());
   const parentFollow=useChatFollow<Entry>(scope,true,active),childFollow=useChatFollow<Entry>(`${scope}:child:${child}`,true,active);
   const messageEntrances=useMemo(()=>new MessageEntrances(),[scope]);
-  const parentHistory=useStoredHistory(backend?.backendId,chat,(path,signal)=>request(path,'GET',undefined,backend,signal),{refreshOnForeground:!continuous,diagnostic:startupVisit});
+  const parentHistory=useStoredHistory(backend?.backendId,chat,(path,signal)=>request(path,'GET',undefined,backend,signal),{refreshOnForeground:!continuous,diagnostic:startupVisit,hotHistory});
   const historyLatest=useRef(parentHistory);historyLatest.current=parentHistory;
-  const childHistory=useStoredHistory(backend?.backendId,child,(path,signal)=>request(path,'GET',undefined,backend,signal));
+  const childHistory=useStoredHistory(backend?.backendId,child,(path,signal)=>request(path,'GET',undefined,backend,signal),{hotHistory});
   useEffect(()=>{skillEditorEpoch.current++;},[scope,screen]);
   useBackNavigation(()=>{
     if(composerRecoveryVisible){closeComposerRecovery();return true;}
@@ -747,7 +752,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     if (!backend || !chat) {
       return;
     }
-    setStatus('Connecting…');
+    setStatus(hotSnapshot?'Cached • reconnecting':'Connecting…');
     const current = scope,
       b = backend;
     const cache=snapshotPersistence(`history:${current}`);
@@ -757,12 +762,14 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     // A late cache can fill an empty view, never overwrite an authoritative one
     // or replace an already-connected status with "reconnecting".
     let authoritative=false;
-    const cacheTiming=startupVisit?.begin('snapshot-cache');
-    void readHistoryCache(`history:${current}`).then(cached=>{
-      cacheTiming?.();
-      if(cancelled||identity.current!==current||authoritative||!cached)return;
-      try{const snapshot=JSON.parse(cached);if(Array.isArray(snapshot.entries)&&snapshot.docs&&typeof snapshot.docs==='object'){startupVisit?.mark(snapshot.entries.length?'cached-snapshot-nonempty':'cached-snapshot-empty');setView(previous=>previous??snapshot);setStatus('Cached • reconnecting');}}catch{}
-    }).catch(()=>cacheTiming?.('error'));
+    if(!hotSnapshot){
+      const cacheTiming=startupVisit?.begin('snapshot-cache');
+      void readHistoryCache(`history:${current}`).then(cached=>{
+        cacheTiming?.();
+        if(cancelled||identity.current!==current||authoritative||!cached)return;
+        try{const snapshot=JSON.parse(cached);if(Array.isArray(snapshot.entries)&&snapshot.docs&&typeof snapshot.docs==='object'){startupVisit?.mark(snapshot.entries.length?'cached-snapshot-nonempty':'cached-snapshot-empty');hotHistory?.write(`history:${current}`,snapshot);setView(previous=>previous??snapshot);setStatus('Cached • reconnecting');}}catch{}
+      }).catch(()=>cacheTiming?.('error'));
+    }
     const pendingTiming=startupVisit?.begin('pending-read');
     const pendingRecovery=AsyncStorage.getItem(`pending:${current}`).catch(()=>{pendingTiming?.('error');return null;}).then(op=>{
       pendingTiming?.();
@@ -795,10 +802,12 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
           if(!Array.isArray(data.view?.entries)||!data.view?.docs||typeof data.view.docs!=='object'||Array.isArray(data.view.docs))throw Error('Invalid snapshot shape');
           startupVisit?.mark(data.view.entries.length?'snapshot-nonempty':'snapshot-empty');
           authoritative=true;lastRaw=raw;setView(previous=>reuseSnapshotEntries(previous,data.view));
+          hotHistory?.write(`history:${current}`,data.view);
           const nextPortraits=data.view.docs['bob.helper-portraits'];
           if(!sameSnapshotValue(lastHelperPortraits,nextPortraits)){lastHelperPortraits=nextPortraits;setLiveHelperPortraits(nextPortraits);}
           setStatus('Connected');
-          cache.push(data.view,!data.view.docs?.['pi.live']?.run);
+          const settled=!data.view.docs?.['pi.live']?.run&&data.view.docs?.['bob.runtime']?.activeRun?.status!=='running';
+          cache.push(data.view,settled);
         },nextStatus=>{if(identity.current===current){if(nextStatus!=='Connected')setLiveHelperPortraits(undefined);if(nextStatus==='Authorization or identity rejected • pair again')initialization?.invalidate();startupVisit?.mark(nextStatus==='Connected'?'transport-connected':'transport-waiting');setStatus(nextStatus);}},()=>{void reconcilePending(b,chat,current).catch(()=>{});void historyLatest.current.refresh().catch(()=>{});void drainLatest.current(true,b.backendId);},snapshotLifecycle,continuousLatest.current,startupVisit);
         events=es;
         if(cancelled||identity.current!==current){es.close();return;}
@@ -823,7 +832,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       try {
         const cached=await readHistoryCache(`history:${b.backendId}:${id}`);
         if(cancelled||identity.current!==current)return;
-        if(cached){try{const snapshot=JSON.parse(cached);if(Array.isArray(snapshot.entries)&&snapshot.docs){setChildView(snapshot);setChildStatus('Cached child • reconnecting');}}catch{}}
+        if(cached){try{const snapshot=JSON.parse(cached);if(Array.isArray(snapshot.entries)&&snapshot.docs){hotHistory?.write(`history:${b.backendId}:${id}`,snapshot);setChildView(snapshot);setChildStatus('Cached child • reconnecting');}}catch{}}
         const credential=await Keychain.getGenericPassword({service:`bob.${b.backendId}`});if(!credential)throw Error('Missing credential');
         if(cancelled||identity.current!==current)return;
         events=snapshotStream(`${b.endpoint}/v1/chats/${id}/events`,{Authorization:'Bearer '+credential.password,'x-bob-backend':b.backendId},raw=>{
@@ -832,9 +841,10 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
           const data=JSON.parse(raw);
           if(data.backendId!==b.backendId||data.conversationId!==id){events?.close();setChildStatus('Child identity mismatch');return;}
           const snapshot=data.view as Snapshot;setChildView(previous=>reuseSnapshotEntries(previous,snapshot));
+          hotHistory?.write(`history:${b.backendId}:${id}`,snapshot);
           lastRaw=raw;lastStatus=snapshot.work?.some(t=>t.state==='blocked')?'Child blocked':snapshot.docs['pi.live']?.run||snapshot.work?.some(t=>!t.background)?'Child working':'Child idle';
           setChildStatus(lastStatus);
-          cache.push(snapshot,!snapshot.docs['pi.live']?.run);
+          cache.push(snapshot,!snapshot.docs['pi.live']?.run&&snapshot.docs['bob.runtime']?.activeRun?.status!=='running');
         },nextStatus=>{if(!cancelled&&identity.current===current)setChildStatus(nextStatus);},undefined,snapshotLifecycle);
       }catch{if(!cancelled&&identity.current===current)setChildStatus('Child offline • last cached state');}
     })();
@@ -1369,6 +1379,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
       return live&&(live.status==='working'||live.status==='stopping'||live.status==='idle')?{...agent,status:live.status}:agent;
     })};
   }),[agentOverview.sessions,chat,ordinaryChat,status,agents]);
+  const replySeen=useReplySeen(backend?`${backend.backendId}\0${backend.endpoint}`:undefined,agentSessions,chat,active&&screen==='Chat');
   useEffect(()=>{
     if(!backend)return;
     const rows=new Map([...(chatListBackend===backend.backendId?chats:[]).map(item=>[item.id,{id:item.id,title:item.meta?.title??''}] as const),...agentSessions.map(item=>[item.conversationId,{id:item.conversationId,title:item.title}] as const)]);
@@ -1652,7 +1663,9 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     navigate('Agents');
   };
   // Root sections keep navigation in the same heading slot as Chat.
-  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation selected="Agents" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} onOpenPalette={()=>openPalette('')} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
+  const sectionMenu=active&&screen==='Agents'&&!agentTarget?<ChatNavigation selected="Agents" compactLabel="Menu" open={navigationOpen} onOpen={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}} onClose={()=>setNavigationOpen(false)} onSelect={navigate} onOpenPalette={()=>openPalette('')} activeAgentCount={activeAgents.length} readOnly={!!chat&&!ordinaryChat}/>:undefined;
+  const sessionPresentation=chat?agentSessions.find(item=>item.conversationId===chat)?.presentation:undefined;
+  const resolvedChatIdentity=view?.docs['bob.agent-identity']??(sessionPresentation?{agentName:sessionPresentation.agentName,photo:sessionPresentation.photo,mascot:sessionPresentation.mascot,builtin:sessionPresentation.builtin}:undefined);
   const plusOpen=!!(active&&actions&&ordinaryChat&&screen==='Chat');
   const plusOverlay=plusOpen?<MenuTheme><View testID="chat-actions-overlay" accessibilityViewIsModal pointerEvents={plusOpen?'auto':'none'} style={[StyleSheet.absoluteFill,{zIndex:40}]}>
           <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Dismiss chat actions" onPress={()=>setActions(false)}/>
@@ -1714,7 +1727,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
 
           </PersistentMotionSurface>
           {(()=>{
-            const chatIdentity=view?.docs['bob.agent-identity'];
+            const chatIdentity=resolvedChatIdentity;
             const chatAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
             const baseContextLabel=!chat?'Sessions':listedChat?.meta?.title?.trim()||(readOnly?'Read-only chat':'Main chat');
             const chatContextLabel=chat&&activeRuntime!=='pi'?`${compactRuntimeLabel(activeRuntime)} · ${baseContextLabel}`:baseContextLabel;
@@ -1725,7 +1738,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               photo={chatIdentity?.photo}
               mascot={chatIdentity?.mascot}
               mascotState={mascotStateFromPhase(pebbleActivity.phase)}
-              bob={chatIdentity?chatIdentity.builtin===true:true}
+              bob={chatIdentity?chatIdentity.builtin===true:!chat}
               visible={screen==='Chat'}
               accessibilityHidden={composerRecoveryVisible}
               showSearch
@@ -1785,11 +1798,11 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
                 }}/>) }
               </ScrollView></ScrollView>}
               <SpeechRecoveryControl maxHeight={audioComposer?voiceGeometry.recoveryMax:180}/>
-              <VoiceChatPanel state={voiceChat.state} session={voiceChat.session} maxHeight={voiceGeometry.voiceMax} identity={view?.docs['bob.agent-identity']} scope={scope}/>
+              <VoiceChatPanel state={voiceChat.state} session={voiceChat.session} maxHeight={voiceGeometry.voiceMax} identity={resolvedChatIdentity} scope={scope}/>
               <DictationLiveBar state={dictationState}/>
               <View pointerEvents={voiceChat.state.open?'none':'auto'} style={voiceChat.state.open?{height:0,overflow:'hidden',opacity:0}:undefined}>
               {(()=>{
-                const chatIdentity=view?.docs['bob.agent-identity'];
+                const chatIdentity=resolvedChatIdentity;
                 const chatAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
                 const activeSend=hasDraft&&sendReady&&ordinaryChat&&composerReady&&!pending;
                 const showPrimaryAction=showStop||hasDraft;
@@ -1819,7 +1832,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
         onDismiss={()=>setSlashDismissed(true)}
         onSelect={entry=>{setDraft(pickerRequest(entry));setSlashDismissed(true);}}
       />}
-      {<AgentsScreen topInset={Platform.OS==='android'?insets.top:0} updateIndicator={updateIndicator} scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} agy={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('agy-usage','GET',undefined,backend,signal)}:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} messageSearch={backend?{backendId:backend.backendId,scope:backend.backendId+'\0'+backend.endpoint,requestHistory:(path,signal)=>requestBackend(path,'GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} agentProfiles={backend?{scopeKey:backend.backendId+'\0'+backend.endpoint+(backend.deviceId?'\0'+backend.deviceId:''),cacheScope:{backendId:backend.backendId,endpoint:backend.endpoint,pairedIdentity:backend.deviceId},request:(path,method,body)=>requestBackend(path,method,body,backend),onStart:(id,receipt)=>{shell.registerNewSession(backend,id,receipt);setChat(id);showChat();},onNewBob:()=>run(newChat)}:undefined} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} onOpenPalette={openPalette} status={childStatus} loading={agentOverview.loading} hydrating={agentOverview.hydrating} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
+      {<AgentsScreen topInset={Platform.OS==='android'?insets.top:0} updateIndicator={updateIndicator} scopeKey={backend?.backendId} menu={screen==='Agents'?sectionMenu:undefined} agy={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('agy-usage','GET',undefined,backend,signal)}:undefined} codex={backend?{scope:backend.backendId+'\0'+backend.endpoint,request:signal=>requestBackend('codex-limits','GET',undefined,backend,signal)}:undefined} messageSearch={backend?{backendId:backend.backendId,scope:backend.backendId+'\0'+backend.endpoint,requestHistory:(path,signal)=>requestBackend(path,'GET',undefined,backend,signal)}:undefined} key={'agents:'+String(backend?.backendId)} visible={active&&screen==='Agents'&&!!backend} bottomInset={Math.max(0,keyboardInset-insets.bottom)} workstation={backend?workstationLabel(backend,backends):undefined} sessions={agentSessions} currentSessionId={chat} hasUnreadReply={replySeen.hasUnreadReply} selected={agentTarget} onSelect={(parentId,id)=>{const session=agentSessions.find(item=>item.conversationId===parentId),agent=session?.agents.find(item=>item.conversationId===id);if(session&&agent){Keyboard.dismiss();setAgentTarget({parentId,agent,title:session.title});setChild(id);}}} onOpenSession={id=>{Keyboard.dismiss();const targetSession=agentSessions.find(item=>item.conversationId===id);replySeen.markSeen(id,targetSession?.presentation?.replyUpdatedAt);setChat(id);showChat();}} onBack={()=>{setChild(undefined);setAgentTarget(undefined);}} history={agentHistory} onHistoryChange={setAgentHistory} onNew={()=>run(newChat)} newBusy={!!backend&&creatingIds.has(backend.backendId)} filter={sessionFilter} onFilterChange={setSessionFilter} onSessionAction={async(id,action,title)=>{await sessionAction(id,action,title);agentOverview.retry();}} agentProfiles={backend?{scopeKey:backend.backendId+'\0'+backend.endpoint+(backend.deviceId?'\0'+backend.deviceId:''),cacheScope:{backendId:backend.backendId,endpoint:backend.endpoint,pairedIdentity:backend.deviceId},request:(path,method,body)=>requestBackend(path,method,body,backend),onStart:(id,receipt)=>{shell.registerNewSession(backend,id,receipt);setChat(id);showChat();},onNewBob:()=>run(newChat)}:undefined} onSchedules={()=>{Keyboard.dismiss();run(()=>openSection('Schedules'));}} onOpenPalette={openPalette} status={childStatus} loading={agentOverview.loading} hydrating={agentOverview.hydrating} error={agentOverview.error} onRetry={agentOverview.retry} hasMore={!!agentOverview.next} onLoadMore={agentOverview.loadMore}>{clearance=>displayedChild&&transcript(childView,true,clearance)}</AgentsScreen>}
       <CommandPalette open={active&&paletteOpen} initialQuery={paletteQuery} context={{hasBackend:!!backend,hasChat:!!chat,readOnly,ordinaryChat,terminalSupported,terminalDisabledReason,skillsAllowed,currentScreen:screen==='Tools'?(toolsPage==='connections'?'MCP':toolsPage==='skills'?'Skills':'Tools'):screen}} onClose={()=>setPaletteOpen(false)} onSelect={selectPaletteAction}/>
       <MessageSearchSheet open={messageSearchOpen} scope={scope} conversationTitle={listedChat?.meta?.title} entries={parentDisplay.entries} hasOlder={!!parentHistory.page?.next} loadingOlder={parentHistory.loading} historyError={parentHistory.error} onLoadOlder={()=>run(parentHistory.load)} onJump={match=>{showChat();parentFollow.jumpTo(()=>resolveMessageSearchMatchIndex(parentDisplayEntriesRef.current,match));}} onClose={()=>setMessageSearchScope(undefined)}/>
       <WorkQueueSheet open={workQueueOpen} workstation={backend?workstationLabel(backend,backends):undefined} conversationTitle={listedChat?.meta?.title} snapshot={workSnapshot} contextUsage={contextUsage} ordinaryChat={ordinaryChat} deliveryChecks={deliveryChecks} onCheckDelivery={item=>{void checkDeliveryFromQueue(item);}} onRetryOutgoing={retryOutgoingFromQueue} onStop={tree=>run(()=>stop(tree))} onInspectHelper={ordinaryChat?inspectHelperFromQueue:undefined} onClose={()=>setWorkQueueScope(undefined)} followUpAccess={backend?.deviceId&&chat&&scope&&!listedChat?.meta?.trashed&&!listedChat?.owner?{
@@ -2013,7 +2026,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
               onApply={applyModelChoice}
             />
             {(()=>{
-              const chatIdentity=view?.docs['bob.agent-identity'];
+              const chatIdentity=resolvedChatIdentity;
               const optionsAgentName=typeof chatIdentity?.agentName==='string'&&chatIdentity.agentName.trim()?chatIdentity.agentName.trim():'Bob';
               const optionsSubtitle=[backend?workstationLabel(backend,backends):undefined,listedChat?.meta?.title?.trim()].filter(Boolean).join(' · ')||undefined;
               const externalRuntime:ExternalRuntimeId|undefined=activeRuntime!=='pi'?activeRuntime:undefined;
@@ -2057,7 +2070,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
                 agentName={optionsAgentName}
                 agentPhoto={chatIdentity?.photo}
                 agentMascot={chatIdentity?.mascot}
-                agentBob={chatIdentity?chatIdentity.builtin===true:true}
+                agentBob={chatIdentity?chatIdentity.builtin===true:!chat}
                 subtitle={optionsSubtitle}
                 modelLabel={optionsModelLabel}
                 modelLoading={activeRuntime!=='pi'&&externalCatalogLoading}
@@ -2130,6 +2143,7 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
   const {selection}=shell;
   useOverlayScope(JSON.stringify([selection.deck.active,shell.current?.backendId,shell.context?.screen]));
   const [menuReads]=useState(()=>new MenuReadCache());
+  const [hotHistory]=useState(()=>createHotHistoryCache());
   const editorReported=useRef(false);
   const onEditorReady=useCallback(()=>{if(!editorReported.current){editorReported.current=true;recordAppEvent('startup.editor-ready');}},[]);
   const [noteDraftHandler,setNoteDraftHandler]=useState<{scope:string;backendId:string;insert:(text:string)=>boolean}>();
@@ -2158,13 +2172,13 @@ function RetainedSessionApp({shell}:{shell:SessionShell}){
   const chatUpdatesVisible=updateSurface?.scope===selection.deck.active&&updateSurface.visible;
   const openUpdates=useCallback(()=>{if(backend)setManagement(updateScope);},[backend,updateScope]);
   if(!shell.ready)return <StartupRecovery error={shell.startupError} onRetry={shell.retryStartup}/>;
-  if(!shell.backends.length)return <SessionMain menuReads={menuReads} active command={0} destination="Chat" shell={shell}/>;
+  if(!shell.backends.length)return <SessionMain menuReads={menuReads} hotHistory={hotHistory} active command={0} destination="Chat" shell={shell}/>;
   return <View style={{flex:1}}>{selection.deck.targets.map(target=>{
     const key=sessionKey(target),active=key===selection.deck.active;
     // Keep identical native viewport geometry while hidden. Visibility belongs
     // to a non-animated host, never to a native-driver opacity animation.
     return <View key={key} testID={`session-host:${key}`} collapsable={false} pointerEvents={active?'auto':'none'} accessibilityElementsHidden={!active} importantForAccessibility={active?'auto':'no-hide-descendants'} style={[StyleSheet.absoluteFill,{opacity:active?1:0,zIndex:active?1:0}]}>
-      <AppMotionProvider active={active}><SessionMain updateIndicator={active&&updateIndicator?.scope===updateScope?<BuildUpdateIndicator state={updateIndicator.state}/>:undefined} onEditorReady={onEditorReady} onNoteDraftReady={active?onNoteDraftReady:undefined} updatesOpen={updatesOpen} menuReads={menuReads} target={target} active={active} command={active?selection.revision:0} destination={selection.destination} shell={shell} onUpdates={active?openUpdates:undefined} onUpdatesVisible={setUpdateSurface}/></AppMotionProvider>
+      <AppMotionProvider active={active}><SessionMain updateIndicator={active&&updateIndicator?.scope===updateScope?<BuildUpdateIndicator state={updateIndicator.state}/>:undefined} onEditorReady={onEditorReady} onNoteDraftReady={active?onNoteDraftReady:undefined} updatesOpen={updatesOpen} menuReads={menuReads} hotHistory={hotHistory} target={target} active={active} command={active?selection.revision:0} destination={selection.destination} shell={shell} onUpdates={active?openUpdates:undefined} onUpdatesVisible={setUpdateSurface}/></AppMotionProvider>
     </View>;
   })}{shell.backends.map(backend=>{
     const notesActive=shell.current?.backendId===backend.backendId&&shell.context?.screen==='Notes';

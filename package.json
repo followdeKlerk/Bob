@@ -94,6 +94,5 @@
     "esbuild": "0.28.2",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
-  },
-  "bobUpgradeTarget": "durable-1.10.0"
+  }
 }

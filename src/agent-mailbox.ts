@@ -1,4 +1,4 @@
-import {proveAcpTool} from './acp-authority.js';
+import {proveAcpMailboxCall} from './acp-authority.js';
 import {randomUUID} from 'node:crypto';
 import {
  configure,
@@ -24,6 +24,7 @@ import {Configure} from './contracts.js';
 import {isRetiredProvider,retiredInTransaction} from './retired-chat-profile.js';
 import {SessionUI} from './session-controls.js';
 import {conversationAgentStatus} from './agent-overview.js';
+import {ChatRuntime,type ExternalRuntimeId,type createChatRuntime} from './chat-runtime.js';
 import type {State} from './state.js';
 
 export type MailboxDeliveryState='asked'|'working'|'replied'|'failed';
@@ -263,6 +264,7 @@ type WatcherInput={
  deliveryId:string;
  messageId:string;
  submissionId:SubmissionId;
+ externalRunId?:string;
  senderConversationId:ConversationId;
  senderAgentKey:string;
  senderName:string;
@@ -273,7 +275,9 @@ type WatcherInput={
 
 type WatcherCheckpoint={phase:'watch'};
 
-function createMailboxDeliveryWatcher(getHarness:()=>Harness){
+type MailboxChatRuntime=Pick<ReturnType<typeof createChatRuntime>,'submitMailboxTurn'>;
+
+function createMailboxDeliveryWatcher(getHarness:()=>Harness,getChatRuntime?:()=>MailboxChatRuntime|undefined){
  return defineTask<WatcherInput,WatcherCheckpoint,null>({
   name:'bob.mailbox-delivery-watcher',
   version:1,
@@ -306,29 +310,56 @@ function createMailboxDeliveryWatcher(getHarness:()=>Harness){
       decision={done:true,status:'already'};
       return {status:'terminal',outcome:{status:'completed',result:null}};
      }
-     const receipt=await tx.submission(input.submissionId);
-     if(!receipt){
-      del.state='failed';
-      del.error='Delivery receipt missing';
-      del.updatedAt=runtime.now();
-      decision={done:true,status:'failed',error:'Delivery receipt missing'};
-      return undefined;
-     }
-     if(receipt.status==='queued'){
-      decision={done:false,sleepMs:50};
-      return {status:'sleeping',until:runtime.now()+50,checkpoint:{phase:'watch'}};
-     }
-     if(receipt.status==='placed'){
-      if(del.state!=='working'){del.state='working';del.updatedAt=runtime.now();}
-      decision={done:false,sleepMs:100};
-      return {status:'sleeping',until:runtime.now()+100,checkpoint:{phase:'watch'}};
-     }
-     if(receipt.status!=='done'){
-      del.state='failed';
-      del.error=`Delivery ended with status ${receipt.status}`;
-      del.updatedAt=runtime.now();
-      decision={done:true,status:'failed',error:del.error};
-      return undefined;
+     if(input.externalRunId){
+      const rtDoc=await tx.doc(ChatRuntime,input.recipientConversationId);
+      if(rtDoc.activeRun?.id===input.externalRunId&&rtDoc.activeRun.status==='running'){
+       if(del.state!=='working'){del.state='working';del.updatedAt=runtime.now();}
+       decision={done:false,sleepMs:100};
+       return {status:'sleeping',until:runtime.now()+100,checkpoint:{phase:'watch'}};
+      }
+      if(rtDoc.lastRun?.id===input.externalRunId){
+       if(rtDoc.lastRun.status!=='completed'){
+        del.state='failed';
+        del.error=rtDoc.lastRun.error??`Agent run ended with status ${rtDoc.lastRun.status}`;
+        del.updatedAt=runtime.now();
+        decision={done:true,status:'failed',error:del.error};
+        return undefined;
+       }
+      }else if(rtDoc.activeRun?.status==='running'){
+       decision={done:false,sleepMs:100};
+       return {status:'sleeping',until:runtime.now()+100,checkpoint:{phase:'watch'}};
+      }else{
+       del.state='failed';
+       del.error='External runtime stopped before completing';
+       del.updatedAt=runtime.now();
+       decision={done:true,status:'failed',error:del.error};
+       return undefined;
+      }
+     }else{
+      const receipt=await tx.submission(input.submissionId);
+      if(!receipt){
+       del.state='failed';
+       del.error='Delivery receipt missing';
+       del.updatedAt=runtime.now();
+       decision={done:true,status:'failed',error:'Delivery receipt missing'};
+       return undefined;
+      }
+      if(receipt.status==='queued'){
+       decision={done:false,sleepMs:50};
+       return {status:'sleeping',until:runtime.now()+50,checkpoint:{phase:'watch'}};
+      }
+      if(receipt.status==='placed'){
+       if(del.state!=='working'){del.state='working';del.updatedAt=runtime.now();}
+       decision={done:false,sleepMs:100};
+       return {status:'sleeping',until:runtime.now()+100,checkpoint:{phase:'watch'}};
+      }
+      if(receipt.status!=='done'){
+       del.state='failed';
+       del.error=`Delivery ended with status ${receipt.status}`;
+       del.updatedAt=runtime.now();
+       decision={done:true,status:'failed',error:del.error};
+       return undefined;
+      }
      }
      const explicitReply=Object.values(mailbox.messages).find(
       m=>m.replyToMessageId===input.messageId&&m.senderAgentKey===input.recipientAgentKey,
@@ -368,6 +399,7 @@ function createMailboxDeliveryWatcher(getHarness:()=>Harness){
      }
     }
 
+    let externalRelay:{runtime:ExternalRuntimeId;text:string;requestId:string;entry:{kind:string;data:AgentExchangeEntryData}}|undefined;
     await runtime.commit(async tx=>{
      const mailbox=await tx.doc(AgentMailbox,input.libraryId);
      const del=mailbox.deliveries[input.deliveryId];
@@ -375,6 +407,8 @@ function createMailboxDeliveryWatcher(getHarness:()=>Harness){
      if(!del||del.state==='replied'){
       return {status:'terminal',outcome:{status:'completed',result:null}};
      }
+     const senderRuntime=(await tx.doc(ChatRuntime,input.senderConversationId)).runtime;
+     const useExternalSender=(senderRuntime==='agy'||senderRuntime==='omp')&&Boolean(getChatRuntime?.());
      if(settled.status==='relay'&&relayText){
       const replyId=randomUUID();
       const replyDeliveryId=randomUUID();
@@ -435,13 +469,17 @@ function createMailboxDeliveryWatcher(getHarness:()=>Harness){
        expectsReply:false,
        text:relayText,
       });
-      await senderChat.admit(tx,{
-       type:'input',
-       content:framed,
-       whenBusy:'followUp',
-       requestId:`mailbox-relay:${input.deliveryId}`,
-       entry:{kind:'bob.agent-exchange',data:exchangeEntry},
-      });
+      if(useExternalSender){
+       externalRelay={runtime:senderRuntime as ExternalRuntimeId,text:framed,requestId:`mailbox-relay:${input.deliveryId}`,entry:{kind:'bob.agent-exchange',data:exchangeEntry}};
+      }else{
+       await senderChat.admit(tx,{
+        type:'input',
+        content:framed,
+        whenBusy:'followUp',
+        requestId:`mailbox-relay:${input.deliveryId}`,
+        entry:{kind:'bob.agent-exchange',data:exchangeEntry},
+       });
+      }
      }else{
       const errorText=settled.status==='failed'?settled.error:'Agent finished without producing a reply';
       del.state='failed';
@@ -474,16 +512,24 @@ function createMailboxDeliveryWatcher(getHarness:()=>Harness){
        preview:makePreview(errorText),
        createdAt:now,
       };
-      await senderChat.admit(tx,{
-       type:'input',
-       content:framed,
-       whenBusy:'followUp',
-       requestId:`mailbox-fail:${input.deliveryId}`,
-       entry:{kind:'bob.agent-exchange',data:exchangeEntry},
-      });
+      if(useExternalSender){
+       externalRelay={runtime:senderRuntime as ExternalRuntimeId,text:framed,requestId:`mailbox-fail:${input.deliveryId}`,entry:{kind:'bob.agent-exchange',data:exchangeEntry}};
+      }else{
+       await senderChat.admit(tx,{
+        type:'input',
+        content:framed,
+        whenBusy:'followUp',
+        requestId:`mailbox-fail:${input.deliveryId}`,
+        entry:{kind:'bob.agent-exchange',data:exchangeEntry},
+       });
+      }
      }
      return {status:'terminal',outcome:{status:'completed',result:null}};
     },context);
+    if(externalRelay){
+     const fullSender=await getHarness().conversation(input.senderConversationId,context);
+     if(fullSender)await getChatRuntime?.()?.submitMailboxTurn(fullSender,externalRelay).catch(()=>{});
+    }
    },
   },
   abort:async(_task,runtime,context)=>runtime.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),context),
@@ -541,13 +587,15 @@ export function createAgentMailbox({
  models,
  getHarness,
  getLibraryId,
+ getChatRuntime,
 }:{
  state:State;
  models:Models;
  getHarness:()=>Harness;
  getLibraryId:()=>ConversationId;
+ getChatRuntime?:()=>MailboxChatRuntime|undefined;
 }){
- const watcherTask=createMailboxDeliveryWatcher(getHarness);
+ const watcherTask=createMailboxDeliveryWatcher(getHarness,getChatRuntime);
 
  async function listAgents(context:Context){
   const h=getHarness(),libraryId=getLibraryId();
@@ -778,13 +826,28 @@ export function createAgentMailbox({
     expectsReply,
     text,
    });
-   const submission=await recipientChat.submit({
-    type:'input',
-    content:framed,
-    whenBusy:'followUp',
-    requestId:`mailbox-delivery:${target.deliveryId}`,
-    entry:{kind:'bob.agent-exchange',data:incomingEntry},
-   },deliveryContext);
+   const recipientRuntime=(await h.snapshot(ChatRuntime,target.conversationId,deliveryContext))?.runtime??'pi';
+   let submissionId:SubmissionId;
+   let externalRunId:string|undefined;
+   if((recipientRuntime==='agy'||recipientRuntime==='omp')&&getChatRuntime?.()){
+    const submitted=await getChatRuntime()!.submitMailboxTurn(recipientChat,{
+     runtime:recipientRuntime,
+     text:framed,
+     requestId:`mailbox-delivery:${target.deliveryId}`,
+     entry:{kind:'bob.agent-exchange',data:incomingEntry},
+    });
+    submissionId=submitted.submissionId;
+    externalRunId=submitted.runId;
+   }else{
+    const submission=await recipientChat.submit({
+     type:'input',
+     content:framed,
+     whenBusy:'followUp',
+     requestId:`mailbox-delivery:${target.deliveryId}`,
+     entry:{kind:'bob.agent-exchange',data:incomingEntry},
+    },deliveryContext);
+    submissionId=submission.id;
+   }
    if(expectsReply){
     const senderChat=await h.conversation(params.senderConversationId,deliveryContext);
     if(senderChat){
@@ -793,7 +856,8 @@ export function createAgentMailbox({
        libraryId,
        deliveryId:target.deliveryId,
        messageId:committed.messageId,
-       submissionId:submission.id,
+       submissionId,
+       ...(externalRunId?{externalRunId}:{}),
        senderConversationId:params.senderConversationId,
        senderAgentKey:committed.sender.key,
        senderName:committed.sender.name,
@@ -826,9 +890,9 @@ export function createAgentMailbox({
   replay:'safe',
   executionMode:'parallel',
   execute:async(_args,api,context)=>{
-   await api.commit(tx=>proveAcpTool(tx,api.conversationId,api.taskId,'list_agents'),context);
+   await api.commit(tx=>proveAcpMailboxCall(tx,api.conversationId,api.taskId,'list_agents'),context);
    const agents=await listAgents(context);
-   await api.commit(tx=>proveAcpTool(tx,api.conversationId,api.taskId,'list_agents'),context);
+   await api.commit(tx=>proveAcpMailboxCall(tx,api.conversationId,api.taskId,'list_agents'),context);
    return {output:[{type:'text' as const,text:JSON.stringify({agents})}]};
   },
  });
@@ -856,7 +920,7 @@ export function createAgentMailbox({
   replay:'unsafe',
   executionMode:'sequential',
   execute:async(args,api,context)=>{
-   const result=await sendToolMessage(api.conversationId,args,context,`tool:${api.conversationId}:${api.taskId}`,async tx=>{await proveAcpTool(tx,api.conversationId,api.taskId,'send_agent_message');});
+   const result=await sendToolMessage(api.conversationId,args,context,`tool:${api.conversationId}:${api.taskId}`,async tx=>{await proveAcpMailboxCall(tx,api.conversationId,api.taskId,'send_agent_message');});
    return {output:[{type:'text' as const,text:JSON.stringify(result)}]};
   },
  });

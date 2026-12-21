@@ -44,6 +44,8 @@ export function createSnapshotDelivery<Value>(options: {
   write: (frame: string) => Promise<void>;
   heartbeat: () => string;
   end: () => void;
+  /** Keep a pending transcript read when a narrower activity update arrives. */
+  coalesce?: (pending: Value, next: Value) => Value;
 }) {
   let stopped = false, busy = false;
   let pending: {value: Value; refresh: boolean} | undefined;
@@ -115,7 +117,8 @@ export function createSnapshotDelivery<Value>(options: {
      * read models can be skipped, but the latest value always gets a trailing read. */
     offer(value: Value, refresh = false) {
       if (stopped) return;
-      pending = {value, refresh: refresh || (pending?.refresh ?? false)};
+      const refreshFlag = refresh || (pending?.refresh ?? false);
+      pending = {value: pending && options.coalesce ? options.coalesce(pending.value, value) : value, refresh: refreshFlag};
       pump();
     },
     stop,

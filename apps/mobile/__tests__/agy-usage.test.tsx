@@ -1,3 +1,12 @@
+jest.mock('@react-native-async-storage/async-storage',()=>{
+ const store=new Map<string,string>();
+ return {
+  getItem:jest.fn(async(k:string)=>store.get(k)??null),
+  setItem:jest.fn(async(k:string,v:string)=>{store.set(k,v);}),
+  removeItem:jest.fn(async(k:string)=>{store.delete(k);}),
+  clear:jest.fn(async()=>{store.clear();}),
+ };
+});
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {StyleSheet} from 'react-native';

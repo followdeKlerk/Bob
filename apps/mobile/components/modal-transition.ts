@@ -1,4 +1,4 @@
-import {useCallback,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {Animated,Easing,useWindowDimensions,type LayoutChangeEvent} from 'react-native';
 import {useAppMotion,APP_MOTION} from '../app-motion';
 
@@ -27,14 +27,16 @@ export function useModalTransition(open:boolean,enabled=true){
 
 type DrawerMeasurement={width:number;windowWidth:number;windowHeight:number};
 const EMPTY_MEASUREMENT:DrawerMeasurement={width:0,windowWidth:0,windowHeight:0};
-// Match the rest of the chrome for a snappier full-width entrance.
-const DRAWER_EASING=Easing.out(Easing.cubic);
+// Fast-launch, silky deceleration curve matching a native push-aside drawer.
+export const DRAWER_MOTION={enter:240,exit:200} as const;
+const DRAWER_EASING=Easing.bezier(0.22,1,0.36,1);
 
-/** A drawer enters from outside the window, not from a small modal offset.
- * Derive the initial width synchronously from the window dimensions (matching
- * the sheet's 85% / 380px maxWidth) so native-driver motion starts immediately
- * on frame 1 without waiting for an async onLayout round-trip. An exact
- * onLayout measurement refines the width if needed without restarting motion. */
+/** A push-aside drawer slides in from the right edge while pushing the main
+ * content left on the same native-driver progress value. Derive the initial
+ * width synchronously from the window dimensions (matching the sheet's
+ * 85% / 380px maxWidth) so native-driver motion starts immediately on frame 1
+ * without waiting for an async onLayout round-trip. An exact onLayout
+ * measurement refines the width if needed without restarting motion. */
 export function useDrawerTransition(open:boolean){
  const motion=useAppMotion(),window=useWindowDimensions();
  const [retained,setRetained]=useState(false),[settledOpen,setSettledOpen]=useState(false);
@@ -50,20 +52,40 @@ export function useDrawerTransition(open:boolean){
 
  const estimated=Number.isFinite(window.width)&&window.width>0?Math.min(Math.round(window.width*0.85),380):0;
  const width=(stale?0:measured.width)||estimated,ready=width>0;
+ const activeWidth=useRef(width);
+ activeWidth.current=width;
  if(open&&motion&&ready&&!retained)setRetained(true);
  if(!open&&settledOpen)setSettledOpen(false);
  if(!motion&&!open&&retained)setRetained(false);
 
  const mounted=open||retained,animating=motion&&ready&&(!open||!settledOpen);
- const offset=useMemo(()=>progress.interpolate({inputRange:[0,1],outputRange:[width+16,0]}),[progress,width]);
+ const offset=useMemo(()=>progress.interpolate({inputRange:[0,1],outputRange:[width,0]}),[progress,width]);
+ const contentOffset=useMemo(()=>progress.interpolate({inputRange:[0,1],outputRange:[0,-width]}),[progress,width]);
  const onLayout=useCallback((event:LayoutChangeEvent)=>{
   const next=event.nativeEvent.layout.width;
   if(!Number.isFinite(next)||next<=0)return;
+  // Ignore subpixel density rounding from Android layout callbacks so we never
+  // recreate native-driver interpolations mid-animation.
+  if(Math.abs(next-activeWidth.current)<1)return;
   const {width:windowWidth,height:windowHeight}=viewport.current;
   setMeasured(previous=>previous.width===next&&previous.windowWidth===windowWidth&&previous.windowHeight===windowHeight?previous:{width:next,windowWidth,windowHeight});
  },[]);
+ const setDragProgress=useCallback((value:number)=>{
+  if(!motion||!ready)return;
+  progress.stopAnimation();
+  progress.setValue(Math.max(0,Math.min(1,value)));
+ },[motion,ready,progress]);
+ const snapOpen=useCallback(()=>{
+  if(!motion||!ready)return;
+  Animated.timing(progress,{toValue:1,duration:160,easing:DRAWER_EASING,useNativeDriver:true,isInteraction:false}).start();
+ },[motion,ready,progress]);
  useLayoutEffect(()=>{wasMounted.current=mounted;},[mounted]);
- useLayoutEffect(()=>{
+ // Reset native-driver progress on unmount (e.g. navigating away from Agents
+ // while the drawer is open) so main content never stays shifted offscreen.
+ useLayoutEffect(()=>()=>{progress.stopAnimation();progress.setValue(0);},[progress]);
+ // Start native-driver motion after useLayoutEffect has mounted the hosted
+ // overlay and attached both panel and content views at progress=0.
+ useEffect(()=>{
   const was=priorOpen.current;priorOpen.current=open;
   if(!motion){progress.setValue(open?1:0);return;}
   if(!ready){progress.setValue(0);return;}
@@ -72,7 +94,7 @@ export function useDrawerTransition(open:boolean){
   // Motion may resume while already open (foreground/accessibility policy).
   // A previous settled entrance must not disable the texture during this run.
   if(open)setSettledOpen(false);
-  const animation=Animated.timing(progress,{toValue:open?1:0,duration:APP_MOTION.enter,easing:DRAWER_EASING,useNativeDriver:true,isInteraction:false});
+  const animation=Animated.timing(progress,{toValue:open?1:0,duration:open?DRAWER_MOTION.enter:DRAWER_MOTION.exit,easing:DRAWER_EASING,useNativeDriver:true,isInteraction:false});
   animation.start(({finished})=>{
    if(!active||!finished)return;
    if(open)setSettledOpen(true);
@@ -82,9 +104,10 @@ export function useDrawerTransition(open:boolean){
  },[open,motion,ready,progress]);
  const backdropOpacity=motion?progress:Number(open);
  return useMemo(()=>({
-  mounted,animating,onLayout,backdrop:{opacity:backdropOpacity},
-  // Before measurement the surface is hidden; once ready it starts fully
-  // offscreen. Leaving the panel opaque makes it a drawer.
+  mounted,animating,width,onLayout,setDragProgress,snapOpen,backdrop:{opacity:backdropOpacity},
+  // Before measurement the surface is hidden; once ready it starts flush
+  // offscreen and meets the pushed main content edge-to-edge.
   panel:{opacity:!motion||ready?1:0,transform:[{translateX:motion?offset:0}]},
- }),[mounted,animating,onLayout,motion,backdropOpacity,ready,offset]);
+  content:{transform:[{translateX:motion?contentOffset:(open?-width:0)}]},
+ }),[mounted,animating,width,onLayout,setDragProgress,snapOpen,motion,backdropOpacity,ready,offset,contentOffset,open]);
 }

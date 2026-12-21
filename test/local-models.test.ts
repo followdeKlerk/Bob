@@ -18,8 +18,11 @@ test('local configuration rejects unsafe destinations and invalid metadata',()=>
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('configured local model enters regular registry and streams through Pi adapter',async()=>{
+ let completionsHandled=0;
  const server=createServer((req,res)=>{
-  assert.equal(req.url,'/v1/chat/completions');let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+  if(req.method!=='POST'||req.url!=='/v1/chat/completions'){res.writeHead(404);res.end();return;}
+  let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{
+   completionsHandled++;
    assert.equal(JSON.parse(body).model,'sample-model');res.writeHead(200,{'content-type':'text/event-stream'});
    res.write('data: '+JSON.stringify({id:'x',object:'chat.completion.chunk',created:1,model:'sample-model',choices:[{index:0,delta:{role:'assistant',content:'READY'},finish_reason:null}]})+'\n\n');
    res.end('data: '+JSON.stringify({id:'x',object:'chat.completion.chunk',created:1,model:'sample-model',choices:[{index:0,delta:{},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
@@ -30,6 +33,7 @@ test('configured local model enters regular registry and streams through Pi adap
  try{
   const model=models.getModel('bob-local-sample','sample-model');assert.ok(model);assert.ok((await models.getAvailable()).some(m=>m.provider===model.provider&&m.id===model.id));
   const result=await models.completeSimple(model,{messages:[{role:'user',content:'test',timestamp:Date.now()}]},{maxTokens:10});
+  assert.equal(completionsHandled,1);
   assert.equal(result.stopReason,'stop',result.errorMessage);assert.ok(result.content.some(c=>c.type==='text'&&c.text==='READY'));
  }finally{await models.closeCatalog();state.close();await new Promise<void>(resolve=>server.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});}
 });

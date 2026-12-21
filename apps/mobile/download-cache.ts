@@ -25,6 +25,7 @@ function serial<T>(run:()=>Promise<T>):Promise<T> {
  const job = tail.then(run); tail = job.catch(()=>{}); return job;
 }
 export function cacheGeneration():number { return epoch; }
+export function isHistoryCacheDisabled():boolean { return preferences?.history===false; }
 export function subscribeCachePreferences(listener:()=>void):()=>void {
  listeners.add(listener); return ()=>{listeners.delete(listener);};
 }

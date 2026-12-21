@@ -1,4 +1,4 @@
-import {defineTask,type ConversationId,type TaskId,type SubmissionId,type Tx} from '@earendil-works/pi-durable';
+import {defineTask,LiveDoc,type ConversationId,type TaskId,type SubmissionId,type Tx} from '@earendil-works/pi-durable';
 import {authorizeAgentRunDelivery,prepareAgentRunResult,agentRunHasActiveDescendants} from './agent-run-ledger.js';
 
 /** Preserve the same background ownership boundary as legacy helpers. The
@@ -34,7 +34,11 @@ export function createAgentRunReporter(prove:(tx:Tx,root:ConversationId)=>Promis
     const receipt=await tx.submission(reporter.state.checkpoint.submission);
     if(!receipt||receipt.conversationId!==route.child||receipt.requestId!==`agent-run-child:${reporter.id}`||receipt.type!=='input')throw Error('Agent child receipt mismatch');
     if(receipt.status==='queued'||receipt.status==='placed')return {status:'sleeping',until:runtime.now()+25,checkpoint:reporter.state.checkpoint};
-    if(receipt.status!=='done')throw Error('Agent child did not complete');
+    if(receipt.status!=='done'){
+     const failure=(await tx.doc(LiveDoc,route.child)).runFailure;
+     const detail=[failure?.reason,failure?.detail?.trim()].filter(Boolean).join(': ');
+     throw Error(detail?`Agent child did not complete: ${detail.slice(0,240)}`:`Agent child did not complete (${receipt.status})`);
+    }
     if(await agentRunHasActiveDescendants(tx,reporter.input.root,reporter.input.rootTask,reporter.input.edge,reporter.id,runtime.now()))return {status:'sleeping',until:runtime.now()+25,checkpoint:reporter.state.checkpoint};
     if(await tx.submissionByRequest(parent.id,`agent-run-report:${reporter.id}`))throw Error('Agent report request collision');
     const result=await prepareAgentRunResult(tx,reporter.input.root,reporter.input.rootTask,reporter.input.edge,reporter.id,runtime.now());

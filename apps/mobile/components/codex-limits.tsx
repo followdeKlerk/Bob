@@ -20,8 +20,8 @@ const failure={
 type FailureKind=keyof typeof failure;
 type Result={status:FailureKind}|{status:'ok';windows:CodexWindow[]};
 type Snapshot={checkedAt:number;windows:CodexWindow[]};
-type Props={scope:string;workstation?:string;request:(signal:AbortSignal)=>Promise<unknown>};
-const refreshAfter=60_000,minimumRetryGap=4000;
+type Props={scope:string;workstation?:string;autoHideMissing?:boolean;request:(signal:AbortSignal)=>Promise<unknown>};
+const refreshAfter=20_000,minimumRetryGap=2500;
 const percent=(value:number)=>Math.round(value*10)/10;
 export const codexCacheKey=(scope:string)=>'codex-limits:v1:'+encodeURIComponent(scope);
 function readView(value:unknown):Result{
@@ -63,7 +63,7 @@ function QuotaRings({windows,track,green,iconColor}:{windows?:CodexWindow[];trac
 // Key internally as well as at the call site: a workstation switch never shows another's reading.
 // Persist only sanitized last-known windows, never credentials or account identity.
 export function CodexLimitsButton(props:Props){return <CodexLimitsInstance key={props.scope} {...props}/>;}
-function CodexLimitsInstance({scope,workstation,request}:Props){
+function CodexLimitsInstance({scope,workstation,autoHideMissing=false,request}:Props){
  const s=useThemedValue(styles),{colors,scheme}=useTheme(),key=codexCacheKey(scope);
  const [open,setOpen]=useState(false),[snapshot,setSnapshot]=useState<Snapshot>(),[source,setSource]=useState<'session'|'cached'>('cached'),[error,setError]=useState<FailureKind>(),[loading,setLoading]=useState(false);
  const last=useRef<Snapshot|undefined>(undefined),current=useRef<AbortController|undefined>(undefined),reader=useRef(request),hydrated=useRef(false),lastAttempt=useRef(-Infinity);
@@ -114,6 +114,7 @@ function CodexLimitsInstance({scope,workstation,request}:Props){
  const checkedText=snapshot?new Date(snapshot.checkedAt).toLocaleString():undefined;
  const checkedOrigin=source==='session'?'This session':'Saved from earlier session';
  const green=scheme==='dark'?'#67d894':'#19804a';
+ if(autoHideMissing&&error==='missing'&&!snapshot&&!open)return null;
  return <>
   <Pressable accessibilityRole="button" accessibilityLabel="Codex usage limits" accessibilityState={{expanded:open}} accessibilityValue={{text:accessibilitySummary}} onPress={show} style={s.ringButton}>
    <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"><QuotaRings windows={snapshot?.windows} track={colors.muted} green={green} iconColor={colors.foreground}/></View>

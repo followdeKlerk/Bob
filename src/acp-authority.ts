@@ -3,7 +3,8 @@ import {hash,type State} from './state.js';
 import {retiredInTransaction} from './retired-chat-profile.js';
 
 type Receipt={runId:string;requestId:string;clientRequestId:string;deviceId:string;pairing:string;allowSubagents:boolean;submissionId:SubmissionId};
-export const AcpAuthority=defineDoc<{receipt?:Receipt;active?:string;calls:Record<string,{runId:string;name:string;callId:string;assistant:EntryId}>}>({kind:'bob.acp-authority',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({calls:{}})});
+type MailboxReceipt={runId:string;requestId:string;submissionId:SubmissionId};
+export const AcpAuthority=defineDoc<{receipt?:Receipt;mailbox?:MailboxReceipt;active?:string;calls:Record<string,{runId:string;name:string;callId:string;assistant:EntryId}>}>({kind:'bob.acp-authority',version:1,scope:'conversation',history:'latest',fork:'initial',checkpointWhen:()=>true,initial:()=>({calls:{}})});
 // Host-only, ephemeral run registrations. A copied document, synthetic generation or
 // bearer cannot mint authority; restart deliberately invalidates all registrations.
 // The control database is separate from Durable: rechecks fence local handoffs,
@@ -38,6 +39,35 @@ export async function readAcpOwnerReceipt(tx:Tx,conversation:ConversationId,requ
  const entry=await tx.entry(receipt.entry),data=entry?.data as {requestId?:unknown;allowSubagents?:unknown}|undefined;
  if(entry?.kind!=='bob.user'||entry.conversationId!==conversation||data?.requestId!==r.clientRequestId||data.allowSubagents!==r.allowSubagents)return null;
  return {...r};
+}
+/** Proves an active host-registered ACP mailbox turn backed by a committed bob.agent-exchange write.
+ * Never grants owner-only authority (readAcpOwnerReceipt still returns null). */
+export async function readAcpMailboxReceipt(tx:Tx,conversation:ConversationId,requestId:string){
+ const doc=await tx.doc(AcpAuthority,conversation),m=doc.mailbox;
+ if(!m||m.requestId!==requestId)return null;
+ const host=hosts.get(m.runId);
+ if(!host||host.conversation!==conversation)return null;
+ const chat=await tx.conversation(conversation);
+ if(!chat||chat.owner||chat.parent||await retiredInTransaction(tx,conversation))return null;
+ const receipt=await tx.submission(m.submissionId);
+ if(!receipt||receipt.conversationId!==conversation||receipt.requestId!==requestId||receipt.type!=='write'||receipt.status!=='done')return null;
+ const entry=await tx.entry(receipt.entry);
+ if(entry?.kind!=='bob.agent-exchange'||entry.conversationId!==conversation)return null;
+ return {...m};
+}
+/** Proves a live ACP call for mailbox tools (list_agents / send_agent_message) under either an
+ * owner ACP run or a verified internal mailbox ACP run. Returns null on non-ACP (Pi Durable) turns. */
+export async function proveAcpMailboxCall(tx:Tx,conversation:ConversationId,taskId:TaskId,name:string){
+ const doc=await tx.doc(AcpAuthority,conversation),slot=Object.hasOwn(doc.calls,String(taskId))?doc.calls[String(taskId)]:undefined;
+ if(!slot)return proveAcpTool(tx,conversation,taskId,name);
+ if(doc.receipt)return proveAcpTool(tx,conversation,taskId,name);
+ const m=doc.mailbox;
+ if(!m||doc.active!==m.runId||slot.runId!==m.runId||!isHostAcpCall(m.runId,taskId,slot)||slot.name!==name||!await readAcpMailboxReceipt(tx,conversation,m.requestId))throw Error('ACP tool authority expired');
+ const task=await tx.task(taskId),input=task?.input as {kind?:unknown;assistant?:unknown;callId?:unknown}|undefined;
+ if(!task||task.kind!=='pi.tool'||task.version!==5||task.conversationId!==conversation||task.owner!==undefined||task.background||task.abortRequested||task.abortReason||task.state.status!=='running'||input?.kind!=='model'||input.assistant!==slot.assistant||input.callId!==slot.callId)throw Error('ACP native tool proof denied');
+ const entry=await tx.entry(slot.assistant),message=entry?.model?.[0];
+ if(entry?.conversationId!==conversation||entry.kind!=='pi.assistant'||message?.role!=='assistant'||!message.content.some(b=>b.type==='toolCall'&&b.id===slot.callId&&b.name===slot.name))throw Error('ACP native call proof denied');
+ return {...m,name:slot.name,callId:slot.callId,outerTask:taskId,nested:false};
 }
 export async function proveAcpTool(tx:Tx,conversation:ConversationId,taskId:TaskId,name?:string,depth=0):Promise<null|(Receipt&{name:string;callId:string;outerTask:TaskId;nested:boolean})>{
  if(depth>=32)throw Error('ACP nested tool depth exceeded');

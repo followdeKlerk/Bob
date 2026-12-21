@@ -21,8 +21,11 @@ import { Text } from './app-text';
 import { PixelMascot, getMascotPalettePreview } from './pixel-mascot';
 
 const BODY_LABELS: Record<MascotBody, string> = {
-  blob: 'Blob',
+  frog: 'Frog',
   bot: 'Bot',
+  egg: 'Eggbot',
+  mailbot: 'Mailbot',
+  blob: 'Blob',
   cat: 'Cat',
   ghost: 'Ghost',
   sprout: 'Sprout',
@@ -31,6 +34,7 @@ const BODY_LABELS: Record<MascotBody, string> = {
 
 const EYES_LABELS: Record<MascotEyes, string> = {
   dots: 'Dots',
+  focused: 'Focused',
   visor: 'Visor',
   happy: 'Happy',
   glasses: 'Glasses',
@@ -39,20 +43,23 @@ const EYES_LABELS: Record<MascotEyes, string> = {
 
 const HAT_LABELS: Record<MascotHat, string> = {
   none: 'None',
+  hardhat: 'Hard Hat',
   antenna: 'Antenna',
-  beanie: 'Beanie',
-  leaf: 'Leaf',
-  headphones: 'Headphones',
+  envelope: 'Envelope',
   crown: 'Crown',
+  leaf: 'Sprout',
+  beanie: 'Beanie',
+  headphones: 'Headphones',
   wizard: 'Wizard',
 };
 
 const PALETTE_LABELS: Record<MascotPalette, string> = {
-  terracotta: 'Terracotta',
-  sage: 'Sage',
-  cobalt: 'Cobalt',
+  sage: 'Emerald',
   amber: 'Amber',
+  cobalt: 'Cobalt',
   plum: 'Plum',
+  silver: 'Silver',
+  terracotta: 'Terracotta',
   ink: 'Ink',
 };
 

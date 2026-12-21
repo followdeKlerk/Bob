@@ -363,3 +363,51 @@ test('a disconnect during a build shows an update issue, then clears on a comple
  expect(popup().props.status).toBe('No app update available');
  expect(tree!.root.findAllByProps({testID:'update-pill'})).toHaveLength(0);
 });
+
+test('transient serviceAvailable blip does not reset known ready download state back to checking',async()=>{
+ native().getUpdateStatus.mockResolvedValue({state:'ready'});
+ await mount(ready,false,true);
+ expect(button('Install 2.0')).toBeDefined();
+ await update(ready,false,{error:'Network request failed'});
+ expect(text()).toContain('Update status unavailable');
+ await update(ready,false,{error:''});
+ expect(button('Install 2.0')).toBeDefined();
+ expect(text()).not.toContain('Checking downloaded update');
+});
+
+test('accepted POST /v1/updates receipt transitions immediately to queued without flashing unconfirmed',async()=>{
+ const accepted={id:'app-stable-build-id',action:'update',target:'backend',status:'queued',stage:'Queued'};
+ jest.spyOn(globalThis,'fetch').mockResolvedValue({ok:true,status:202,json:async()=>accepted} as Response);
+ await mount({enabled:true,jobs:[]},true);
+ await act(async()=>button('Update backend').props.onPress());
+ expect(await AsyncStorage.getItem('bob.update-request.backend-id')).toBeNull();
+ expect(popup().props.status).toBe('Update queued');
+ expect(text()).not.toContain('Build result not confirmed');
+});
+
+test('error states show a diagnostic code and Copy button that copies secret-free diagnostics',async()=>{
+ NativeModules.BobPlatform={copyText:jest.fn(async()=>{})};
+ await mount({...ready,jobs:[{id:'tool-158732',action:'update',target:'backend',status:'failed',stage:'Update stopped safely',error:'npm failed (1): test error; private build log: /secret/path/build.log'}]});
+ expect(tree!.root.findByProps({testID:'update-error-code'}).props.children).toBe('UPD_BUILD_FAILED');
+ expect(button('Copy update diagnostics')).toBeDefined();
+ await act(async()=>button('Copy update diagnostics').props.onPress());
+ expect(NativeModules.BobPlatform.copyText).toHaveBeenCalledTimes(1);
+ const copied=NativeModules.BobPlatform.copyText.mock.calls[0][0] as string;
+ expect(copied).toContain('Code: UPD_BUILD_FAILED');
+ expect(copied).toContain('Job: tool-158732 (update/backend) — failed');
+ expect(copied).toContain('App: 1.0 (1)');
+ expect(copied).not.toContain('/secret/path/build.log');
+ expect(text()).toContain('Copied');
+});
+
+test('download/install native failure surfaces a bounded error code and copyable diagnostic',async()=>{
+ NativeModules.BobPlatform={copyText:jest.fn(async()=>{})};
+ native().installUpdate.mockRejectedValueOnce(Object.assign(Error('raw native error'),{code:'foreground'}));
+ await mount();
+ await act(async()=>button('Download 2.0').props.onPress());
+ expect(tree!.root.findByProps({testID:'update-error-code'}).props.children).toBe('UPD_INSTALL_BACKGROUND');
+ await act(async()=>button('Copy update diagnostics').props.onPress());
+ const copied=NativeModules.BobPlatform.copyText.mock.calls[0][0] as string;
+ expect(copied).toContain('Code: UPD_INSTALL_BACKGROUND');
+ expect(copied).not.toContain('raw native error');
+});

@@ -3,7 +3,7 @@ import {Animated,AppState,Easing,NativeModules,Pressable,StyleSheet,View} from '
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Keychain from 'react-native-keychain';
 import {v4 as uuid} from 'uuid';
-import {AlertCircle,ArrowDownToLine,Check,RefreshCw,Sparkles} from 'lucide-react-native';
+import {AlertCircle,ArrowDownToLine,Check,Copy,RefreshCw,Sparkles} from 'lucide-react-native';
 import {activeBuild,type BuildBackend,type BuildState,type BuildJob} from '../use-build-status';
 import {useAppMotion} from '../app-motion';
 import {selectionHaptic} from '../haptics';
@@ -26,7 +26,9 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const [request,setRequest]=useState<Request>(),[installVersion,setInstallVersion]=useState<number>(),[dismissed,setDismissed]=useState(''),[loaded,setLoaded]=useState(false);
  const [exactJob,setExactJob]=useState<BuildJob>();
  const [downloadState,setDownloadState]=useState('checking');
- const mounted=useRef(true),admission=useRef(false),pollReceipt=useRef(0),epoch=useRef(0);
+ const [installErrorCode,setInstallErrorCode]=useState('');
+ const [copied,setCopied]=useState(false);
+ const mounted=useRef(true),admission=useRef(false),pollReceipt=useRef(0),epoch=useRef(0),copyTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const key=`bob.update-request.${backend.backendId}`,apk=state?.apk;
  const lastActiveJob=activeBuild(state)??activeBuild(exactJob?{enabled:true,jobs:[exactJob]}:undefined);
  const job=error||state?.supervisorOnline===false?undefined:lastActiveJob;
@@ -44,7 +46,7 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const capability=useRef({install:false,queue:false,backendQueue:false});
  const downloading=['downloading','busy','verifying'].includes(downloadState);
  capability.current={install:serviceAvailable&&newer&&!job&&!request,queue:canBuild&&!job&&!downloading,backendQueue:serviceAvailable&&!job&&!downloading};
- useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;pollReceipt.current++;epoch.current++;};},[]);
+ useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;clearTimeout(copyTimer.current);pollReceipt.current++;epoch.current++;};},[]);
  // Report presentation only. App uses this to revoke microphone admission, not
  // to drive this controller's active/open state (which would form a feedback loop).
  const popoverVisible=open&&active;
@@ -73,8 +75,10 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
   else if(activeBuild(state)&&activeBuild(state)?.id!==exactJob.id)setExactJob(undefined);
  },[state,exactJob]);
  useEffect(()=>{
+  setDownloadState('checking');setFailure('');setInstallErrorCode('');pollReceipt.current++;
+ },[artifactScope,newer]);
+ useEffect(()=>{
   let alive=true,timer:ReturnType<typeof setInterval>|undefined,inFlight:number|undefined;
-  setDownloadState('checking');setFailure('');pollReceipt.current++;
   async function read(){
    if(!alive||inFlight!==undefined||!foreground()||admission.current||!newer||!apk||!serviceAvailable)return;
    const ticket=++pollReceipt.current;inFlight=ticket;
@@ -85,6 +89,7 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
     if(!current())return;
     const next=['idle','downloading','verifying','busy','ready','failed'].includes(value?.state)?value.state:'unknown';
     setDownloadState(next);
+    if(next!=='failed')setInstallErrorCode('');
     // Native text is not a UI instruction source. Present our bounded state copy.
     if(next==='ready'){setInstallVersion(apk.versionCode);void AsyncStorage.setItem(`pending-install:${backend.backendId}`,String(apk.versionCode)).catch(()=>{});}
    }catch{if(current())setDownloadState('unknown');}
@@ -93,7 +98,7 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
   function stop(){if(timer!==undefined)clearInterval(timer);timer=undefined;inFlight=undefined;pollReceipt.current++;}
   function start(){stop();void read();timer=setInterval(()=>void read(),1500);}
   if(foreground())start();
-  const listener=AppState.addEventListener('change',value=>{epoch.current++;if(value==='active')start();else stop();});
+  const listener=AppState.addEventListener('change',value=>{if(value==='background')epoch.current++;if(value==='active')start();else stop();});
   return()=>{alive=false;stop();listener.remove();};
  },[artifactScope,newer,serviceAvailable]);
  async function credential(){const value=await Keychain.getGenericPassword({service:`bob.${backend.backendId}`});if(!value)throw Error('Pairing credential unavailable');return value.password;}
@@ -107,8 +112,15 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
    const value=await NativeModules.BobFiles.installUpdate(`${backend.endpoint}/v1/updates/${apk.releaseId}/apk`,token,backend.backendId,apk.sha256,apk.size);
    if(!current())return;
    const next=['idle','downloading','verifying','busy','ready','failed'].includes(value?.state)?value.state:'unknown';setDownloadState(next);
+   if(next!=='failed')setInstallErrorCode('');
    if(next==='ready'){setInstallVersion(apk.versionCode);void AsyncStorage.setItem(`pending-install:${backend.backendId}`,String(apk.versionCode)).catch(()=>{});}
-  }catch{if(current()){setDownloadState('failed');setFailure('');}}
+  }catch(e){
+   if(current()){
+    const code=typeof (e as {code?:unknown})?.code==='string'?(e as {code:string}).code:'';
+    setInstallErrorCode(code==='foreground'?'UPD_INSTALL_BACKGROUND':code==='busy'?'UPD_DOWNLOAD_BUSY':code==='update'?'UPD_INSTALL_REJECTED':'UPD_INSTALL_ERROR');
+    setDownloadState('failed');setFailure('');
+   }
+  }
   finally{admission.current=false;if(mounted.current)setBusy(false);}
  }
  // Explicit reconciliation is read-only and can recover receipts outside the
@@ -177,7 +189,16 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
     if(mounted.current){setRequest(undefined);setFailure(`Update request rejected (HTTP ${response.status}).`);}
     return;
    }
-   if(!response.ok)throw Error('rejected');onRefresh();
+   if(!response.ok)throw Error('rejected');
+   try{
+    const created=typeof response.json==='function'?await response.json() as BuildJob:undefined;
+    if(current()&&created&&created.id===value.id&&created.action===value.action&&created.target===value.target&&['queued','building','activating','complete','failed'].includes(created.status)&&typeof created.stage==='string'){
+     setExactJob(created);
+     await AsyncStorage.removeItem(key).catch(()=>{});
+     if(mounted.current)setRequest(undefined);
+    }
+   }catch{/* Response body may be empty; polling reconciles by request ID. */}
+   onRefresh();
   }catch{if(current())setFailure(persisted?'':'Could not save the build request. No build was sent.');}
   finally{clearTimeout(timeout);admission.current=false;if(mounted.current)setBusy(false);}
  }
@@ -186,8 +207,8 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const status=(()=>{
   if(unavailable)return unavailable;
   if(job)return job.status==='queued'?'Update queued':job.status==='activating'?'Activating update…':'Building update…';
-  if(request)return 'Build result not confirmed';
   if(busy)return 'Starting update…';
+  if(request)return 'Build result not confirmed';
   if(showBuildFailure)return 'Build needs attention';
   if(installedNotice)return `App ${NativeModules.BobFiles?.versionName??''} installed`;
   if(versionUnavailable)return 'Installed app version unavailable';
@@ -207,7 +228,7 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const working=!!job||busy||downloading;
  // Keep the recovery action visible for a previously active build without
  // presenting cached or unconfirmed status as work happening right now.
- const needsRecovery=!!request||!!unavailable&&!!lastActiveJob;
+ const needsRecovery=!busy&&(!!request||!!unavailable&&!!lastActiveJob);
  // Dismissal belongs to the terminal receipt, not to a later explicit attempt.
  useEffect(()=>{if(working&&dismissed){setDismissed('');void AsyncStorage.removeItem(`build-dismissed:${backend.backendId}`).catch(()=>{});}},[working,dismissed,backend.backendId]);
  const restoringDismissedArtifact=!working&&downloadState==='checking'&&dismissed.startsWith(`${artifactScope}:`);
@@ -220,7 +241,34 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
  const terminal=installedNotice||!!unavailable||versionUnavailable||showBuildFailure||['failed','unknown'].includes(downloadState);
  const phase=(value:string)=>value.toLowerCase().replace(/\b(?:app|update)\b/g,'').replace(/[^a-z0-9]/g,'');
  const stage=job?.stage.trim(),stageDetail=stage&&phase(stage)!==phase(status)?stage:undefined;
- const attention=!!unavailable||versionUnavailable||!!failed||downloadState==='failed'||downloadState==='unknown'||!!request;
+ const attention=!!unavailable||versionUnavailable||!!failed||downloadState==='failed'||downloadState==='unknown'||(!busy&&!!request);
+ const diagnostic=useMemo(()=>buildUpdateDiagnostic({
+  status,error,state,failure,
+  failedJob:showBuildFailure?failed:undefined,
+  activeJob:lastActiveJob,
+  request:!busy?request:undefined,
+  versionUnavailable,
+  downloadState:newer?downloadState:undefined,
+  installErrorCode,
+  installedName:NativeModules.BobFiles?.versionName,
+  installedCode:installedKnown?installed:undefined,
+  apk,
+ }),[status,error,state,failure,showBuildFailure,failed,lastActiveJob,busy,request,versionUnavailable,newer,downloadState,installErrorCode,installedKnown,installed,apk]);
+ useEffect(()=>{setCopied(false);clearTimeout(copyTimer.current);},[diagnostic?.code,diagnostic?.report]);
+ async function copyDiagnostic(){
+  if(!diagnostic)return;
+  selectionHaptic();
+  try{
+   if(typeof NativeModules.BobPlatform?.copyText!=='function')throw Error('unavailable');
+   await NativeModules.BobPlatform.copyText(diagnostic.report);
+   if(!mounted.current)return;
+   setCopied(true);
+   clearTimeout(copyTimer.current);
+   copyTimer.current=setTimeout(()=>{if(mounted.current)setCopied(false);},2000);
+  }catch{
+   if(mounted.current)setFailure('Could not copy diagnostics.');
+  }
+ }
  const popoverMode=working?'working':installedNotice?'installed':attention?'attention':newer?'available':undefined;
  const openDetails=useCallback(()=>setOpen(true),[]);
  const indicator=useMemo<UpdateIndicatorState>(()=>({visible,working,installed:!!installedNotice,attention,status,expanded:popoverVisible,onOpen:openDetails}),[visible,working,installedNotice,attention,status,popoverVisible,openDetails]);
@@ -234,12 +282,21 @@ function UpdateController({backend,state,error,focus=false,active=true,keyboardI
    {!!unavailable&&!!lastActiveJob&&<Text style={s.text}>A build was active at the last successful check. Its current status is unknown.</Text>}
    {!unavailable&&versionUnavailable&&<Text style={s.text}>Fully close and reopen Bob to read the installed app version. Installation is paused.</Text>}
    {!unavailable&&!!stageDetail&&<Text style={s.text}>{stageDetail}</Text>}
-   {!unavailable&&!!request&&<Text style={s.text}>{retryable(request)?'Check for the recorded result first. Retry only resends this same request ID.':'This request is retained and will not be resent here. Check its recorded result.'}</Text>}
+   {!unavailable&&!busy&&!!request&&<Text style={s.text}>{retryable(request)?'Check for the recorded result first. Retry only resends this same request ID.':'This request is retained and will not be resent here. Check its recorded result.'}</Text>}
    {!unavailable&&showBuildFailure&&<Text style={s.text}>{(failed!.error??failed!.stage).replace(/;\s*private build log:.*$/i,'').slice(0,260)}</Text>}
    {!unavailable&&!job&&!request&&!showBuildFailure&&newer&&downloadState==='failed'&&<Text style={s.text}>Download or verification stopped. Nothing was installed; no automatic retry.</Text>}
    {!unavailable&&!job&&!request&&!showBuildFailure&&newer&&['checking','unknown'].includes(downloadState)&&<Text style={s.text}>Downloaded update status is not confirmed. Check again; nothing will be downloaded automatically.</Text>}
 
    {!!failure&&failure!==status&&<Text accessibilityRole="alert" style={s.text}>{failure}</Text>}
+   {!!diagnostic&&(
+    <View testID="update-diagnostic-row" style={s.diagRow}>
+     <Text testID="update-error-code" typography="mono" style={s.diagCode}>{diagnostic.code}</Text>
+     <Pressable accessibilityRole="button" accessibilityLabel="Copy update diagnostics" onPress={()=>void copyDiagnostic()} style={s.copyBtn}>
+      {copied?<Check size={14} color={s.copyIconColor.color} strokeWidth={2.4}/>:<Copy size={14} color={s.copyIconColor.color} strokeWidth={2.2}/>}
+      <Text typography="ui" style={s.copyText}>{copied?'Copied':'Copy'}</Text>
+     </Pressable>
+    </View>
+   )}
    {installable&&['idle','ready','failed'].includes(downloadState)&&action(downloadState==='ready'?`Install ${apk!.versionName}`:downloadState==='failed'?'Retry download':`Download ${apk!.versionName}`,()=>void install(),busy||downloading,true,downloadState==='ready'?'Install':downloadState==='failed'?'Retry download':'Download')}
    {!!job&&['queued','building'].includes(job.status)&&action('Cancel build',()=>void cancelBuild(),busy)}
    {(!!unavailable||!!request||showBuildFailure||!job&&!request&&newer&&['checking','unknown'].includes(downloadState))&&action('Check status',()=>void checkStatus(),busy)}
@@ -257,6 +314,79 @@ function updateStatusHint(error:string):string{
  if(error==='Build status request timed out')return 'The update check timed out. Check status again before building or installing.';
  if(error==='Pairing credential unavailable')return 'The phone could not read its pairing credential. Reopen Bob and check status again.';
  return 'The phone could not read the workstation’s update status. Check the connection and try again.';
+}
+function sanitizeDiagnosticText(value:string):string{
+ return value.replace(/;\s*private build log:.*$/i,'').replace(/https?:\/\/\S+/gi,'<url>').replace(/Bearer\s+\S+/gi,'Bearer <redacted>').trim().slice(0,400);
+}
+function buildUpdateDiagnostic(input:{
+ status:string;
+ error?:string;
+ state?:BuildState;
+ failure?:string;
+ failedJob?:BuildJob;
+ activeJob?:BuildJob;
+ request?:Request;
+ versionUnavailable:boolean;
+ downloadState?:string;
+ installErrorCode?:string;
+ installedName?:string;
+ installedCode?:number;
+ apk?:BuildState['apk'];
+}):{code:string;report:string}|undefined{
+ let code='';
+ if(input.error){
+  const http=/^Build status unavailable \(([1-5]\d\d)\)$/.exec(input.error)?.[1];
+  code=http?`UPD_HTTP_${http}`:input.error==='Build status request timed out'?'UPD_STATUS_TIMEOUT':input.error==='Pairing credential unavailable'?'UPD_CREDENTIAL_MISSING':'UPD_NETWORK_ERROR';
+ }else if(input.state?.enabled===false){
+  code='UPD_NOT_CONFIGURED';
+ }else if(input.state?.enabled&&input.state.supervisorOnline===false){
+  code='UPD_SUPERVISOR_OFFLINE';
+ }else if(input.versionUnavailable){
+  code='UPD_APP_VERSION_UNKNOWN';
+ }else if(input.failedJob){
+  code='UPD_BUILD_FAILED';
+ }else if(input.request){
+  code='UPD_REQUEST_UNCONFIRMED';
+ }else if(input.downloadState==='failed'){
+  code=input.installErrorCode||'UPD_DOWNLOAD_FAILED';
+ }else if(input.downloadState==='unknown'){
+  code='UPD_DOWNLOAD_STATUS_UNKNOWN';
+ }else if(input.failure){
+  code='UPD_ACTION_FAILED';
+ }
+ if(!code)return undefined;
+ const lines=[
+  'Bob Update Diagnostic',
+  `Code: ${code}`,
+  `Status: ${input.status}`,
+ ];
+ if(input.installedName||input.installedCode){
+  lines.push(`App: ${input.installedName??'unknown'} (${input.installedCode??'unknown'})`);
+ }
+ if(input.apk){
+  lines.push(`Available APK: ${input.apk.versionName} (${input.apk.versionCode}) [${input.apk.releaseId}]`);
+ }
+ if(input.failedJob){
+  lines.push(`Job: ${input.failedJob.id}${input.failedJob.action||input.failedJob.target?` (${[input.failedJob.action,input.failedJob.target].filter(Boolean).join('/')})`:''} — ${input.failedJob.status}`);
+  if(input.failedJob.stage)lines.push(`Stage: ${sanitizeDiagnosticText(input.failedJob.stage)}`);
+  if(input.failedJob.error)lines.push(`Error: ${sanitizeDiagnosticText(input.failedJob.error)}`);
+ }else if(input.activeJob&&input.error){
+  lines.push(`Last active job: ${input.activeJob.id} (${input.activeJob.status})`);
+  if(input.activeJob.stage)lines.push(`Stage: ${sanitizeDiagnosticText(input.activeJob.stage)}`);
+ }
+ if(input.request){
+  lines.push(`Pending request: ${input.request.id} (${input.request.action}/${input.request.target})`);
+ }
+ if(input.error){
+  lines.push(`Transport error: ${sanitizeDiagnosticText(input.error)}`);
+ }
+ if(input.failure){
+  lines.push(`Action error: ${sanitizeDiagnosticText(input.failure)}`);
+ }
+ if(input.downloadState&&input.downloadState!=='idle'&&input.downloadState!=='ready'){
+  lines.push(`Download state: ${input.downloadState}`);
+ }
+ return {code,report:lines.join('\n')};
 }
 function pillLabel(state:UpdateIndicatorState):string{
  const lower=state.status.toLowerCase();
@@ -426,4 +556,9 @@ const styles=themed(({colors})=>StyleSheet.create({
  progressBar:{width:46,height:2,borderRadius:1,opacity:0.9},
  text:{fontSize:14,lineHeight:22,color:colors.body},action:{minHeight:48,paddingHorizontal:12,paddingVertical:12,borderRadius:14,borderWidth:1,borderColor:colors.border,alignItems:'center',justifyContent:'center'},
  primary:{backgroundColor:colors.accent,borderColor:colors.accent},primaryText:{color:colors.onAccent,fontWeight:'600'},disabled:{opacity:0.5},
+ diagRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8,paddingLeft:10,paddingRight:4,paddingVertical:2,borderRadius:10,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,backgroundColor:colors.background},
+ diagCode:{flex:1,flexShrink:1,fontSize:12,lineHeight:18,color:colors.muted},
+ copyBtn:{minHeight:48,paddingHorizontal:10,flexDirection:'row',alignItems:'center',gap:5,justifyContent:'center'},
+ copyText:{fontSize:13,lineHeight:18,fontWeight:'600',color:colors.foreground},
+ copyIconColor:{color:colors.muted},
 }));

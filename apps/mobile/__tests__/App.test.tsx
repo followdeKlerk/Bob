@@ -1535,15 +1535,15 @@ test('inline tree controls complete the session lifecycle without a management s
  });
  const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});let tree!:Renderer.ReactTestRenderer;
  const press=async(label:string)=>act(async()=>{const owner=tree.root.findAllByProps({testID:'overlay-active'})[0]??activeRoot(tree);owner.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();});
- const filter=async(value:string)=>{const trigger=activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0];await act(async()=>trigger.props.onPress());const label=value==='all'?'Active':value==='trash'?'Trash':'Archived';await act(async()=>tree.root.findByProps({testID:'overlay-active'}).findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress());};
+ const filter=async(value:'all'|'archived'|'trash')=>{await act(async()=>{activeRoot(tree).findByType(AgentsScreen).props.onFilterChange?.(value);});};
  try{
   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Keep this draft'));const list=activeRoot(tree).findByProps({testID:'chat-history-list'});
   await navigateTo(tree,'Agents');expect(activeRoot(tree).findAllByType(SideDrawer)).toHaveLength(0);expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Manage sessions'})).toHaveLength(0);
   await press('Agent controls for Bob');expect(activeRoot(tree).findByProps({testID:'agent-screen-content'}).props.importantForAccessibility).toBe('no-hide-descendants');
   await press('Pin to top');expect(meta.pinned).toBe(true);
-  await press('Agent controls for Bob');await press('Archive chat');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Open chat with Bob'})).toHaveLength(0);
+  await act(async()=>{activeRoot(tree).findByProps({testID:'pinned-agent-bob'}).props.onLongPress();});await press('Archive chat');expect(activeRoot(tree).findAllByProps({accessibilityLabel:'Open chat with Bob'})).toHaveLength(0);
   await filter('archived');await press('Session controls for Manage me');await press('Unarchive');expect(meta.archived).toBe(false);
-  await filter('all');await press('Agent controls for Bob');await press('Delete chat');expect(alert).toHaveBeenCalled();await act(async()=>alert.mock.calls.at(-1)![2]!.find(item=>item.text==='Move to Trash')!.onPress?.());
+  await filter('all');await act(async()=>{activeRoot(tree).findByProps({testID:'pinned-agent-bob'}).props.onLongPress();});await press('Delete chat');expect(alert).toHaveBeenCalled();await act(async()=>alert.mock.calls.at(-1)![2]!.find(item=>item.text==='Move to Trash')!.onPress?.());
   expect(meta.trashed).toBe(true);await filter('trash');await press('Session controls for Manage me');await press('Restore conversation');expect(meta.trashed).toBe(false);
   await filter('all');expect(activeRoot(tree).findByProps({accessibilityLabel:'Open chat with Bob'})).toBeDefined();expect(mutations).toEqual(['PUT','PUT','PUT','DELETE','PUT']);
   expect(activeRoot(tree).findByProps({accessibilityLabel:'Message draft'})).toBe(draft);expect(draft.props.value).toBe('Keep this draft');expect(activeRoot(tree).findByProps({testID:'chat-history-list'})).toBe(list);
@@ -2288,7 +2288,7 @@ test.each(['normal','restricted','unknown','child'] as const)('restoring a trash
  });
  const alert=jest.spyOn(Alert,'alert').mockImplementation(()=>{});let tree!:Renderer.ReactTestRenderer;
  const press=async(label:string)=>act(async()=>{const owner=tree.root.findAllByProps({testID:'overlay-active'})[0]??activeRoot(tree);owner.findAll(node=>node.props.accessibilityLabel===label&&typeof node.props.onPress==='function')[0].props.onPress();});
- const filter=async(label:string)=>{await act(async()=>activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0].props.onPress());await press(label);};
+ const filter=async(label:string)=>{const value=label==='Trash'?'trash':label==='Archived'?'archived':'all';await act(async()=>{activeRoot(tree).findByType(AgentsScreen).props.onFilterChange?.(value);});};
  try{
   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);const draft=activeRoot(tree).findByProps({accessibilityLabel:'Message draft'});act(()=>draft.props.onChangeText('Retained disposable draft'));
   await navigateTo(tree,'Agents');await press('Agent controls for Bob');await press('Delete chat');
@@ -2322,7 +2322,7 @@ test('restoring a same-numbered session cannot clear another workstation trash r
   await act(async()=>{tree=Renderer.create(<App/>);});await openSavedChat(tree);await navigateTo(tree,'Terminal');
   expect(activeRoot(tree).findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(false);
   await navigateTo(tree,'Workstations');await act(async()=>activeRoot(tree).findByType(SideDrawer).props.workspaces.find((row:any)=>row.id===a.backendId).onPress());
-  await act(async()=>activeRoot(tree).findAll(node=>String(node.props.accessibilityLabel??'').startsWith('Session filter:')&&typeof node.props.onPress==='function')[0].props.onPress());await press('Trash');
+  await act(async()=>{activeRoot(tree).findByType(AgentsScreen).props.onFilterChange?.('trash');});
   await press('Session controls for A eight');await press('Restore conversation');expect(metaA.trashed).toBe(false);expect(metaB.trashed).toBe(true);
   await navigateTo(tree,'Workstations');await act(async()=>activeRoot(tree).findByType(SideDrawer).props.workspaces.find((row:any)=>row.id===b.backendId).onPress());
   await navigateTo(tree,'Terminal');expect(activeRoot(tree).findByType(require('../components/terminal-screen').TerminalScreen).props.allowed).toBe(false);

@@ -87,11 +87,14 @@ test('pi-schema builders preserve historical schemas and parsing, with explicit 
   assert.ok(current.phone);assert.equal(current.phone.additionalProperties,false);
   assert.deepEqual(current.phone.required,['action']);assert.equal(current.phone.properties.action.anyOf.length,20);
   delete current.phone;
-  // Saved Agents add two stable tool schemas; the on-demand catalogue never
+  // Saved Agents add stable tool schemas; the on-demand catalogue never
   // places profile IDs or text into its schema or into dispatch enumeration.
   assert.deepEqual(current.agent_catalogue,{type:'object',properties:{},additionalProperties:false});
   assert.deepEqual(current.agent_dispatch,{type:'object',properties:{profileId:{type:'string',format:'uuid'},message:{type:'string',minLength:1,maxLength:20000}},required:['profileId','message'],additionalProperties:false});
-  delete current.agent_catalogue;delete current.agent_dispatch;
+  assert.equal(current.agent_profile?.type,'object');
+  assert.equal(current.agent_profile?.additionalProperties,false);
+  assert.deepEqual(current.agent_profile?.required,['action']);
+  delete current.agent_catalogue;delete current.agent_dispatch;delete current.agent_profile;
   // Managed external AGY is additive, not a modification to historical native tools.
   assert.deepEqual(current.managed_agy,{type:'object',properties:{prompt:{type:'string',minLength:1,maxLength:12000},role:{anyOf:[{const:'worker'},{const:'reviewer'}]},previousRun:{type:'string'}},required:['prompt'],additionalProperties:false});
   delete current.managed_agy;

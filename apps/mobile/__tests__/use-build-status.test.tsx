@@ -171,3 +171,37 @@ test('idle transport failures back off exponentially up to 60s and reset after r
  // After recovery, cadence resets to 15s
  await act(async()=>jest.advanceTimersByTime(15000));expect(fetch).toHaveBeenCalledTimes(5);
 });
+
+test('transient transport failure right after resuming from background retries quietly before surfacing an error',async()=>{
+ const change=lifecycle();
+ const state:BuildState={enabled:true,supervisorOnline:true,jobs:[{id:'job-1',status:'building',stage:'Building APK'}]};
+ const fetch=jest.spyOn(globalThis,'fetch')
+  .mockResolvedValueOnce(response(state))
+  .mockRejectedValueOnce(Error('Network request failed'))
+  .mockResolvedValueOnce(response({...state,jobs:[{id:'job-1',status:'complete',stage:'Ready'}]}));
+ await mount();
+ expect(value.state).toEqual(state);expect(value.error).toBe('');
+ await act(async()=>change('background'));
+ await act(async()=>change('active'));
+ // First wake-up transport blip is absorbed without flashing an error banner.
+ expect(fetch).toHaveBeenCalledTimes(2);
+ expect(value.error).toBe('');expect(value.state).toEqual(state);
+ await act(async()=>jest.advanceTimersByTime(1200));
+ expect(fetch).toHaveBeenCalledTimes(3);
+ expect(value.error).toBe('');expect(value.state?.jobs?.[0]?.status).toBe('complete');
+});
+
+test('persistent transport failure after resume surfaces the error on the second attempt',async()=>{
+ const change=lifecycle();
+ const state:BuildState={enabled:true,supervisorOnline:true,jobs:[]};
+ const fetch=jest.spyOn(globalThis,'fetch')
+  .mockResolvedValueOnce(response(state))
+  .mockRejectedValueOnce(Error('Network request failed'))
+  .mockRejectedValueOnce(Error('Network request failed'));
+ await mount();
+ await act(async()=>change('background'));
+ await act(async()=>change('active'));
+ expect(value.error).toBe('');
+ await act(async()=>jest.advanceTimersByTime(1200));
+ expect(value.error).toBe('Network request failed');
+});

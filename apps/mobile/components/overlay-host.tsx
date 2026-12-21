@@ -1,19 +1,22 @@
 import React,{createContext,useContext,useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
-import {Animated,BackHandler,Dimensions,Easing,Platform,StyleSheet,View,useWindowDimensions} from 'react-native';
+import {Animated,BackHandler,Dimensions,Easing,Platform,StyleSheet,View,useWindowDimensions,type ViewStyle} from 'react-native';
 import {useKeyboardInset} from '../keyboard-inset';
 import {APP_MOTION,useAppMotion} from '../app-motion';
 
-type Entry={id:string;open:boolean;node:React.ReactNode;onBack:()=>void;order:number;opacity?:Animated.Value;generation?:number;orphan?:boolean};
+export type OverlayHostOptions={contentStyle?:Animated.WithAnimatedValue<ViewStyle>};
+type Entry={id:string;open:boolean;node:React.ReactNode;onBack:()=>void;order:number;opacity?:Animated.Value;generation?:number;orphan?:boolean;contentStyle?:Animated.WithAnimatedValue<ViewStyle>};
+const IDENTITY_CONTENT_STYLE={transform:[{translateX:0}]} as const;
 class OverlayStore{
  private entries=new Map<string,Entry>();private listeners=new Set<()=>void>();private serial=0;
  private snapshot:Entry[]=[];
  subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>this.listeners.delete(listener);};
  getSnapshot=()=>this.snapshot;
- put(id:string,open:boolean,node:React.ReactNode,onBack:()=>void){
+ put(id:string,open:boolean,node:React.ReactNode,onBack:()=>void,options?:OverlayHostOptions){
   const old=this.entries.get(id);
-  if(old&&!old.orphan&&!old.opacity&&old.open===open&&old.node===node){old.onBack=onBack;return;}
+  const contentStyle=options?.contentStyle;
+  if(old&&!old.orphan&&!old.opacity&&old.open===open&&old.node===node&&old.contentStyle===contentStyle){old.onBack=onBack;return;}
   const order=open&&!old?.open?++this.serial:old?.order??0;
-  this.entries.set(id,{id,open,node,onBack,order});this.publish();
+  this.entries.set(id,{id,open,node,onBack,order,contentStyle});this.publish();
  }
  remove(id:string){const entry=this.entries.get(id);entry?.opacity?.stopAnimation();if(this.entries.delete(id))this.publish();}
  putRetainable(id:string,node:React.ReactNode,onBack:()=>void,motion:boolean){
@@ -58,9 +61,10 @@ export function OverlayHost({children}:{children:React.ReactNode}){
 }
 function OverlayFrame({store,children}:{store:OverlayStore;children:React.ReactNode}){
  const entries=useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot),owner=entries.filter(entry=>entry.open).at(-1),motion=useAppMotion();
+ const pushEntry=entries.filter(entry=>entry.contentStyle).at(-1);
  React.useLayoutEffect(()=>{if(!motion)store.settleOrphans();},[motion,store]);
  React.useEffect(()=>{const back=BackHandler.addEventListener('hardwareBackPress',()=>store.back());return()=>back.remove();},[store]);
- return <View style={{flex:1}}><View style={{flex:1}} accessibilityElementsHidden={!!owner} importantForAccessibility={owner?'no-hide-descendants':'auto'}>{children}</View>
+ return <View style={{flex:1,overflow:'hidden'}}><Animated.View testID="overlay-host-content" style={[{flex:1},pushEntry?.contentStyle??IDENTITY_CONTENT_STYLE]} accessibilityElementsHidden={!!owner} importantForAccessibility={owner?'no-hide-descendants':'auto'}>{children}</Animated.View>
   {entries.map(entry=><View key={entry.id} testID={entry===owner?'overlay-active':'overlay-exiting'} pointerEvents={entry===owner?'auto':'none'} accessibilityElementsHidden={entry!==owner} importantForAccessibility={entry===owner?'auto':'no-hide-descendants'} style={[StyleSheet.absoluteFill,{zIndex:entry.order+1}]}><Animated.View pointerEvents="box-none" style={[StyleSheet.absoluteFill,entry.opacity&&{opacity:entry.opacity}]}>{entry.node}</Animated.View></View>)}
  </View>;
 }
@@ -78,11 +82,12 @@ export function useOverlayScope(scope:string){
  const store=useContext(Context),previous=useRef(scope);
  useLayoutEffect(()=>{if(previous.current!==scope){previous.current=scope;store?.settleOrphans();}},[scope,store]);
 }
-export function useOverlayHost(open:boolean,mounted:boolean,node:React.ReactNode,onBack:()=>void){
+export function useOverlayHost(open:boolean,mounted:boolean,node:React.ReactNode,onBack:()=>void,options?:OverlayHostOptions){
  const store=useContext(Context),identity=useRef<string|null>(null);
  if(!identity.current)identity.current=`overlay-${++nextOverlay}`;
  const id=identity.current;
- useLayoutEffect(()=>{if(!store)return;if(mounted)store.put(id,open,node,onBack);else store.remove(id);},[store,id,open,mounted,node,onBack]);
+ const contentStyle=options?.contentStyle;
+ useLayoutEffect(()=>{if(!store)return;if(mounted)store.put(id,open,node,onBack,contentStyle?{contentStyle}:undefined);else store.remove(id);},[store,id,open,mounted,node,onBack,contentStyle]);
  useLayoutEffect(()=>()=>store?.remove(id),[store,id]);
  return !!store;
 }

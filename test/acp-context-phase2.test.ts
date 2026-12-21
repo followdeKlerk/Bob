@@ -8,7 +8,7 @@ import {fauxProvider,fauxAssistantMessage} from '@earendil-works/pi-ai/providers
 import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {serve} from '../src/server.js';
-import {AgyAcp,type AcpMessage} from '../src/agy-acp.js';
+import {AcpStdio,type AcpMessage} from '../src/acp-stdio.js';
 import {ChatRuntime,buildRuntimeHandoff,type ExternalRuntimeId} from '../src/chat-runtime.js';
 import type {LocalMcpSession} from '../src/local-mcp-bridge.js';
 
@@ -42,7 +42,7 @@ async function setup(behavior:Behavior){
  const runtime=await openRuntime(state,models,undefined,{runtimeTransport:(id,cwd,receive)=>{
   const record:Rec={runtime:id,cwd,rpcs:[]};
   records.push(record);
-  return {async rpc(method:string,params:unknown,_t?:number,settled?:(r?:any)=>void){record.rpcs.push({method,params});const result=await behavior({runtime:id,method,params,receive,record});settled?.(result);return result;},notify(){},reply(){},unsupported(){},async close(){}} as unknown as AgyAcp;
+  return {async rpc(method:string,params:unknown,_t?:number,settled?:(r?:any)=>void){record.rpcs.push({method,params});const result=await behavior({runtime:id,method,params,receive,record});settled?.(result);return result;},notify(){},reply(){},unsupported(){},async close(){}} as unknown as AcpStdio;
  }});
  const app=await serve(state,{port:0,runtime});
  const device=state.pair(state.invite().token,'OwnerPhone');

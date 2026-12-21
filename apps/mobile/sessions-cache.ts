@@ -557,7 +557,9 @@ export function samePresentation(a?:SessionPresentation,b?:SessionPresentation):
   &&a.photo===b.photo
   &&sameAgentMascot(a.mascot,b.mascot)
   &&a.updatedAt===b.updatedAt
-  &&a.preview===b.preview;
+  &&a.preview===b.preview
+  &&a.replyPreview===b.replyPreview
+  &&a.replyUpdatedAt===b.replyUpdatedAt;
 }
 
 export function sameSession(a:AgentSession,b:AgentSession):boolean{

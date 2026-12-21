@@ -2,7 +2,7 @@ import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {AppState} from 'react-native';
 import {HistoryPage} from '../../src/contracts';
 import {retryDelay,retryableError} from './network-policy';
-import {readHistoryCache,writeHistoryCache} from './history-cache';
+import {readHistoryCache,writeHistoryCache,type HotHistoryCache} from './history-cache';
 import {cacheGeneration} from './download-cache';
 import type {StartupVisit} from './startup-diagnostics';
 import {reusePresentedEntry} from './snapshot-cache';
@@ -24,8 +24,9 @@ export function mergeLatestHistory(previous:Page|undefined,page:Page):Page{
  return {...page,items,next};
 }
 /** Restore cached history immediately, then fetch the latest stored page on every conversation open. */
-export function useStoredHistory(backendId:string|undefined,conversationId:number|undefined,request:(path:string,signal?:AbortSignal)=>Promise<unknown>,options:{refreshOnForeground?:boolean;diagnostic?:StartupVisit}={}){
+export function useStoredHistory(backendId:string|undefined,conversationId:number|undefined,request:(path:string,signal?:AbortSignal)=>Promise<unknown>,options:{refreshOnForeground?:boolean;diagnostic?:StartupVisit;hotHistory?:HotHistoryCache}={}){
  const refreshOnForeground=useRef(options.refreshOnForeground!==false);refreshOnForeground.current=options.refreshOnForeground!==false;
+ const hotHistoryRef=useRef(options.hotHistory);hotHistoryRef.current=options.hotHistory;
  const scope=backendId&&conversationId?`${backendId}:${conversationId}`:'';
  const active=useRef<Session|undefined>(undefined),requestRef=useRef(request);requestRef.current=request;
  const scopeRef=useRef(scope);scopeRef.current=scope;
@@ -51,6 +52,7 @@ export function useStoredHistory(backendId:string|undefined,conversationId:numbe
    session.page=older&&previous?{...page,items:sorted([...previous.items,...page.items])}:mergeLatestHistory(session.page,page);
    session.diagnostic?.mark('history-merged');
    session.ready=true;session.error=undefined;session.attempts=0;session.retryAfterAt=undefined;publish(session);
+   hotHistoryRef.current?.write(`history-pages:${session.scope}`,session.page,generation);
    void writeHistoryCache(`history-pages:${session.scope}`,JSON.stringify(session.page),generation).catch(()=>{});
   }catch(error){
    timing?.('error');
@@ -66,19 +68,23 @@ export function useStoredHistory(backendId:string|undefined,conversationId:numbe
   }finally{clearTimeout(timeout);session.controller=undefined;session.loading=false;publish(session);}
  }
  useEffect(()=>{
-  const session:Session={scope,backendId,conversationId,ready:false,loading:false,diagnostic:options.diagnostic};active.current=session;publish(session);
+  const hot=scope?hotHistoryRef.current?.read<Page>(`history-pages:${scope}`):undefined;
+  const initialPage=hot&&hot.backendId===backendId&&hot.conversationId===conversationId?hot:undefined;
+  const session:Session={scope,backendId,conversationId,ready:false,loading:false,page:initialPage,diagnostic:options.diagnostic};active.current=session;publish(session);
   if(!scope)return;
   const generation=cacheGeneration();
   // Optional local recovery and authenticated IO have independent ownership.
   // Cache may paint while the first request waits, never after fresh authority.
-  void(async()=>{
-   const cacheTiming=session.diagnostic?.begin('history-cache');
-   try{
-    const cached=await readHistoryCache(`history-pages:${scope}`);cacheTiming?.();
-    if(active.current!==session||scopeRef.current!==scope||cacheGeneration()!==generation||session.page)return;
-    if(cached){const page=HistoryPage.parse(JSON.parse(cached));if(page.backendId===backendId&&page.conversationId===conversationId){session.page={...page,items:sorted(page.items)};publish(session);}}
-   }catch{cacheTiming?.('error');/* Invalid local cache cannot block authoritative history loading. */}
-  })();
+  if(!initialPage){
+   void(async()=>{
+    const cacheTiming=session.diagnostic?.begin('history-cache');
+    try{
+     const cached=await readHistoryCache(`history-pages:${scope}`);cacheTiming?.();
+     if(active.current!==session||scopeRef.current!==scope||cacheGeneration()!==generation||session.page)return;
+     if(cached){const page=HistoryPage.parse(JSON.parse(cached));if(page.backendId===backendId&&page.conversationId===conversationId){session.page={...page,items:sorted(page.items)};hotHistoryRef.current?.write(`history-pages:${scope}`,session.page,generation);publish(session);}}
+    }catch{cacheTiming?.('error');/* Invalid local cache cannot block authoritative history loading. */}
+   })();
+  }
   session.ready=true;
   void fetchPage(session).catch(()=>{});
   const listener=AppState.addEventListener('change',state=>{clearTimeout(session.retry);session.retry=undefined;if(state==='active'&&session.ready&&(refreshOnForeground.current||session.error||!session.page))void fetchPage(session).catch(()=>{});});
@@ -88,6 +94,8 @@ export function useStoredHistory(backendId:string|undefined,conversationId:numbe
  const load=useCallback(async()=>{const session=active.current;if(session&&session.scope===scope)await fetchPageRef.current(session,!!session.page?.next);},[scope]);
  const refresh=useCallback(async()=>{const session=active.current;if(session&&session.scope===scope)await fetchPageRef.current(session);},[scope]);
  const visible=state.scope===scope?state:undefined;
- const page=visible?.page,ready=!!scope&&!!visible?.ready,loading=!!visible?.loading,error=visible?.error;
+ const hotFallback=!visible&&scope?options.hotHistory?.read<Page>(`history-pages:${scope}`):undefined;
+ const page=visible?.page??(hotFallback&&hotFallback.backendId===backendId&&hotFallback.conversationId===conversationId?hotFallback:undefined);
+ const ready=!!scope&&!!visible?.ready,loading=!!visible?.loading,error=visible?.error;
  return useMemo(()=>({page,ready,loading,error,load,refresh}),[page,ready,loading,error,load,refresh]);
 }

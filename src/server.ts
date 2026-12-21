@@ -4,6 +4,7 @@ import {admitOwnerInput} from './owner-input-proof.js';
 import {redactCatalogueEntries} from './agent-catalogue.js';
 import {createAgyUsage,type AgyUsage} from './agy-usage.js';
 import {createCodexLimits,type CodexLimits} from './codex-limits.js';
+import {createUsageTrackers} from './usage-trackers.js';
 import {createVoiceAudio,voiceAnswer,type VoiceProvider} from './voice-audio.js';
 import {createSessionActivity} from './session-activity.js';
 import {installedDurableVersion} from './recovery.js';
@@ -13,7 +14,7 @@ import {agentOverview,conversationAgentStatus,sessionPresentation,savedAgentsFor
 import {helperPortraits} from './helper-portraits.js';
 import {listAgentProfiles,readBobPhoto,updateBobPhoto,createAgentProfile,updateAgentProfile,archiveAgentProfile} from './agent-profiles.js';
 import {AgentMascot} from './agent-mascot.js';
-import {startAgentProfile} from './agent-profile-start.js';
+import {startAgentProfile,pruneUnusedAgentPhotos} from './agent-profile-start.js';
 import {Schedules,schedulesView,scheduleAlerts,scheduleHealth} from './schedules.js';
 import {RetiredChat,retiredMetadata,isRetired,isRetiredProvider,requireActiveConversation,retiredMessage} from './retired-chat-profile.js';
 import {clientContext,displayContext,INLINE_VISUAL_EMERGENCY_HEIGHT} from './display-context.js';
@@ -23,6 +24,7 @@ import {conversationTitle,isPlaceholderTitle} from './conversation-title.js';
 import {createConversationProjection} from './conversation-projection.js';
 import {connectionStream,connectionActivity} from './connection-stream.js';
 import {createSnapshotDelivery,SNAPSHOT_REFRESH_MS} from './snapshot-delivery.js';
+import {spliceRunningRuntime} from './runtime-activity-stream.js';
 import {mobileTranscriptEntries} from './mobile-transcript.js';
 import {presentContextUsage} from './context-usage.js';
 import {phoneToolsAvailability,phoneToolsView,claimPhoneTool} from './phone-tools.js';
@@ -44,7 +46,7 @@ import { isAbsolute, join } from "node:path";
 import { once } from "node:events";
 import { z } from "zod";
 import {getSupportedThinkingLevels} from "@earendil-works/pi-ai/models";
-import type { ConversationId, EntryId, TaskId, ConversationView } from "@earendil-works/pi-durable";
+import type { ConversationId, EntryId, TaskId, ConversationView, SubmissionRecord, Tx } from "@earendil-works/pi-durable";
 import {InboxDoc,LiveDoc} from '@earendil-works/pi-durable';
 import {setProviderKey} from './provider-auth.js';
 import { State } from "./state.js";
@@ -138,6 +140,7 @@ export async function serve(
   const voiceAudio=createVoiceAudio(state,options.voiceProvider);
   const codexLimits=createCodexLimits(options.readCodexLimits);
   const agyUsage=createAgyUsage(options.readAgyUsage);
+  const usageTrackers=createUsageTrackers({readCodex:codexLimits,readAgy:agyUsage});
   let activeNotes=0,activeTerminals=0;
   // Upstream ConversationView deliberately contains BUILT-IN docs only.
   // Add Bob's native document snapshots explicitly; never assume watch exposes them.
@@ -226,14 +229,25 @@ export async function serve(
         throw new HttpError(401, "Device authorization required");
       if (req.headers["x-bob-backend"] !== state.id)
         throw new HttpError(409, "Backend identity mismatch");
+      if(path==='/v1/usage-trackers'&&req.method==='GET'){
+        res.setHeader('Cache-Control','no-store');
+        const force=url.searchParams.get('refresh')==='1';
+        const result=await usageTrackers.snapshot({force});
+        if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
+        return send(res,200,result);
+      }
       if(path==='/v1/agy-usage'&&req.method==='GET'){
         res.setHeader('Cache-Control','no-store');
-        const result=await agyUsage();
+        const result=url.searchParams.get('fast')==='1'
+          ?(await usageTrackers.snapshot({force:url.searchParams.get('refresh')==='1'})).agy.data
+          :await agyUsage();
         if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
         return send(res,200,result);
       }
       if(path==='/v1/codex-limits'&&req.method==='GET'){
-        const result=await codexLimits();
+        const result=url.searchParams.get('fast')==='1'
+          ?(await usageTrackers.snapshot({force:url.searchParams.get('refresh')==='1'})).codex.data
+          :await codexLimits();
         if(!state.authenticate(token))throw new HttpError(401,'Device authorization required');
         res.setHeader('Cache-Control','no-store');
         return send(res,200,result);
@@ -320,7 +334,9 @@ export async function serve(
           const [,id,action]=match;
           if(!action&&req.method==='PATCH'){
             const p=z.object({expectedRevision:z.number(),value:z.unknown()}).strict().parse(await body(req));fence();
-            return send(res,200,{profile:await updateAgentProfile(runtime.library,id,p.expectedRevision,p.value,runtime.models,fence)});
+            const profile=await updateAgentProfile(runtime.library,id,p.expectedRevision,p.value,runtime.models,fence);
+            void pruneUnusedAgentPhotos(h,runtime.library.id,profile.id).catch(()=>{});
+            return send(res,200,{profile});
           }
           if(action==='archive'&&req.method==='POST'){
             const p=z.object({expectedRevision:z.number(),archived:z.boolean()}).strict().parse(await body(req));fence();
@@ -468,7 +484,7 @@ export async function serve(
       if (path === "/v1/library") {
         if (req.method === "GET") {
           const library=await h.snapshot(Library,runtime.library.id,ctx),metadata=await h.snapshot(SkillMetadata,runtime.library.id,ctx);
-          return send(res,200,{...library,skills:Object.fromEntries(Object.entries(library?.skills??{}).filter(([name])=>!metadata?.skills[name]?.archived)),commands:[delegationMenuCommand,{name:'btw',description:'Ask a tool-free side question using a recent chat snapshot without interrupting the main task.'},{name:'learn',description:'Learn a reusable skill from sources or this workflow.'},{name:'refine',description:'Review this conversation to improve memory and skills.'}],archivedSkills:Object.entries(metadata?.skills??{}).filter(([,skill])=>skill.archived).map(([name])=>name)});
+          return send(res,200,{...library,skills:Object.fromEntries(Object.entries(library?.skills??{}).filter(([name])=>!metadata?.skills[name]?.archived)),commands:[delegationMenuCommand,{name:'btw',description:'Ask a tool-free side question using a recent chat snapshot without interrupting the main task.'},{name:'compact',description:'Compact the current chat context (or schedule a fresh AGY session on the next turn).'},{name:'learn',description:'Learn a reusable skill from sources or this workflow.'},{name:'new',description:'Clear active context and start fresh in this chat without deleting history.'},{name:'refine',description:'Review this conversation to improve memory and skills.'}],archivedSkills:Object.entries(metadata?.skills??{}).filter(([,skill])=>skill.archived).map(([name])=>name)});
         }
         if(req.method==='PATCH'){
           const text=z.string().max(32000),skillValue=Skill.omit({name:true});
@@ -726,6 +742,7 @@ export async function serve(
             if(doc.runtime==='agy'){
               delete doc.sessions.agy;
               doc.pendingAgyRotation={requestedAt:Date.now()};
+              delete live.compactionFailure;
               return 'agy' as const;
             }
             return 'pi' as const;
@@ -750,11 +767,14 @@ export async function serve(
           if(last?.kind!=='pi.reset'){
             await chat.reset(NEW_CHAT_CONTEXT_NOTE,ctx);
           }
-          // Retire cached external runtime sessions so OMP/AGY start clean after the reset.
+          // Retire cached external runtime sessions and stale live failures so the reset chat starts clean.
           await chat.commit(async tx=>{
             const doc=await tx.doc(ChatRuntime,id);
+            const live=await tx.doc(LiveDoc,id);
             doc.sessions={};
             delete doc.pendingAgyRotation;
+            delete live.compactionFailure;
+            delete live.runFailure;
           },ctx);
           return send(res,200,{ok:true,reset:true});
         }
@@ -956,6 +976,88 @@ export async function serve(
           const delegationCommand=await handleDelegationCommand(state,h,runtime.delegation,chat,p.text,requestId,p.requestId,p.questionId,p.attachmentIds?.length??0);
           if(delegationCommand)return send(res,200,delegationCommand);
 
+          const trimmedText=p.text.trim();
+          const appendCommandReceipt=async(tx:Tx,command:'compact',reply:string):Promise<SubmissionRecord>=>{
+            const timestamp=Date.now();
+            const user=await tx.appendEntry(id,{kind:'bob.user',data:{text:p.text,requestId:p.requestId,allowSubagents:false,command},model:[{role:'user',content:p.text,timestamp}]});
+            const answer=await tx.appendEntry(id,{kind:'pi.assistant',data:{source:'owner-command',command},model:[{role:'assistant',content:[{type:'text',text:reply}],api:'bob-command',provider:'bob',model:`${command}-command`,stopReason:'stop',timestamp,usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}}]});
+            return tx.createSubmission({conversationId:id,requestId,type:'input',status:'done',entry:user.id,answer:answer.id});
+          };
+          const newMatch=/^\/new(?:\s+([\s\S]*))?$/i.exec(trimmedText);
+          if(newMatch){
+            if((p.attachmentIds?.length??0)>0)throw new HttpError(400,'/new is text-only. Remove attachments before resetting context.');
+            if(newMatch[1]?.trim())throw new HttpError(400,'Usage: /new (takes no arguments).');
+            const record=await h.commit(tx=>tx.conversation(id),ctx);
+            if(!record||record.owner)throw new HttpError(403,'Open a main conversation to clear context');
+            if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before clearing context');
+            fence();
+            const [live,rt,inspection]=await Promise.all([h.snapshot(LiveDoc,id,ctx),h.snapshot(ChatRuntime,id,ctx),h.inspect(ctx)]);
+            const status=conversationAgentStatus(inspection,id,live);
+            if(status==='working'||status==='stopping'||rt?.activeRun?.status==='running'){
+              throw new HttpError(409,'Wait for the active turn to finish before clearing context');
+            }
+            const userStep=await chat.commit(async tx=>{
+              const prior=await tx.submissionByRequest(id,requestId);
+              if(prior)return {existing:prior};
+              const timestamp=Date.now();
+              const user=await tx.appendEntry(id,{kind:'bob.user',data:{text:p.text,requestId:p.requestId,allowSubagents:false,command:'new'},model:[{role:'user',content:p.text,timestamp}]});
+              return {user};
+            },ctx);
+            if('existing' in userStep&&userStep.existing)return send(res,200,userStep.existing);
+            await chat.reset(NEW_CHAT_CONTEXT_NOTE,ctx);
+            const resetEntry=(await chat.context(ctx)).entries.at(-1);
+            const submission=await chat.commit(async tx=>{
+              const prior=await tx.submissionByRequest(id,requestId);
+              if(prior)return prior;
+              const doc=await tx.doc(ChatRuntime,id);
+              const liveDoc=await tx.doc(LiveDoc,id);
+              doc.sessions={};
+              delete doc.pendingAgyRotation;
+              delete liveDoc.compactionFailure;
+              delete liveDoc.runFailure;
+              return tx.createSubmission({conversationId:id,requestId,type:'input',status:'done',entry:userStep.user.id,answer:(resetEntry??userStep.user).id});
+            },ctx);
+            return send(res,200,submission);
+          }
+          const compactMatch=/^\/compact(?:\s+([\s\S]*))?$/i.exec(trimmedText);
+          if(compactMatch){
+            if((p.attachmentIds?.length??0)>0)throw new HttpError(400,'/compact is text-only. Remove attachments before compacting context.');
+            const instructions=compactMatch[1]?.trim()||undefined;
+            if(instructions&&instructions.length>1000)throw new HttpError(400,'Compaction instructions must be at most 1,000 characters.');
+            const record=await h.commit(tx=>tx.conversation(id),ctx);
+            if(!record||record.owner)throw new HttpError(403,'Open a main conversation to compact context');
+            if((await h.snapshot(SessionUI,id,ctx))?.trashed)throw new HttpError(403,'Restore this conversation before compacting context');
+            fence();
+            const outcome=await chat.commit(async tx=>{
+              const prior=await tx.submissionByRequest(id,requestId);
+              if(prior)return {kind:'existing' as const,submission:prior};
+              const doc=await tx.doc(ChatRuntime,id);
+              const liveDoc=await tx.doc(LiveDoc,id);
+              if((await tx.doc(SessionUI,id)).trashed)throw new HttpError(403,'Restore this conversation before compacting context');
+              fence();
+              if(liveDoc.run||doc.activeRun?.status==='running')throw new HttpError(409,'Wait for the active turn to finish before compacting context');
+              if(doc.runtime==='omp'){
+                return {kind:'done' as const,submission:await appendCommandReceipt(tx,'compact','OMP compacts its own session automatically. Bob did not compact the Pi transcript.')};
+              }
+              if(doc.runtime==='agy'){
+                delete doc.sessions.agy;
+                doc.pendingAgyRotation={requestedAt:Date.now()};
+                delete liveDoc.compactionFailure;
+                return {kind:'done' as const,submission:await appendCommandReceipt(tx,'compact','Scheduled a fresh AGY session with a clean handoff on the next turn.')};
+              }
+              return {kind:'pi' as const};
+            },ctx);
+            if(outcome.kind==='existing'||outcome.kind==='done')return send(res,200,outcome.submission);
+            if((await h.snapshot(ChatRuntime,id,ctx))?.runtime!=='pi')throw new HttpError(409,'Conversation runtime changed; retry compacting.');
+            await chat.compact(instructions,ctx);
+            const submission=await chat.commit(async tx=>{
+              const prior=await tx.submissionByRequest(id,requestId);
+              if(prior)return prior;
+              return appendCommandReceipt(tx,'compact','Context compaction started.');
+            },ctx);
+            return send(res,200,submission);
+          }
+
           const selectedRuntime=await runtime.chatRuntime.selected(id);
           if(selectedRuntime!=='pi'){
             const record=await h.commit(tx=>tx.conversation(id),ctx);
@@ -995,6 +1097,7 @@ export async function serve(
             // must not reserve different uploads for an already-admitted input.
             const prior=await tx.submissionByRequest(id,requestId);
             if(prior)return {id:prior.id,existing:true};
+            delete (await tx.doc(LiveDoc,id)).compactionFailure;
             const attachments=p.attachmentIds?.length?await claimMessageAttachments(tx,state,id,requestId,p.attachmentIds):undefined;
             return admitOwnerInput(tx,chat,state,token,String(device.id),p.requestId,
             { type: "input", content: [p.text, clientContext(device.name), p.display ? displayContext(p.display) : ''].filter(Boolean).join('\n\n'), whenBusy: p.mode, requestId,
@@ -1088,13 +1191,27 @@ export async function serve(
           // Reattach always sends authoritative snapshot; Last-Event-ID is not a mutation retry.
           // Watch and periodic Bob-doc reads share one serialized projection line.
           // Only the latest pending native value is retained while reading/draining.
-          const delivery = createSnapshotDelivery<ConversationView>({
+          // A running ACP turn publishes activity without rebuilding the transcript.
+          // Settlement still arrives through the conversation watch.
+          let lastPresented: {activity?: string; docs: Record<string, unknown>} | undefined;
+          const delivery = createSnapshotDelivery<{kind:'watch'|'runtime'; value: ConversationView}>({
             heartbeats: url.searchParams.get('heartbeats') === '1',
             patches: url.searchParams.get('patches') === '1',
             authorized: () => !ended && !res.destroyed && !!state.authenticate(token),
-            read: async value => {
+            // A progress flush must not discard a transcript watch that has not been read yet.
+            coalesce: (pending, next) => pending.kind==='watch' && next.kind==='runtime' ? pending : next,
+            read: async offer => {
               const device = state.authenticate(token)!;
-              const view = await present(await project(value), id, String(device.id), chat);
+              if (offer.kind === 'runtime' && lastPresented) {
+                const chatRuntime = await runtime.chatRuntime.view(id);
+                const spliced = spliceRunningRuntime(lastPresented, chatRuntime);
+                if (spliced) {
+                  lastPresented = spliced;
+                  return JSON.stringify({backendId: state.id, conversationId: id, view: spliced});
+                }
+              }
+              const view = await present(await project(offer.value), id, String(device.id), chat);
+              lastPresented = view;
               return JSON.stringify({backendId: state.id, conversationId: id, view});
             },
             heartbeat: () => JSON.stringify({backendId: state.id, conversationId: id, observedAt: Date.now()}),
@@ -1117,14 +1234,14 @@ export async function serve(
             advance: publication => {
               if (publication.changes.some(change => change.type === 'document' &&
                 change.conversationId === id && change.record.kind === ChatRuntime.definition.kind)) {
-                queueMicrotask(() => delivery.offer(watch.value));
+                queueMicrotask(() => delivery.offer({kind:'runtime', value: watch.value}));
               }
             },
             end: () => {},
           });
           const timer = setInterval(() => {
             if (!state.authenticate(token)) { res.end(); return; }
-            delivery.offer(watch.value, true);
+            delivery.offer({kind:'watch', value: watch.value}, true);
           }, SNAPSHOT_REFRESH_MS);
           res.on("close", () => {
             ended = true;
@@ -1134,8 +1251,8 @@ export async function serve(
             void watch.stop();
             runtimeCommits.detach();
           });
-          delivery.offer(watch.value);
-          watch.start(async call=>{if(call.kind==='value')delivery.offer(call.value);});
+          delivery.offer({kind:'watch', value: watch.value});
+          watch.start(async call=>{if(call.kind==='value')delivery.offer({kind:'watch', value: call.value});});
           void watch.closed.then(()=>{if(!ended)res.end();});
           return;
         }
@@ -1180,6 +1297,7 @@ export async function serve(
     server,
     runtime,
     async close() {
+      usageTrackers.close();
       voiceAudio.close();
       await sessionActivity.close();
       for (const s of streams) s.end();

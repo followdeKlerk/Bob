@@ -1,6 +1,4 @@
-import {useModalTransition} from './modal-transition';
-import {useOverlayHost} from './overlay-host';
-import {MenuTheme,withMenuTheme,ChatTheme,useChatTheme} from '../menu-theme';
+import {withMenuTheme,ChatTheme,useChatTheme} from '../menu-theme';
 import {selectionHaptic} from '../haptics';
 import {useAppMotion} from '../app-motion';
 import {PersistentMotionSurface} from './motion-surface';
@@ -9,13 +7,13 @@ import {EmptyState} from './empty-state';
 import {menuButtonChrome} from '../menu-button-style';
 import React,{memo,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {Animated,Easing,View,FlatList,Pressable,StyleSheet,ActivityIndicator,Keyboard,Modal,ScrollView,useWindowDimensions,type LayoutChangeEvent,type ListViewToken} from 'react-native';
-import {ChevronDown,ArrowLeft,Pin,Plus,Ellipsis,Clock3,Check,MessagesSquare,Search,X,Archive,Compass} from 'lucide-react-native';
+import {ArrowLeft,Pin,Plus,Ellipsis,Clock3,MessagesSquare,Search,X,Archive,Compass,CornerDownRight} from 'lucide-react-native';
 import {Text,TextInput} from './app-text';
 import {themed,useTheme,useThemedValue} from '../theme';
 import {SectionActions,RoundAction,SECTION_HEADING_TOP} from './section-ui';
-import {SheetDragHandle,useSheetDrag} from './sheet-drag-handle';
 import {AgyUsageButton} from './agy-usage';
 import {CodexLimitsButton} from './codex-limits';
+import {useUsageTrackerPrefs} from '../usage-tracker-prefs';
 import {SessionActions} from './session-actions';
 import {AgentRosterActions} from './agent-roster-actions';
 import {AgentProfilesScreen} from './agent-profiles-screen';
@@ -31,14 +29,13 @@ import {buildAgentRoster,filterAgentRoster,type AgentRosterEntry} from '../agent
 // Cap work even on unusually tall viewports. Only native-reported visible rows
 // own clocks; the initial report does not require a scroll/interaction.
 const MAX_ANIMATED_SESSION_ROWS=8;
-const FILTERS=[{value:'all',text:'Active'},{value:'archived',text:'Archived'},{value:'trash',text:'Trash'}] as const;
 import type {SessionAction} from './side-drawer';
 import type {AgentSession,AgentStatus,OverviewAgent,SessionFilter} from '../use-agent-overview';
 const calendarDay=(date:Date)=>Date.UTC(date.getFullYear(),date.getMonth(),date.getDate())/86400000;
 const relativeDate=(timestamp:number)=>{const date=new Date(timestamp),now=new Date(),days=calendarDay(now)-calendarDay(date);if(days===0)return 'Today';if(days===1)return 'Yesterday';if(days>1&&days<7)return `${days} days ago`;return date.toLocaleDateString(undefined,{day:'numeric',month:'short',...(date.getFullYear()!==now.getFullYear()?{year:'numeric'}:{})});};
 const active=(status:AgentStatus)=>status==='working'||status==='stopping';
 const label=(status:AgentStatus)=>({working:'Running',stopping:'Stopping',idle:'Idle',unknown:'Status unavailable'}[status]);
-type Props={topInset?:number;agentProfiles?:Omit<AgentCarouselProps,'visible'|'bottomInset'|'newBusy'|'floating'|'showUtilityControls'|'openPanelRef'>;scopeKey?:string;menu?:React.ReactNode;updateIndicator?:React.ReactNode;agy?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};codex?:{scope:string;request:(signal:AbortSignal)=>Promise<unknown>};messageSearch?:{backendId:string;scope:string;requestHistory:CrossSessionHistoryRequest};sessions:AgentSession[];currentSessionId?:number;selected?:{parentId:number;agent:OverviewAgent;title:string};onSelect:(parentId:number,id:number)=>void;onOpenSession:(id:number)=>void;onBack:()=>void;status:string;children:React.ReactNode|((clearance:number)=>React.ReactNode);visible?:boolean;bottomInset?:number;history?:boolean;onHistoryChange:(value:boolean)=>void;workstation?:string;loading?:boolean;hydrating?:boolean;error?:string;onRetry?:()=>void;hasMore?:boolean;onLoadMore?:()=>void;onNew?:()=>void;newBusy?:boolean;onSchedules?:()=>void;onProfiles?:()=>void;onOpenPalette?:(initialQuery?:string)=>void;filter?:SessionFilter;onFilterChange?:(filter:SessionFilter)=>void;onSessionAction?:(id:string,action:SessionAction,title?:string)=>Promise<void>};
+type Props={topInset?:number;agentProfiles?:Omit<AgentCarouselProps,'visible'|'bottomInset'|'newBusy'|'floating'|'showUtilityControls'|'openPanelRef'>;scopeKey?:string;menu?:React.ReactNode;updateIndicator?:React.ReactNode;agy?:{scope:string;autoHideMissing?:boolean;request:(signal:AbortSignal)=>Promise<unknown>};codex?:{scope:string;autoHideMissing?:boolean;request:(signal:AbortSignal)=>Promise<unknown>};messageSearch?:{backendId:string;scope:string;requestHistory:CrossSessionHistoryRequest};sessions:AgentSession[];currentSessionId?:number;hasUnreadReply?:(conversationId:number|undefined,replyUpdatedAt:number|undefined)=>boolean;selected?:{parentId:number;agent:OverviewAgent;title:string};onSelect:(parentId:number,id:number)=>void;onOpenSession:(id:number)=>void;onBack:()=>void;status:string;children:React.ReactNode|((clearance:number)=>React.ReactNode);visible?:boolean;bottomInset?:number;history?:boolean;onHistoryChange:(value:boolean)=>void;workstation?:string;loading?:boolean;hydrating?:boolean;error?:string;onRetry?:()=>void;hasMore?:boolean;onLoadMore?:()=>void;onNew?:()=>void;newBusy?:boolean;onSchedules?:()=>void;onProfiles?:()=>void;onOpenPalette?:(initialQuery?:string)=>void;filter?:SessionFilter;onFilterChange?:(filter:SessionFilter)=>void;onSessionAction?:(id:string,action:SessionAction,title?:string)=>Promise<void>};
 
 function RunningSessionRing({animate,id,size=42}:{animate:boolean;id:number|string;size?:number}){
  const s=useThemedValue(sTheme),motion=useAppMotion();
@@ -53,10 +50,57 @@ function RunningSessionRing({animate,id,size=42}:{animate:boolean;id:number|stri
  return <Animated.View testID={`session-running-ring-${id}`} pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={[s.runningRing,{width:size,height:size,borderRadius:size/2},animate&&motion&&{transform:[{rotate:turn.interpolate({inputRange:[0,1],outputRange:['0deg','360deg']})}]}]}/>;
 }
 
+const PinnedAgentTile=memo(function PinnedAgentTile({
+ entry,
+ current,
+ unread,
+ animate,
+ starting,
+ disabled,
+ hasActions,
+ onPress,
+ onOpenActions,
+}:{
+ entry:AgentRosterEntry;
+ current:boolean;
+ unread:boolean;
+ animate:boolean;
+ starting:boolean;
+ disabled:boolean;
+ hasActions:boolean;
+ onPress:(entry:AgentRosterEntry)=>void;
+ onOpenActions:(entry:AgentRosterEntry)=>void;
+}){
+ const s=useThemedValue(sTheme),{colors}=useTheme();
+ const actionHint=entry.primarySession
+  ?`Pinned. Opens ${entry.name} chat. ${label(entry.status)}.${unread?' New reply.':''}${hasActions?' Long press for agent controls.':''}`
+  :`Pinned. Starts a chat with ${entry.name}.${hasActions?' Long press for agent controls.':''}`;
+ return <Pressable
+  testID={`pinned-agent-${entry.key}`}
+  accessibilityRole="button"
+  accessibilityLabel={entry.primarySession?`Open chat with ${entry.name}`:`Start chat with ${entry.name}`}
+  accessibilityState={{selected:current,disabled,busy:starting}}
+  accessibilityHint={actionHint}
+  disabled={disabled}
+  onPress={()=>{selectionHaptic();onPress(entry);}}
+  onLongPress={hasActions?()=>{Keyboard.dismiss();onOpenActions(entry);}:undefined}
+  style={[s.pinnedTile,disabled&&{opacity:0.55}]}
+ >
+  <View testID={`pinned-agent-avatar-${entry.key}`} style={s.pinnedAvatar}>
+   <AgentAvatar photo={entry.photo} mascot={entry.mascot} mascotState={mascotStateFromPhase(entry.status)} animateMascot={animate} bob={entry.builtin} size={52}/>
+   {entry.status==='working'&&entry.primarySession&&<RunningSessionRing animate={animate} id={entry.primarySession.conversationId} size={58}/>}
+   {unread&&<View testID={`pinned-agent-unread-${entry.key}`} accessible={false} style={s.pinnedUnreadDot}/>}
+   {starting&&<View style={s.pinnedStartingBadge}><ActivityIndicator size="small" color={colors.accent}/></View>}
+  </View>
+  <Text typography="ui" numberOfLines={1} style={[s.pinnedName,current&&s.currentTitle]}>{entry.name}</Text>
+ </Pressable>;
+});
+
 const AgentRosterRow=memo(function AgentRosterRow({
  entry,
  index,
  current,
+ unread,
  animate,
  starting,
  disabled,
@@ -69,6 +113,7 @@ const AgentRosterRow=memo(function AgentRosterRow({
  entry:AgentRosterEntry;
  index:number;
  current:boolean;
+ unread:boolean;
  animate:boolean;
  starting:boolean;
  disabled:boolean;
@@ -82,7 +127,7 @@ const AgentRosterRow=memo(function AgentRosterRow({
  const date=entry.updatedAt?<Text testID={`agent-date-${entry.key}`} typography="ui" style={s.date}>{relativeDate(entry.updatedAt)}</Text>:null;
  const hasMetadata=entry.activeHelpers>0||entry.readOnly||(stackDate&&!!date);
  const actionHint=entry.primarySession
-  ?`Opens ${entry.name} chat. ${label(entry.status)}.${entry.activeHelpers?` ${entry.activeHelpers} active ${entry.activeHelpers===1?'helper':'helpers'}.`:''}${hasActions?' Long press for agent controls.':''}`
+  ?`Opens ${entry.name} chat. ${label(entry.status)}.${unread?' New reply.':''}${entry.activeHelpers?` ${entry.activeHelpers} active ${entry.activeHelpers===1?'helper':'helpers'}.`:''}${hasActions?' Long press for agent controls.':''}`
   :`Starts a chat with ${entry.name}.${hasActions?' Long press for agent controls.':''}`;
  return <View testID={`agent-row-${entry.key}`} style={s.session}>
   {index>0&&<View accessible={false} style={s.rosterDivider}/>}
@@ -109,7 +154,11 @@ const AgentRosterRow=memo(function AgentRosterRow({
        {entry.pinned&&<Pin accessibilityLabel="Pinned chat" size={14} color={colors.accent} style={s.pinIcon}/>}
        {!stackDate&&date}
       </View>
-      {!!entry.subtitle&&<Text testID={`agent-subtitle-${entry.key}`} typography="ui" style={s.rosterSubtitle} numberOfLines={1}>{entry.subtitle}</Text>}
+      {!!entry.subtitle&&<View style={s.subtitleRow}>
+       {entry.hasReply&&<CornerDownRight testID={`agent-reply-icon-${entry.key}`} accessible={false} size={13} color={unread?colors.accent:colors.muted} style={s.replyIcon}/>}
+       <Text testID={`agent-subtitle-${entry.key}`} typography="ui" style={[s.rosterSubtitle,unread&&s.rosterSubtitleUnread]} numberOfLines={1}>{entry.subtitle}</Text>
+       {unread&&<View testID={`agent-unread-${entry.key}`} accessible={false} style={s.unreadDot}/>}
+      </View>}
       {hasMetadata&&<View testID={`agent-metadata-${entry.key}`} style={s.metadata}>
        {entry.activeHelpers>0&&<Text typography="ui" style={s.context}>{`${entry.activeHelpers} ${entry.activeHelpers===1?'helper':'helpers'} active`}</Text>}
        {entry.readOnly&&<Text typography="ui" style={s.context}>Read only</Text>}
@@ -146,7 +195,7 @@ const rosterKeyExtractor=(entry:AgentRosterEntry)=>entry.key;
 
 /** Agent-first singular chat roster in Active mode; session history list in
  * Archived/Trash filters or when profile management is unavailable. */
-function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',menu,updateIndicator,codex,agy,messageSearch,workstation,sessions,currentSessionId,selected,onOpenSession,onBack,children,visible=true,bottomInset=0,loading=false,hydrating=false,error,onRetry,hasMore,onLoadMore,newBusy=false,onSchedules,onOpenPalette,filter='all',onFilterChange,onSessionAction}:Props){
+function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',menu,updateIndicator,codex,agy,messageSearch,workstation,sessions,currentSessionId,hasUnreadReply,selected,onOpenSession,onBack,children,visible=true,bottomInset=0,loading=false,hydrating=false,error,onRetry,hasMore,onLoadMore,newBusy=false,onSchedules,onOpenPalette,filter='all',onFilterChange,onSessionAction}:Props){
  const s=useThemedValue(sTheme),{colors}=useTheme(),chatTheme=useChatTheme();
  const {width,height:windowHeight,fontScale}=useWindowDimensions(),stackDate=width<380||fontScale>=1.25;
  const rosterMode=!!agentProfiles&&filter==='all';
@@ -166,21 +215,16 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
  const profilePanelCloseRef=useRef<(()=>void)|undefined>(undefined);
  const [actionSession,setActionSession]=useState<AgentSession>();
  const [actionEntry,setActionEntry]=useState<AgentRosterEntry>();
- const [filterOpen,setFilterOpen]=useState(false);
  const [messageSearchOpen,setMessageSearchOpen]=useState(false),[messageSearchQuery,setMessageSearchQuery]=useState(''),[messageSearchLaunchToken,setMessageSearchLaunchToken]=useState(0);
- const filterTransition=useModalTransition(visible&&filterOpen&&!!onFilterChange,visible);
- const filterDrag=useSheetDrag(()=>setFilterOpen(false),visible&&filterOpen&&!!onFilterChange);
  useEffect(()=>{
   if(!visible){
    setActionSession(undefined);
    setActionEntry(undefined);
    setProfilePanel(undefined);
-   setFilterOpen(false);
    setMessageSearchOpen(false);
   }
-  if(selected||!onFilterChange)setFilterOpen(false);
   if(selected||!messageSearch)setMessageSearchOpen(false);
- },[visible,selected,onFilterChange,messageSearch]);
+ },[visible,selected,messageSearch]);
  useEffect(()=>{setMessageSearchOpen(false);},[messageSearch?.scope]);
  useEffect(()=>{
   setActionSession(undefined);
@@ -241,6 +285,15 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
   ()=>rosterMode?filterAgentRoster(allRosterEntries,query):[],
   [rosterMode,allRosterEntries,query],
  );
+ const showPinnedStrip=rosterMode&&!query.trim();
+ const pinnedRosterEntries=useMemo(
+  ()=>showPinnedStrip?rosterRows.filter(entry=>entry.pinned):[],
+  [showPinnedStrip,rosterRows],
+ );
+ const listRosterRows=useMemo(
+  ()=>showPinnedStrip&&pinnedRosterEntries.length?rosterRows.filter(entry=>!entry.pinned):rosterRows,
+  [showPinnedStrip,pinnedRosterEntries.length,rosterRows],
+ );
 
  const [viewableKeys,setViewableKeys]=useState<string[]>([]);
  const onViewableItemsChanged=useRef(({viewableItems}:{viewableItems:ListViewToken[]})=>{
@@ -251,9 +304,9 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
   setViewableKeys(previous=>previous.length===keys.length&&previous.every((k,index)=>k===keys[index])?previous:keys);
  }).current;
  const viewabilityConfig=useRef({itemVisiblePercentThreshold:1,waitForInteraction:false,minimumViewTime:0}).current;
- const animateRows=visible&&!selected&&!actionSession&&!actionEntry&&!profilePanel&&!filterTransition.mounted&&!messageSearchOpen;
+ const animateRows=visible&&!selected&&!actionSession&&!actionEntry&&!profilePanel&&!messageSearchOpen;
  // FlatList is pure: the first native viewability report must repaint its rows.
- const rowState=useMemo(()=>({currentSessionId,viewableKeys,animateRows,startingId,profilesBusy,newBusy}),[currentSessionId,viewableKeys,animateRows,startingId,profilesBusy,newBusy]);
+ const rowState=useMemo(()=>({currentSessionId,viewableKeys,animateRows,startingId,profilesBusy,newBusy,hasUnreadReply}),[currentSessionId,viewableKeys,animateRows,startingId,profilesBusy,newBusy,hasUnreadReply]);
  const viewableSet=useMemo(()=>new Set(viewableKeys),[viewableKeys]);
 
  const openSessionRef=useRef(onOpenSession);openSessionRef.current=onOpenSession;
@@ -288,11 +341,13 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
 
  const renderRosterItem=useCallback(({item:entry,index}:{item:AgentRosterEntry;index:number})=>{
   const isCurrent=currentSessionId!==undefined&&(entry.primarySession?.conversationId===currentSessionId||entry.otherSessions.some(s=>s.conversationId===currentSessionId));
+  const isUnread=!!hasUnreadReply?.(entry.primarySession?.conversationId,entry.replyUpdatedAt);
   const hasEntryActions=entry.editable||!entry.archivedProfile||(!!entry.primarySession&&hasSessionAction)||entry.otherSessions.length>0;
   return <AgentRosterRow
    entry={entry}
    index={index}
    current={isCurrent}
+   unread={isUnread}
    animate={animateRows&&viewableSet.has(entry.key)}
    starting={startingId===entry.key||(entry.builtin&&newBusy&&!entry.primarySession)}
    disabled={actionDisabled&&!entry.primarySession}
@@ -302,29 +357,23 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
    onPress={handleRosterPress}
    onOpenActions={setActionEntry}
   />;
- },[currentSessionId,animateRows,viewableSet,startingId,newBusy,actionDisabled,scopeKey,stackDate,hasSessionAction,handleRosterPress]);
+ },[currentSessionId,hasUnreadReply,animateRows,viewableSet,startingId,newBusy,actionDisabled,scopeKey,stackDate,hasSessionAction,handleRosterPress]);
 
  const renderSessionItem=useCallback(({item:session,index}:{item:AgentSession;index:number})=>(
   <AgentSessionRow session={session} index={index} current={currentSessionId===session.conversationId} animate={animateRows&&viewableSet.has(String(session.conversationId))} scopeKey={scopeKey} stackDate={stackDate} hasSessionAction={hasSessionAction} onOpenSession={handleOpenSession} onOpenActions={setActionSession}/>
  ),[currentSessionId,animateRows,viewableSet,scopeKey,stackDate,hasSessionAction,handleOpenSession]);
 
  const action=(name:string,text:string,onPress:()=>void,disabled=false,primary=false)=><Pressable accessibilityRole="button" accessibilityLabel={name} accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[s.action,primary&&s.primary,disabled&&{opacity:.45}]}>{primary&&<Plus size={19} color={colors.onAccent}/>}<Text typography="ui" style={[s.actionText,primary&&s.primaryText]}>{text}</Text></Pressable>;
- const filterOverlay=onFilterChange?<MenuTheme><SafeAreaView pointerEvents={filterOpen?'auto':'none'} accessibilityElementsHidden={!filterOpen} importantForAccessibility={filterOpen?'auto':'no-hide-descendants'} style={s.filterOverlay}><Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000055'},filterTransition.backdrop]}/><Pressable accessibilityRole="button" accessibilityLabel="Dismiss session filters" onPress={()=>setFilterOpen(false)} style={StyleSheet.absoluteFill}/>
-    <Animated.View testID="session-filter-picker" accessibilityViewIsModal onAccessibilityEscape={()=>setFilterOpen(false)} style={[s.filterSheet,filterTransition.panel,filterDrag.dragStyle]}>
-     <SheetDragHandle panHandlers={filterDrag.panHandlers}/>
-     <ScrollView style={s.filterScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={s.filterOptions}><Text typography="ui" accessibilityRole="header" style={s.filterTitle}>Show chats</Text>
-      {FILTERS.map(option=><Pressable key={option.value} accessibilityRole="radio" accessibilityLabel={option.text} accessibilityState={{checked:filter===option.value}} accessibilityHint={option.value==='all'?'One active chat per agent':undefined} onPress={()=>{setFilterOpen(false);onFilterChange(option.value);}} style={s.filterOption}><Text typography="ui" style={s.filterOptionText}>{option.text}</Text>{filter===option.value&&<Check size={20} color={colors.foreground}/>}</Pressable>)}
-     </ScrollView><SectionActions leading={<RoundAction label="Close session filters" icon={ArrowLeft} onPress={()=>setFilterOpen(false)}/>}/>
-    </Animated.View>
-   </SafeAreaView></MenuTheme>:null;
  const hydratingEmpty=hydrating&&!sessions.length&&(!rosterMode||!profiles.length);
+ const {prefs:trackerPrefs}=useUsageTrackerPrefs();
+ const showCodex=trackerPrefs.enabled&&!trackerPrefs.hideCodex&&!!codex;
+ const showAgy=trackerPrefs.enabled&&!trackerPrefs.hideAgy&&!!agy;
  const summary=<View testID="sessions-status-controls" pointerEvents="box-none" style={s.statusControls}>
   {!rosterMode&&<Text testID="sessions-count" typography="ui" accessibilityLiveRegion="polite" style={s.count}>{hydratingEmpty?' ':sessionRows.length}{hydratingEmpty?'':' '}{hydratingEmpty?'':sessionRows.length===1?'session':'sessions'}</Text>}
   <View pointerEvents="box-none" style={s.topRightControls}>
-   {visible&&(codex||agy)&&<View testID="sessions-quota-controls" pointerEvents="box-none" style={s.quotaControls}>{codex&&<CodexLimitsButton key={codex.scope} scope={codex.scope} workstation={workstation} request={codex.request}/>}{agy&&<AgyUsageButton scope={agy.scope} workstation={workstation} request={agy.request}/>}</View>}
+   {visible&&(showCodex||showAgy)&&<View testID="sessions-quota-controls" pointerEvents="box-none" style={s.quotaControls}>{showCodex&&<CodexLimitsButton key={codex.scope} scope={codex.scope} workstation={workstation} autoHideMissing={codex.autoHideMissing??trackerPrefs.autoHideMissing} request={codex.request}/>}{showAgy&&<AgyUsageButton scope={agy.scope} workstation={workstation} autoHideMissing={agy.autoHideMissing??trackerPrefs.autoHideMissing} request={agy.request}/>}</View>}
   </View>
  </View>;
- const hostedFilter=useOverlayHost(visible&&filterOpen&&!!onFilterChange,filterTransition.mounted&&visible&&!!onFilterChange,filterOverlay,()=>{if(filterOpen)setFilterOpen(false);});
 
  const listHeader=(!hydratingEmpty&&((!sessions.length&&(error||loading))||(rosterMode&&!!profilesError)))
   ?<View style={s.listHeading}>
@@ -334,8 +383,35 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
   </View>
   :undefined;
 
+ const pinnedHeader=pinnedRosterEntries.length>0
+  ?<View testID="pinned-agents-strip" style={s.pinnedStrip}>
+   <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={s.pinnedStripContent}>
+    {pinnedRosterEntries.map((entry,idx)=>{
+     const isCurrent=currentSessionId!==undefined&&(entry.primarySession?.conversationId===currentSessionId||entry.otherSessions.some(item=>item.conversationId===currentSessionId));
+     const isUnread=!!hasUnreadReply?.(entry.primarySession?.conversationId,entry.replyUpdatedAt);
+     const hasEntryActions=entry.editable||!entry.archivedProfile||(!!entry.primarySession&&hasSessionAction)||entry.otherSessions.length>0;
+     return <PinnedAgentTile
+      key={entry.key}
+      entry={entry}
+      current={isCurrent}
+      unread={isUnread}
+      animate={animateRows&&idx<MAX_ANIMATED_SESSION_ROWS}
+      starting={startingId===entry.key||(entry.builtin&&newBusy&&!entry.primarySession)}
+      disabled={actionDisabled&&!entry.primarySession}
+      hasActions={hasEntryActions}
+      onPress={handleRosterPress}
+      onOpenActions={setActionEntry}
+     />;
+    })}
+   </ScrollView>
+   {listRosterRows.length>0&&<View accessible={false} style={s.pinnedDivider}/>}
+  </View>
+  :null;
+
+ const rosterListHeader=listHeader||pinnedHeader?<View>{listHeader}{pinnedHeader}</View>:undefined;
+
  return <PersistentMotionSurface active={visible} testID="agents-screen" pointerEvents={visible?'auto':'none'} accessibilityElementsHidden={!visible} importantForAccessibility={visible?'auto':'no-hide-descendants'} style={[s.screen,{opacity:visible?1:0,bottom:bottomInset}]}>
-  <View testID="agent-screen-content" onLayout={measureHost} style={s.body} accessibilityElementsHidden={!!actionSession||!!actionEntry||!!profilePanel||filterOpen||messageSearchOpen} importantForAccessibility={actionSession||actionEntry||profilePanel||filterOpen||messageSearchOpen?'no-hide-descendants':'auto'}>
+  <View testID="agent-screen-content" onLayout={measureHost} style={s.body} accessibilityElementsHidden={!!actionSession||!!actionEntry||!!profilePanel||messageSearchOpen} importantForAccessibility={actionSession||actionEntry||profilePanel||messageSearchOpen?'no-hide-descendants':'auto'}>
    <View testID="sessions-top-chrome" pointerEvents="box-none" style={!selected?[s.topChrome,compact&&{maxHeight:shelfCap}]:undefined}>
    <ScrollView ref={topScroll} testID="sessions-top-chrome-scroll" pointerEvents={compact?'auto':'box-none'} onLayout={event=>alignShelf(event,'top')} scrollEnabled={compact} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={compact} onContentSizeChange={measureTop} style={[s.chromeScroll,compact&&{maxHeight:shelfCap}]} contentContainerStyle={s.chromeContent}>
    {selected?<View testID="sessions-heading" pointerEvents="box-none" style={s.heading}><Text typography="ui" accessibilityRole="header" style={s.headingText}>{selected.agent.name}</Text><Text typography="ui" style={s.context}>{`${selected.title} · View only`}</Text></View>:<View testID="sessions-heading" pointerEvents="box-none" style={[s.listHeadingRow,{paddingTop:topInset+10}]}>{summary}</View>}
@@ -350,7 +426,7 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
      <View testID="sessions-scroll-region" style={s.body}>
      {rosterMode?<FlatList
       testID="session-list"
-      data={rosterRows}
+      data={listRosterRows}
       extraData={rowState}
       onViewableItemsChanged={onViewableItemsChanged}
       viewabilityConfig={viewabilityConfig}
@@ -359,8 +435,8 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
       keyboardDismissMode="on-drag"
       style={s.body}
       contentContainerStyle={[s.list,{paddingTop:topClearance+12,paddingBottom:bottomClearance+24}]}
-      ListHeaderComponent={listHeader}
-      ListEmptyComponent={hydratingEmpty?undefined:<EmptyState icon={MessagesSquare} title={loading?'Loading agents…':error?'Agents could not be loaded':query?'No matching agents':'No agents yet'} description={error?'Check your connection and try Retry.':loading?'Fetching this list…':query?'Try another agent name or recent topic.':'Create an agent or start a chat with Bob.'}/>}
+      ListHeaderComponent={rosterListHeader}
+      ListEmptyComponent={hydratingEmpty||pinnedRosterEntries.length>0?undefined:<EmptyState icon={MessagesSquare} title={loading?'Loading agents…':error?'Agents could not be loaded':query?'No matching agents':'No agents yet'} description={error?'Check your connection and try Retry.':loading?'Fetching this list…':query?'Try another agent name or recent topic.':'Create an agent or start a chat with Bob.'}/>}
       renderItem={renderRosterItem}
      />:<FlatList
       testID="session-list"
@@ -387,15 +463,27 @@ function AgentsScreenContent({topInset=0,agentProfiles,scopeKey='standalone',men
    <View testID="sessions-bottom-bar" pointerEvents="box-none" style={[s.bottomBar,selected&&{backgroundColor:colors.background}]}>
     {visible&&!selected&&updateIndicator&&<View testID="sessions-build-status" pointerEvents="box-none" style={s.buildStatus}>{updateIndicator}</View>}
     <View testID="sessions-action-dock" pointerEvents={selected?'box-none':'auto'} style={!selected?s.dock:undefined}>
-    <SectionActions overlay={!selected} compact={!selected} menu={menu} leading={selected?<RoundAction label="Back to agent list" icon={ArrowLeft} onPress={onBack}/>:onFilterChange?<Pressable accessibilityRole="button" accessibilityLabel={`Session filter: ${FILTERS.find(option=>option.value===filter)?.text??'Active'}`} accessibilityHint="Choose Active, Archived or Trash" accessibilityState={{expanded:filterOpen}} onPress={()=>{Keyboard.dismiss();setFilterOpen(true);}} style={s.filterTrigger}><Text typography="ui" style={s.filterText}>{FILTERS.find(option=>option.value===filter)?.text??'Active'}</Text><ChevronDown size={16} color={colors.muted}/></Pressable>:undefined}>
-    {!selected&&<Pressable accessibilityRole="button" accessibilityLabel="Open session search" accessibilityHint={rosterMode?'Show search for agents and chats':'Show search for loaded session titles, IDs and owners'} accessibilityState={{expanded:searchOpen}} onPress={()=>{if(searchOpen)searchInput.current?.focus();else setSearchOpen(true);}} style={s.utility}><Search size={20} color={colors.foreground}/></Pressable>}
-    {!selected&&onSchedules&&<Pressable accessibilityRole="button" accessibilityLabel="Schedules" onPress={onSchedules} style={s.utilityCompact}><Clock3 size={20} color={colors.foreground}/></Pressable>}
-    {!selected&&agentProfiles&&<Pressable accessibilityRole="button" accessibilityLabel="Create agent" disabled={actionDisabled} onPress={()=>openProfilePanel('create')} style={[s.utilityCompact,actionDisabled&&{opacity:.5}]}><Plus size={20} color={colors.foreground}/></Pressable>}
-    {!selected&&agentProfiles&&<Pressable accessibilityRole="button" accessibilityLabel="Archived agents" disabled={actionDisabled} onPress={()=>openProfilePanel('archived')} style={[s.utilityCompact,actionDisabled&&{opacity:.5}]}><Archive size={18} color={colors.muted}/></Pressable>}
-   </SectionActions></View></View>
+    {selected?<SectionActions overlay={false} compact={false} menu={menu} leading={<RoundAction label="Back to agent list" icon={ArrowLeft} onPress={onBack}/>}/>:<View testID="section-footer" style={s.dockRow}>
+     <Pressable accessibilityRole="button" accessibilityLabel="Open session search" accessibilityHint={rosterMode?'Show search for agents and chats':'Show search for loaded session titles, IDs and owners'} accessibilityState={{expanded:searchOpen}} onPress={()=>{if(searchOpen)searchInput.current?.focus();else setSearchOpen(true);}} style={s.dockAction}>
+      <Search size={20} color={colors.foreground}/>
+      <Text typography="ui" accessible={false} numberOfLines={1} style={s.dockLabel}>Search</Text>
+     </Pressable>
+     {onSchedules&&<Pressable accessibilityRole="button" accessibilityLabel="Schedules" onPress={onSchedules} style={s.dockAction}>
+      <Clock3 size={20} color={colors.foreground}/>
+      <Text typography="ui" accessible={false} numberOfLines={1} style={s.dockLabel}>Schedules</Text>
+     </Pressable>}
+     {agentProfiles&&<Pressable accessibilityRole="button" accessibilityLabel="Create agent" disabled={actionDisabled} onPress={()=>openProfilePanel('create')} style={[s.dockAction,actionDisabled&&{opacity:.5}]}>
+      <Plus size={20} color={colors.foreground}/>
+      <Text typography="ui" accessible={false} numberOfLines={1} style={s.dockLabel}>New</Text>
+     </Pressable>}
+     {agentProfiles&&<Pressable accessibilityRole="button" accessibilityLabel="Archived agents" disabled={actionDisabled} onPress={()=>openProfilePanel('archived')} style={[s.dockAction,actionDisabled&&{opacity:.5}]}>
+      <Archive size={19} color={colors.foreground}/>
+      <Text typography="ui" accessible={false} numberOfLines={1} style={s.dockLabel}>Archived</Text>
+     </Pressable>}
+     {!!menu&&<View testID="section-footer-menu" style={s.dockMenuSlot}>{menu}</View>}
+    </View>}</View></View>
    </ScrollView></View>
   </View>
-  {!hostedFilter&&visible&&filterOpen&&onFilterChange&&<Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={()=>setFilterOpen(false)}>{filterOverlay}</Modal>}
   {messageSearch&&<CrossSessionSearchSheet open={visible&&!selected&&messageSearchOpen} backendId={messageSearch.backendId} scope={messageSearch.scope} filter={filter} workstation={workstation} sessions={sessions} hasMoreSessions={!!hasMore} initialQuery={messageSearchQuery} launchToken={messageSearchLaunchToken} requestHistory={messageSearch.requestHistory} onOpenSession={handleOpenSession} onClose={()=>setMessageSearchOpen(false)}/>}
   {visible&&actionSession&&onSessionAction&&<SessionActions key={actionSession.conversationId} scopeKey={scopeKey} session={actionSession} onClose={()=>setActionSession(undefined)} onAction={onSessionAction}/>}
   {visible&&actionEntry&&<AgentRosterActions
@@ -435,11 +523,14 @@ const sTheme=themed(({colors,shadows})=>StyleSheet.create({
  topChrome:{position:'absolute',top:0,left:0,right:0,zIndex:1},bottomChrome:{position:'absolute',bottom:0,left:0,right:0,zIndex:2},
  screen:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background,zIndex:25},body:{flex:1,minHeight:0},
  heading:{paddingHorizontal:16,paddingTop:SECTION_HEADING_TOP,paddingBottom:8},listHeadingRow:{paddingHorizontal:16,paddingBottom:6,flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:8},statusControls:{flex:1,flexDirection:'row',flexWrap:'wrap',maxWidth:'100%',alignItems:'center',justifyContent:'space-between',flexShrink:1,columnGap:12,rowGap:6},topRightControls:{flexDirection:'row',flexWrap:'wrap',maxWidth:'100%',alignItems:'center',gap:8,marginLeft:'auto'},count:{color:colors.muted,fontSize:13,lineHeight:20,fontWeight:'500',paddingVertical:8},quotaControls:{flexDirection:'row',flexWrap:'wrap',maxWidth:'100%',alignItems:'center',gap:8},searchHandoff:{minHeight:48,paddingHorizontal:12,paddingVertical:10,borderRadius:12,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border,flexDirection:'row',alignItems:'center',gap:8},searchHandoffText:{color:colors.foreground,fontSize:14,lineHeight:20,flex:1,flexShrink:1},headingText:{flexShrink:1,color:colors.foreground,fontSize:26,lineHeight:34,fontWeight:'600'},context:{color:colors.muted,fontSize:13,lineHeight:20},tools:{paddingHorizontal:16,gap:8,paddingBottom:8},
- utility:{width:48,height:48,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},utilityCompact:{width:42,height:48,minWidth:42,minHeight:48,alignItems:'center',justifyContent:'center'},filterTrigger:{minHeight:48,minWidth:48,maxWidth:'100%',flexDirection:'row',alignItems:'center',gap:4,paddingHorizontal:6},filterText:{color:colors.foreground,fontSize:14,lineHeight:22,flexShrink:1},
- filterOverlay:{flex:1,justifyContent:'flex-end'},filterSheet:{maxHeight:'80%',flexShrink:1,backgroundColor:colors.background,borderTopLeftRadius:16,borderTopRightRadius:16},filterScroll:{flexGrow:0,flexShrink:1,minHeight:0},filterOptions:{padding:16,gap:4},filterTitle:{fontSize:16,lineHeight:24,fontWeight:'600',color:colors.foreground,paddingBottom:8},filterOption:{minHeight:48,paddingVertical:12,paddingHorizontal:8,flexDirection:'row',alignItems:'center',gap:12},filterOptionText:{flex:1,fontSize:16,lineHeight:24,color:colors.foreground},
+ utility:{width:48,height:48,minWidth:48,minHeight:48,alignItems:'center',justifyContent:'center'},
+ dockRow:{flexDirection:'row',alignItems:'stretch',justifyContent:'space-evenly',paddingHorizontal:6,paddingVertical:4},
+ dockAction:{flex:1,minWidth:48,minHeight:54,paddingHorizontal:2,paddingVertical:6,alignItems:'center',justifyContent:'center',gap:3},
+ dockMenuSlot:{flex:1,minWidth:48,minHeight:54,alignItems:'center',justifyContent:'center'},
+ dockLabel:{color:colors.muted,fontSize:11,lineHeight:14,fontWeight:'500',textAlign:'center'},
  list:{paddingHorizontal:16,paddingTop:12,paddingBottom:24},listHeading:{paddingTop:4,paddingBottom:8,gap:8},
  session:{position:'relative'},rowDivider:{height:StyleSheet.hairlineWidth,backgroundColor:`${colors.border}44`,marginLeft:48},rosterDivider:{height:StyleSheet.hairlineWidth,backgroundColor:`${colors.border}44`,marginLeft:56},rootRow:{flexDirection:'row'},
- rootContent:{flexDirection:'row',alignItems:'flex-start',gap:12},rosterContent:{flexDirection:'row',alignItems:'center',gap:14},avatar:{width:36,height:36,marginTop:2,justifyContent:'center',alignItems:'center'},rosterAvatar:{width:42,height:42,justifyContent:'center',alignItems:'center'},startingBadge:{position:'absolute',top:0,left:0,right:0,bottom:0,borderRadius:21,backgroundColor:`${colors.background}bb`,alignItems:'center',justifyContent:'center'},runningRing:{position:'absolute',top:-3,left:-3,borderWidth:2,borderColor:colors.border,borderTopColor:colors.accent,borderRightColor:colors.accent},currentTitle:{color:colors.accent},rootDetails:{flex:1,minWidth:0,gap:3},date:{color:colors.muted,fontSize:12,lineHeight:20,paddingTop:1,flexShrink:0},pinIcon:{marginTop:4,flexShrink:0},support:{color:colors.muted,fontSize:12,lineHeight:18},rosterSubtitle:{color:colors.muted,fontSize:14,lineHeight:20},rootLink:{flex:1,minWidth:0,minHeight:56,paddingVertical:9,justifyContent:'flex-start'},rosterLink:{flex:1,minWidth:0,minHeight:64,paddingVertical:10,justifyContent:'center'},titleLine:{flexDirection:'row',alignItems:'center',gap:8},sessionTitle:{flex:1,minWidth:0,fontSize:16,lineHeight:22,fontWeight:'600',color:colors.foreground},metadata:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8},state:{flexDirection:'row',alignItems:'center',flexShrink:1,minWidth:0,gap:5},dot:{width:6,height:6,borderRadius:3,flexShrink:0},statusText:{fontSize:12,lineHeight:18,color:colors.muted,flexShrink:1},overflow:{width:48,minWidth:48,minHeight:48,paddingTop:11,alignSelf:'flex-start',alignItems:'center',justifyContent:'flex-start'},rosterOverflow:{width:48,minWidth:48,minHeight:64,alignSelf:'center',alignItems:'center',justifyContent:'center'},
+ rootContent:{flexDirection:'row',alignItems:'flex-start',gap:12},rosterContent:{flexDirection:'row',alignItems:'center',gap:14},avatar:{width:36,height:36,marginTop:2,justifyContent:'center',alignItems:'center'},rosterAvatar:{width:42,height:42,justifyContent:'center',alignItems:'center'},startingBadge:{position:'absolute',top:0,left:0,right:0,bottom:0,borderRadius:21,backgroundColor:`${colors.background}bb`,alignItems:'center',justifyContent:'center'},runningRing:{position:'absolute',top:-3,left:-3,borderWidth:2,borderColor:colors.border,borderTopColor:colors.accent,borderRightColor:colors.accent},currentTitle:{color:colors.accent},rootDetails:{flex:1,minWidth:0,gap:3},date:{color:colors.muted,fontSize:12,lineHeight:20,paddingTop:1,flexShrink:0},pinIcon:{marginTop:4,flexShrink:0},support:{color:colors.muted,fontSize:12,lineHeight:18},subtitleRow:{flexDirection:'row',alignItems:'center',gap:5,minWidth:0},replyIcon:{flexShrink:0},rosterSubtitle:{flex:1,minWidth:0,color:colors.muted,fontSize:14,lineHeight:20},rosterSubtitleUnread:{color:colors.foreground,fontWeight:'500'},unreadDot:{width:8,height:8,borderRadius:4,backgroundColor:colors.accent,flexShrink:0},pinnedStrip:{paddingBottom:6},pinnedStripContent:{flexDirection:'row',alignItems:'flex-start',gap:14,paddingVertical:6,paddingHorizontal:2},pinnedTile:{minWidth:68,maxWidth:84,minHeight:78,alignItems:'center',justifyContent:'flex-start',gap:6,paddingVertical:4,paddingHorizontal:2},pinnedAvatar:{width:56,height:56,justifyContent:'center',alignItems:'center'},pinnedName:{fontSize:12,lineHeight:16,fontWeight:'600',color:colors.foreground,textAlign:'center',maxWidth:80},pinnedUnreadDot:{position:'absolute',top:0,right:0,width:12,height:12,borderRadius:6,backgroundColor:colors.accent,borderWidth:2,borderColor:colors.background},pinnedStartingBadge:{position:'absolute',top:0,left:0,right:0,bottom:0,borderRadius:28,backgroundColor:`${colors.background}bb`,alignItems:'center',justifyContent:'center'},pinnedDivider:{height:StyleSheet.hairlineWidth,backgroundColor:`${colors.border}55`,marginTop:6,marginBottom:4},rootLink:{flex:1,minWidth:0,minHeight:56,paddingVertical:9,justifyContent:'flex-start'},rosterLink:{flex:1,minWidth:0,minHeight:64,paddingVertical:10,justifyContent:'center'},titleLine:{flexDirection:'row',alignItems:'center',gap:8},sessionTitle:{flex:1,minWidth:0,fontSize:16,lineHeight:22,fontWeight:'600',color:colors.foreground},metadata:{flexDirection:'row',flexWrap:'wrap',alignItems:'center',columnGap:8},state:{flexDirection:'row',alignItems:'center',flexShrink:1,minWidth:0,gap:5},dot:{width:6,height:6,borderRadius:3,flexShrink:0},statusText:{fontSize:12,lineHeight:18,color:colors.muted,flexShrink:1},overflow:{width:48,minWidth:48,minHeight:48,paddingTop:11,alignSelf:'flex-start',alignItems:'center',justifyContent:'flex-start'},rosterOverflow:{width:48,minWidth:48,minHeight:64,alignSelf:'center',alignItems:'center',justifyContent:'center'},
  action:{...menuButtonChrome({colors,shadows}).pill,minHeight:48,minWidth:48,maxWidth:'100%',paddingHorizontal:16,paddingVertical:10,flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8},primary:{...menuButtonChrome({colors,shadows}).primary},primaryText:{...menuButtonChrome({colors,shadows}).primaryLabel},actionText:{...menuButtonChrome({colors,shadows}).label,flexShrink:1,fontSize:15,lineHeight:22,fontWeight:'600',color:colors.foreground},bottomBar:{flexShrink:0},dock:{marginHorizontal:12,marginBottom:8,borderRadius:28,backgroundColor:colors.surface,borderWidth:StyleSheet.hairlineWidth,borderColor:colors.border},buildStatus:{minWidth:0,paddingHorizontal:20,paddingTop:8,paddingBottom:8,alignItems:'flex-start'},empty:{paddingVertical:32,gap:8},emptyTitle:{fontSize:17,lineHeight:25,color:colors.foreground},notice:{gap:8},viewer:{position:'absolute',top:0,bottom:0,left:0,right:0,backgroundColor:colors.background},connectionStatus:{color:colors.muted,fontSize:12,lineHeight:18,paddingHorizontal:16,paddingVertical:4},
 }));
 

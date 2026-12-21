@@ -6,6 +6,7 @@ import {createReplyPresentation} from './reply-presentation.js';
 import {createPush} from './push.js';
 import {watchPushMaintenance} from './push-maintenance.js';
 import {watchMaintenanceReports} from './maintenance-reports.js';
+import {pruneUnusedAgentPhotos} from './agent-profile-start.js';
 import {createEmailRead} from './email-read.js';
 import {createSchedules} from './schedules.js';
 import {withDelegationPeerPolicy} from './peer-policy.js';
@@ -53,6 +54,7 @@ import {loadCustomModules} from './custom-modules.js';
 import {createBackendModels} from './backend-models.js';
 import {createCatalogueHandoffFence} from './agent-catalogue-fence.js';
 import {createAgentCatalogueExtension} from './agent-catalogue.js';
+import {createAgentProfileExtension} from './agent-profile-tool.js';
 import {ownerRootCatalogueAuthority} from './agent-catalogue-authority.js';
 import {ownerInputProof} from './owner-input-proof.js';
 export { ctx };
@@ -129,7 +131,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const retired=createRetiredChatFence(state,registry);
     const models=excludeRetiredModels(delegation.models);
     const agentDispatch=createAgentDispatch({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
-    const agentMailbox=createAgentMailbox({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId});
+    const agentMailbox=createAgentMailbox({state,models,getHarness:()=>harness,getLibraryId:()=>libraryId,getChatRuntime:()=>chatRuntime});
     const mailboxBridge=createLocalMcpBridge({tools:agentMailbox.mcpTools,callTool:agentMailbox.callMcpTool});closeMailboxBridge=()=>mailboxBridge.close();
     const resources = createResources(()=>libraryId,async(source,input,context)=>{
      if(input.entryId!==undefined){
@@ -167,7 +169,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
     const email=createEmailRead(()=>harness);
     const phone=createPhoneTools(state,async(id,context)=>{const library=await harness.conversation(libraryId,context),chat=await harness.conversation(id,context);return library&&chat?{h:harness,library,chat}:undefined;},agentDispatch.authorizeOrigin);
     const managedAgy=createManagedAgy(state,()=>harness,{transport:options.agyTransport,maxReviews:options.agyMaxReviews});closeManagedAgy=()=>managedAgy.close();
-    const chatRuntime=createChatRuntime(state,()=>harness,{transport:options.runtimeTransport,executables:options.runtimeExecutables,mailboxBridge,memory,catalogueFence:catalogueHandoffFence});closeChatRuntime=()=>chatRuntime.close();
+    const chatRuntime=createChatRuntime(state,()=>harness,{transport:options.runtimeTransport,executables:options.runtimeExecutables,mailboxBridge,memory,learning,models,catalogueFence:catalogueHandoffFence});closeChatRuntime=()=>chatRuntime.close();
     const diagnostics=createDiagnosticExtension(state,async(id,context)=>(await harness.conversation(id as ConversationId,context))??undefined,agentDispatch.authorizeOrigin);
     // Host-composed custom extension: existing resources selections gain the tool,
     // without changing persisted module identities or any existing task definition.
@@ -182,6 +184,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       agentMailbox.extension,
       agentOwnerSurfaceWrappers(resources,state,agentDispatch.authorizeOrigin),
       createAgentCatalogueExtension(()=>harness,()=>libraryId,ownerRootCatalogueAuthority(ownerInputProof(state)),catalogueHandoffFence,ownerInputProof(state),agentDispatch.catalogueWitnesses),
+      createAgentProfileExtension(()=>harness,()=>libraryId,ownerRootCatalogueAuthority(ownerInputProof(state),'agent_profile'),models),
     ]);
     const modules:Record<string,import('@earendil-works/pi-durable').Extension>={coding:coding.extension,resources:diagnosticResources,subagents:delegation.extension,web:web.extension,interactive:interactive.extension,peers,memory:memory.extension,...custom.instances};
     // An explicit owner-managed config provisions this newly bundled module once.
@@ -244,6 +247,7 @@ export async function openRuntime(state: State, testModels?: Models, testMcpTran
       await scheduling.recover();harness.resume();
       await Promise.all(retiring.map(id=>harness.waitForTask(id,ctx)));
       closeMaintenanceReports=watchMaintenanceReports(state,harness).close;
+      void pruneUnusedAgentPhotos(harness,library.id).catch(()=>{});
     }
     // Cache is restored synchronously; public-catalog IO never gates runtime startup.
     catalog?.startCatalog();

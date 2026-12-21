@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {serve} from '../src/server.js';
-import {AgentStartSnapshot} from '../src/agent-profile-start.js';
+import {AgentStartSnapshot,pruneUnusedAgentPhotos} from '../src/agent-profile-start.js';
 import {sessionPresentation} from '../src/agent-overview.js';
 
 test('profile HTTP management and atomic device-scoped starts survive restart',{timeout:30000},async()=>{
@@ -212,5 +212,43 @@ test('mascot snapshots into AgentStartSnapshot, projects in sessionPresentation 
   assert.deepEqual(cleared.body.bobPhoto,{revision:2,photo:null});
   const bobPresAfter=await sessionPresentation(runtime.harness,bobChat.body.id,true,runtime.library.id);
   assert.equal(bobPresAfter.mascot,undefined);
+ }finally{await app.close();state.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('switching a saved agent from uploaded photo to pixel mascot updates existing chats and deletes unused snapshot photos',{timeout:20000},async()=>{
+ const {deflateSync}=await import('node:zlib');
+ function tinyPng(){
+  function chunk(type:string,data:Buffer){const name=Buffer.from(type);let c=0xffffffff;for(const byte of Buffer.concat([name,data])){c^=byte;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}const n=Buffer.alloc(4),crc=Buffer.alloc(4);n.writeUInt32BE(data.length);crc.writeUInt32BE((c^0xffffffff)>>>0);return Buffer.concat([n,name,data,crc]);}
+  const header=Buffer.alloc(13);header.writeUInt32BE(1,0);header.writeUInt32BE(1,4);header[8]=8;header[9]=6;
+  return 'data:image/png;base64,'+Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',deflateSync(Buffer.from([0,30,80,120,255]))),chunk('IEND',Buffer.alloc(0))]).toString('base64');
+ }
+ const dir=mkdtempSync(join(tmpdir(),'bob-profile-photo-prune-')),state=new State(dir),runtime=await openRuntime(state),app=await serve(state,{port:0,runtime});
+ try{
+  const device=state.pair(state.invite().token,'prune-phone');
+  const base=`http://127.0.0.1:${(app.server.address() as {port:number}).port}/v1/`;
+  const call=async(path:string,method='GET',body?:unknown)=>{const r=await fetch(base+path,{method,headers:{authorization:`Bearer ${device.credential}`,'x-bob-backend':state.id,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,body:await r.json() as any};};
+  const oldPhoto=tinyPng();
+  const mascot={body:'bot',eyes:'visor',hat:'antenna',palette:'cobalt'} as const;
+  const switching=await call('agent-profiles','POST',{name:'Coder',purpose:'Write code',instructions:'Keep instructions',wisp:{variant:'classic',palette:'sage'},photo:oldPhoto});
+  const keeping=await call('agent-profiles','POST',{name:'Artist',purpose:'Keep photo',instructions:'Art',wisp:{variant:'orbit',palette:'rose'},photo:oldPhoto});
+  assert.equal(switching.status,201);assert.equal(keeping.status,201);
+  const oldChat=(await call(`agent-profiles/${switching.body.profile.id}/start`,'POST',{requestId:randomUUID()})).body.conversationId;
+  const keepChat=(await call(`agent-profiles/${keeping.body.profile.id}/start`,'POST',{requestId:randomUUID()})).body.conversationId;
+  assert.equal((await sessionPresentation(runtime.harness,oldChat,true,runtime.library.id)).photo,oldPhoto);
+  // Switch Coder from uploaded photo to pixel mascot.
+  const patched=await call(`agent-profiles/${switching.body.profile.id}`,'PATCH',{expectedRevision:1,value:{name:'Coder',purpose:'Write code',instructions:'New instructions',wisp:{variant:'classic',palette:'sage'},photo:null,mascot}});
+  assert.equal(patched.status,200);
+  // Existing chat immediately shows the new pixel mascot and drops the old photo.
+  const pres=await sessionPresentation(runtime.harness,oldChat,true,runtime.library.id);
+  assert.deepEqual(pres.mascot,mascot);
+  assert.equal(pres.photo,undefined);
+  // Unused photo is deleted from oldChat's start snapshot while launch instructions remain intact,
+  // and Artist's still-in-use photo is preserved.
+  await pruneUnusedAgentPhotos(runtime.harness,runtime.library.id);
+  const oldSnap=(await runtime.harness.snapshot(AgentStartSnapshot,oldChat,ctx))?.profile;
+  assert.equal(oldSnap?.photo,null);
+  assert.equal(oldSnap?.instructions,'Keep instructions');
+  const keepSnap=(await runtime.harness.snapshot(AgentStartSnapshot,keepChat,ctx))?.profile;
+  assert.equal(keepSnap?.photo,oldPhoto);
  }finally{await app.close();state.close();rmSync(dir,{recursive:true,force:true});}
 });

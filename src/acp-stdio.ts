@@ -4,7 +4,7 @@ import {agyEnvironment} from './agy-env.js';
 
 export type RpcId=string|number;
 export type AcpMessage={jsonrpc?:string;id?:RpcId;method?:string;params?:any;result?:any;error?:unknown};
-// A separate process-group leader owns AGY. Backend death closes stdin, which
+// A separate process-group leader owns the ACP CLI. Backend death closes stdin, which
 // terminates the group rather than leaving a permission-waiting agent orphaned.
 // This is lifecycle supervision, NOT containment against deliberately escaping commands.
 const supervisor=`
@@ -31,8 +31,8 @@ const supervisor=`
 const controlBytes=128*1024, progressBytes=8*1024*1024, maxBackpressureBytes=progressBytes+262144, stderrTailBytes=2048;
 class FrameLimit extends Error {}
 export type RpcOptions={idleTimeoutMs?:number};
-/** Workstation stdio transport, not an OS sandbox. No wire/stderr logging or credentials access. */
-export class AgyAcp {
+/** Shared stdio transport for AGY and OMP. Not an OS sandbox, and not an AGY-only client. */
+export class AcpStdio {
  private process:ChildProcess;
  private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;idleTimer?:NodeJS.Timeout;idleTimeoutMs?:number;settled?:(result?:any)=>void}>();
  private timedOut=new Set<number>();
@@ -49,12 +49,12 @@ export class AgyAcp {
    const next=this.stderrTail+chunk.toString('utf8');
    this.stderrTail=next.length>stderrTailBytes?next.slice(-stderrTailBytes):next;
   });
-  this.process.on('error',()=>fail(new Error('AGY process could not start')));
-  this.process.on('exit',()=>{
+  this.process.on('error',()=>fail(new Error('ACP process could not start')));
+  this.process.on('close',()=>{
    const tail=this.stderrTail.replace(/\s+/g,' ').trim().slice(-240);
-   fail(new Error(tail?`AGY process exited (${tail}); effects may be unknown. No automatic replay.`:'AGY process exited; effects may be unknown. No automatic replay.'));
+   fail(new Error(tail?`ACP process exited (${tail}); effects may be unknown. No automatic replay.`:'ACP process exited; effects may be unknown. No automatic replay.'));
   });
-  this.process.stdin!.on('error',()=>fail(new Error('AGY input disconnected')));
+  this.process.stdin!.on('error',()=>fail(new Error('ACP input disconnected')));
   this.process.stdout!.on('data',(chunk:Buffer)=>{
    if(this.failed)return;
    try{
@@ -73,7 +73,7 @@ export class AgyAcp {
      const line=partial.subarray(0,used);used=0;
      if(partial.length>controlBytes)partial=Buffer.alloc(0);
      const m=JSON.parse(line.toString('utf8')) as AcpMessage;
-     if(!m||typeof m!=='object'||Array.isArray(m)||m.jsonrpc!=='2.0'||(m.id!==undefined&&!(typeof m.id==='string'&&m.id.length<=128||typeof m.id==='number'&&Number.isSafeInteger(m.id))))throw Error('Invalid AGY protocol message');
+     if(!m||typeof m!=='object'||Array.isArray(m)||m.jsonrpc!=='2.0'||(m.id!==undefined&&!(typeof m.id==='string'&&m.id.length<=128||typeof m.id==='number'&&Number.isSafeInteger(m.id))))throw Error('Invalid ACP protocol message');
      const hasResult=Object.hasOwn(m,'result'),hasError=Object.hasOwn(m,'error');
      if(line.length>controlBytes){
       const update=m.params?.update;
@@ -89,42 +89,58 @@ export class AgyAcp {
       receive({jsonrpc:'2.0',method:m.method,params:{sessionId:m.params.sessionId,update:meta}});continue;
      }
      if(Object.hasOwn(m,'method')){
-      if(typeof m.method!=='string'||!m.method||hasResult||hasError)throw Error('Invalid AGY request/notification');
+      if(typeof m.method!=='string'||!m.method||hasResult||hasError)throw Error('Invalid ACP request/notification');
       this.touch();
       receive(m);continue;
      }
      // Responses require exactly one outcome, including for unknown/late IDs.
-     if(!Object.hasOwn(m,'id')||hasResult===hasError)throw Error('Invalid AGY response outcome');
-     if(hasError){const error=m.error as {code?:unknown;message?:unknown}|null;if(!error||typeof error!=='object'||!Number.isSafeInteger(error.code)||typeof error.message!=='string')throw Error('Invalid AGY RPC error');}
+     if(!Object.hasOwn(m,'id')||hasResult===hasError)throw Error('Invalid ACP response outcome');
+     if(hasError){const error=m.error as {code?:unknown;message?:unknown}|null;if(!error||typeof error!=='object'||!Number.isSafeInteger(error.code)||typeof error.message!=='string')throw Error('Invalid ACP RPC error');}
      // Server request IDs never enter this client-response map.
-     if(typeof m.id!=='number')throw Error('Unknown AGY response ID');
+     if(typeof m.id!=='number')throw Error('Unknown ACP response ID');
      const p=this.pending.get(m.id);
      if(!p){
       if(this.timedOut.delete(m.id))continue;
-      throw Error('Unknown AGY response ID');
+      throw Error('Unknown ACP response ID');
      }
      this.pending.delete(m.id);clearTimeout(p.timer);if(p.idleTimer)clearTimeout(p.idleTimer);p.settled?.(m.result);
      if(hasError){
       const err=m.error as {code:number;message:string};
       const detail=err.message.replace(/\s+/g,' ').trim().slice(0,240);
-      p.reject(new Error(detail?`AGY RPC failed (${err.code}): ${detail}`:`AGY RPC failed (${err.code}); effects may be unknown`));
+      p.reject(new Error(detail?`ACP RPC failed (${err.code}): ${detail}`:`ACP RPC failed (${err.code}); effects may be unknown`));
      }else{
       p.resolve(m.result);
      }
     }
    }catch(e){
     const reason=e instanceof FrameLimit?e.message:e instanceof SyntaxError?'malformed JSON':'invalid RPC envelope, response ID or handler failure';
-    fail(new Error('AGY protocol/output failure: '+reason));void this.close();
+    fail(new Error('ACP protocol/output failure: '+reason));void this.close();
    }
   });
  }
  /** Reset idle timeouts for in-flight RPCs when live progress or tool work is observed. */
  touch(){
   for(const [id,p] of this.pending){
-   if(!p.idleTimeoutMs||!p.idleTimer)continue;
-   clearTimeout(p.idleTimer);
-   p.idleTimer=setTimeout(()=>this.timeoutRpc(id,'AGY RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.'),p.idleTimeoutMs);
+   if(!p.idleTimeoutMs)continue;
+   this.armIdle(id,p.idleTimeoutMs);
   }
+ }
+ private armIdle(id:number,ms:number){
+  const p=this.pending.get(id);
+  if(!p)return;
+  if(p.idleTimer)clearTimeout(p.idleTimer);
+  const timer=setTimeout(()=>this.considerIdle(id,timer),ms);
+  p.idleTimer=timer;
+ }
+ /** Timers run before I/O. A stalled loop must not treat already-buffered CLI progress as silence. */
+ private considerIdle(id:number,timer:NodeJS.Timeout){
+  const p=this.pending.get(id);
+  if(!p||p.idleTimer!==timer)return;
+  setImmediate(()=>{
+   const current=this.pending.get(id);
+   if(!current||current.idleTimer!==timer)return;
+   this.timeoutRpc(id,'ACP RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.');
+  });
  }
  private timeoutRpc(id:number,message:string){
   const p=this.pending.get(id);
@@ -147,23 +163,23 @@ export class AgyAcp {
    // Only the image payloads may exceed the normal control budget, not text,
    // configuration, permission traffic or other fields sharing the frame.
    const blocks=message.params?.prompt;
-   if(size>progressBytes||message.method!=='session/prompt'||!Array.isArray(blocks))throw Error('AGY outgoing frame limit exceeded');
+   if(size>progressBytes||message.method!=='session/prompt'||!Array.isArray(blocks))throw Error('ACP outgoing frame limit exceeded');
    let control=size;
    for(const block of blocks){
     if(block?.type==='image'&&typeof block.data==='string'&&/^image\/(jpeg|png|gif)$/.test(block.mimeType)&&/^[A-Za-z0-9+/]+={0,2}$/.test(block.data))control-=block.data.length;
    }
-   if(control>controlBytes)throw Error('AGY outgoing frame limit exceeded');
+   if(control>controlBytes)throw Error('ACP outgoing frame limit exceeded');
   }
-  if((this.process.stdin!.writableLength??0)>maxBackpressureBytes)throw Error('AGY input backpressure limit exceeded');
+  if((this.process.stdin!.writableLength??0)>maxBackpressureBytes)throw Error('ACP input backpressure limit exceeded');
   this.process.stdin!.write(data);
  }
  rpc(method:string,params:unknown,timeout=45000,settled?:(result?:any)=>void,options?:RpcOptions):Promise<any>{
   const id=++this.sequence;return new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>this.timeoutRpc(id,'AGY RPC timed out; effects may be unknown. No automatic replay.'),timeout);
+   const timer=setTimeout(()=>this.timeoutRpc(id,'ACP RPC timed out; effects may be unknown. No automatic replay.'),timeout);
    const idleTimeoutMs=options?.idleTimeoutMs&&options.idleTimeoutMs<timeout?options.idleTimeoutMs:undefined;
-   const idleTimer=idleTimeoutMs?setTimeout(()=>this.timeoutRpc(id,'AGY RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.'),idleTimeoutMs):undefined;
-   this.pending.set(id,{resolve,reject,timer,idleTimer,idleTimeoutMs,settled});
-   try{this.send({jsonrpc:'2.0',id,method,params});}catch(e){clearTimeout(timer);if(idleTimer)clearTimeout(idleTimer);this.pending.delete(id);reject(e);}
+   this.pending.set(id,{resolve,reject,timer,idleTimeoutMs,settled});
+   if(idleTimeoutMs)this.armIdle(id,idleTimeoutMs);
+   try{this.send({jsonrpc:'2.0',id,method,params});}catch(e){const pending=this.pending.get(id);clearTimeout(timer);if(pending?.idleTimer)clearTimeout(pending.idleTimer);this.pending.delete(id);reject(e);}
   });
  }
  notify(method:string,params:unknown){this.send({jsonrpc:'2.0',method,params});}
@@ -186,12 +202,12 @@ export function verifyConfig(result:any,id:string,value:string){
  if(matches.length!==1||option?.currentValue!==value||!Array.isArray(option.options)||!option.options.some((o:any)=>o?.value===value))throw Error('AGY did not verify requested '+id);
 }
 export function offeredOptions(raw:unknown):{optionId:string;name:string;kind:string}[]{
- if(!Array.isArray(raw)||!raw.length||raw.length>12)throw Error('Invalid AGY permission choices');
- const seen=new Set<string>();return raw.map(o=>{if(!o||typeof o.optionId!=='string'||!o.optionId||o.optionId.length>128||seen.has(o.optionId)||typeof o.name!=='string'||o.name.length>240||!['allow_once','reject_once','allow_always','reject_always'].includes(o.kind))throw Error('Invalid AGY permission choice');seen.add(o.optionId);return {optionId:o.optionId,name:o.name,kind:o.kind};});
+ if(!Array.isArray(raw)||!raw.length||raw.length>12)throw Error('Invalid ACP permission choices');
+ const seen=new Set<string>();return raw.map(o=>{if(!o||typeof o.optionId!=='string'||!o.optionId||o.optionId.length>128||seen.has(o.optionId)||typeof o.name!=='string'||o.name.length>240||!['allow_once','reject_once','allow_always','reject_always'].includes(o.kind))throw Error('Invalid ACP permission choice');seen.add(o.optionId);return {optionId:o.optionId,name:o.name,kind:o.kind};});
 }
 
 /** Only recognized ACP terminal results can finish a managed turn. */
 export function verifyPromptResult(result:unknown):{stopReason:string}{
- if(!result||typeof result!=='object'||Array.isArray(result)||!['end_turn','max_tokens','max_turn_requests','refusal','cancelled'].includes((result as any).stopReason))throw Error('Invalid or unknown AGY prompt result; effects may be unknown');
+ if(!result||typeof result!=='object'||Array.isArray(result)||!['end_turn','max_tokens','max_turn_requests','refusal','cancelled'].includes((result as any).stopReason))throw Error('Invalid or unknown ACP prompt result; effects may be unknown');
  return {stopReason:(result as any).stopReason};
 }

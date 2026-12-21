@@ -5,9 +5,11 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {fauxProvider,fauxAssistantMessage} from '@earendil-works/pi-ai/providers/faux';
+import {LiveDoc} from '@earendil-works/pi-durable';
 import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {watchUpgradeCheckpoint} from '../src/maintenance-reports.js';
+import {ChatRuntime} from '../src/chat-runtime.js';
 import type {UpdateJob} from '../src/maintenance.js';
 
 test('bridge checkpoint binds exact completed backend release to source, omits logs and deduplicates admission across reopen',async()=>{
@@ -46,5 +48,21 @@ test('target checkpoint reports only an exact installed target job and asks for 
  try{
   await relay.flush();await chat.waitForIdle(ctx);const entries=(await chat.entries({},100,undefined,ctx)).items.filter(e=>e.kind==='bob.maintenance-upgrade-checkpoint');
   assert.equal(entries.length,1);assert.equal((entries[0].data as any).status,'target-complete');assert.match(JSON.stringify(entries),/Verify self_update status/);assert.doesNotMatch(JSON.stringify(entries),/old-compatible Durable 1.5.0 bridge/);
+ }finally{await relay.close();await runtime.close();state.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('upgrade checkpoint on an external runtime chat records passively without waking Pi Durable',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'bob-pi151-agy-checkpoint-')),state=new State(dir),models=createModels(),faux=fauxProvider({tokensPerSecond:100000});models.setProvider(faux.provider);
+ const runtime=await openRuntime(state,models),chat=await runtime.harness.createConversation({ownership:{kind:'ownerless'},agent:{model:{provider:'faux',modelId:'faux-1'}}},ctx);
+ await chat.commit(async tx=>{(await tx.doc(ChatRuntime,chat.id)).runtime='agy';},ctx);
+ let providerCalls=0;faux.setResponses([()=>{providerCalls++;return fauxAssistantMessage('Should never run on Pi');}]);
+ const jobs:UpdateJob[]=[{id:'agy-target',releaseId:'agy-target',conversationId:chat.id,action:'update',target:'backend',status:'complete',stage:'complete',created:1,updated:2}];
+ const relay=watchUpgradeCheckpoint(state,runtime.harness,'agy-target',{intervalMs:3600000,read:()=>jobs,phase:'target'});
+ try{
+  await relay.flush();await chat.waitForIdle(ctx);
+  const entries=(await chat.entries({},100,undefined,ctx)).items.filter(e=>e.kind==='bob.maintenance-upgrade-checkpoint');
+  assert.equal(entries.length,1);assert.equal(providerCalls,0);
+  assert.match(JSON.stringify(entries[0].model),/Automatic runtime-upgrade checkpoint/);
+  const live=await runtime.harness.snapshot(LiveDoc,chat.id,ctx);assert.equal(live?.runFailure,undefined);
  }finally{await relay.close();await runtime.close();state.close();rmSync(dir,{recursive:true,force:true});}
 });

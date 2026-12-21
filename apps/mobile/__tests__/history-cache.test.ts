@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {readHistoryCache,writeHistoryCache} from '../history-cache';
-import {clearDownloadedCache} from '../download-cache';
+import {createHotHistoryCache,readHistoryCache,writeHistoryCache} from '../history-cache';
+import {clearDownloadedCache,updateCachePreferences} from '../download-cache';
 jest.mock('@react-native-async-storage/async-storage',()=>({getItem:jest.fn(),setItem:jest.fn(),removeItem:jest.fn(),getMany:jest.fn(),setMany:jest.fn(),removeMany:jest.fn(),getAllKeys:jest.fn()}));
 let values:Map<string,string>;
 beforeEach(async()=>{
@@ -39,4 +39,17 @@ test('concurrent writes are serialized and the newest complete cache wins',async
  await Promise.all([writeHistoryCache('history:concurrent:1','first'),writeHistoryCache('history:concurrent:1','second')]);
  expect(await readHistoryCache('history:concurrent:1')).toBe('second');
  expect([...values.keys()].filter(key=>key.startsWith('chunked:history:concurrent:1:'))).toHaveLength(1);
+});
+test('hot in-memory history snapshots serve immediately and invalidate on clear or opt-out',async()=>{
+ const hot=createHotHistoryCache();
+ const snapshot={entries:[{id:1,kind:'pi.assistant',data:{content:'Cached ACP reply'}}],docs:{'bob.runtime':{runtime:'agy'}},work:[]};
+ hot.write('history:b1:42',snapshot);
+ expect(hot.read('history:b1:42')).toBe(snapshot);
+ expect(hot.read('other:b1:42')).toBeUndefined();
+ await clearDownloadedCache('history');
+ expect(hot.read('history:b1:42')).toBeUndefined();
+ await updateCachePreferences({history:false});
+ hot.write('history:b1:42',snapshot);
+ expect(hot.read('history:b1:42')).toBeUndefined();
+ await updateCachePreferences({history:true});
 });

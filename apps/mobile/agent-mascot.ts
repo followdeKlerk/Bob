@@ -1,7 +1,7 @@
-export const MASCOT_BODIES = ['blob', 'bot', 'cat', 'ghost', 'sprout', 'owl'] as const;
-export const MASCOT_EYES = ['dots', 'visor', 'happy', 'glasses', 'sleepy'] as const;
-export const MASCOT_HATS = ['none', 'antenna', 'beanie', 'leaf', 'headphones', 'crown', 'wizard'] as const;
-export const MASCOT_PALETTES = ['terracotta', 'sage', 'cobalt', 'amber', 'plum', 'ink'] as const;
+export const MASCOT_BODIES = ['blob', 'bot', 'cat', 'ghost', 'sprout', 'owl', 'frog', 'egg', 'mailbot'] as const;
+export const MASCOT_EYES = ['dots', 'visor', 'happy', 'glasses', 'sleepy', 'focused'] as const;
+export const MASCOT_HATS = ['none', 'antenna', 'beanie', 'leaf', 'headphones', 'crown', 'wizard', 'hardhat', 'envelope'] as const;
+export const MASCOT_PALETTES = ['terracotta', 'sage', 'cobalt', 'amber', 'plum', 'silver', 'ink'] as const;
 export const MASCOT_STATES = ['idle', 'thinking', 'working', 'writing', 'listening', 'waiting', 'done', 'error'] as const;
 
 export type MascotBody = (typeof MASCOT_BODIES)[number];
@@ -18,10 +18,10 @@ export type AgentMascot = {
 };
 
 export const DEFAULT_MASCOT: AgentMascot = {
-  body: 'cat',
+  body: 'frog',
   eyes: 'dots',
-  hat: 'beanie',
-  palette: 'terracotta',
+  hat: 'leaf',
+  palette: 'sage',
 };
 
 const BODY_SET: ReadonlySet<string> = new Set(MASCOT_BODIES);

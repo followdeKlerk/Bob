@@ -10,6 +10,8 @@ import {useAppMotion} from '../app-motion';
 import {Text} from './app-text';
 import {useModalTransition} from './modal-transition';
 import {useOverlayHost} from './overlay-host';
+import {safeAgentMascot,type AgentMascot} from '../agent-mascot';
+import {PixelMascot} from './pixel-mascot';
 
 const validTime=(time?:number):time is number=>time!==undefined&&Number.isFinite(time)&&time>=0;
 function duration(activity:TurnActivity,now?:number){
@@ -43,15 +45,16 @@ function liveHeadline(activity:TurnActivity):string{
 }
 
 /** No clock in transcript rows: only the open timeline owns a live timer. */
-export const TurnActivityRow=memo(function TurnActivityRow({activity,onPress}:{activity:TurnActivity;onPress:()=>void}){
+export const TurnActivityRow=memo(function TurnActivityRow({activity,onPress,mascot,animate=true}:{activity:TurnActivity;onPress:()=>void;mascot?:AgentMascot|null;animate?:boolean}){
  const {colors,scheme}=useTheme();
  const elapsed=duration(activity),count=countLabel(actionStepCount(activity.steps));
  const label=activity.running
   ?liveHeadline(activity)
   :activity.label||(elapsed?`Worked for ${elapsed}`:'Activity');
  const summary=[label,activity.running||activity.label?elapsed:undefined,count,activity.partial?'Partial':undefined].filter(Boolean).join(' · ');
+ const validMascot=activity.running?safeAgentMascot(mascot):undefined;
  return <Pressable testID="turn-activity-row" accessibilityRole="button" accessibilityLabel={summary} accessibilityHint="Opens activity steps" onPress={onPress} style={styles.trigger}>
-  {activity.running?<View style={[styles.liveDot,{backgroundColor:activityTones[scheme].done.ink}]}/>:activity.label?<AlertCircle size={17} color={activity.label==='Failed'?colors.danger:colors.muted}/>:<Brain size={17} color={colors.muted}/>}
+  {activity.running?(validMascot?<PixelMascot testID="turn-activity-mascot" mascot={validMascot} state="working" size={24} animate={animate}/>:<View style={[styles.liveDot,{backgroundColor:activityTones[scheme].done.ink}]}/>):activity.label?<AlertCircle size={17} color={activity.label==='Failed'?colors.danger:colors.muted}/>:<Brain size={17} color={colors.muted}/>}
   <Text typography="ui" numberOfLines={2} style={[styles.triggerText,{color:colors.muted}]}>{summary}</Text>
   <ChevronRight size={16} color={colors.muted}/>
  </Pressable>;

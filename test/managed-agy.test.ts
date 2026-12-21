@@ -8,13 +8,13 @@ import {fauxProvider,fauxAssistantMessage,fauxToolCall,type FauxResponseFactory}
 import {State} from '../src/state.js';
 import {openRuntime,ctx} from '../src/runtime.js';
 import {serve} from '../src/server.js';
-import {AgyAcp,offeredOptions,verifyConfig} from '../src/agy-acp.js';
+import {AcpStdio,offeredOptions,verifyConfig} from '../src/acp-stdio.js';
 import {AGY_REVIEW_POLICY,redactSensitiveDetails,verifyAgyReview,type AgyReviewRequest} from '../src/managed-agy-review.js';
 import {DEFAULT_MAX_REVIEWS_PER_RUN,ManagedAgy} from '../src/managed-agy.js';
 import {saveDelegationBehavior} from '../src/delegation-behavior.js';
 import {DelegationBudget} from '../src/delegation-budget.js';
 const fixture=new URL('./fixtures/managed-agy-agent.mjs',import.meta.url).pathname;
-const transport=(cwd:string,receive:any,onDeath:any)=>new AgyAcp(cwd,receive,onDeath,process.execPath,[fixture]);
+const transport=(cwd:string,receive:any,onDeath:any)=>new AcpStdio(cwd,receive,onDeath,process.execPath,[fixture]);
 async function setup(prompt='work',allow=true,role:'worker'|'reviewer'='worker',limits?:{maxDispatches?:number;maxActive?:number},customTransport=transport,beforeSend?:(state:State)=>void,review?:FauxResponseFactory,maxReviews?:number){
  const dir=mkdtempSync(join(process.env.TMPDIR!,'bob-agy-')),state=new State(join(dir,'state'));state.set('cwd',dir);if(limits)saveDelegationBehavior(state,limits);
  const models=createModels(),faux=fauxProvider({tokensPerSecond:100000});models.setProvider(faux.provider);
@@ -213,7 +213,7 @@ test('Durable revocation queued after handoff intent but before the next native 
   assert.equal(fired,true);assert.ok(!wireAt(t.dir).some(m=>m.result?.outcome?.optionId==='allow'));assert.equal(existsSync(join(t.dir,'approved.txt')),false);
  }finally{t.state.devices=devices;await t.close();}
 });
-const variantTransport=(variant:string)=>(cwd:string,receive:any,onDeath:any)=>new AgyAcp(cwd,receive,onDeath,process.execPath,[fixture,variant]);
+const variantTransport=(variant:string)=>(cwd:string,receive:any,onDeath:any)=>new AcpStdio(cwd,receive,onDeath,process.execPath,[fixture,variant]);
 for(const variant of ['missing-outcome','both-outcomes','null-result','unknown-stop','missing-stop','rpc-error'])test(`prompt ${variant} interrupts with unknown effects, never records success`,{timeout:15000},async()=>{
  const t=await setup('work',true,'worker',undefined,variantTransport(variant));try{
   await t.choose(await t.wait(r=>r.approval?.kind==='permission'),'deny');await t.chat.waitForIdle(ctx);

@@ -14,7 +14,7 @@ import {behaviorRevision,readDelegationBehavior} from './delegation-behavior.js'
 import {fingerprint} from './delegation-config.js';
 import {PhoneLocationSource} from './phone-location.js';
 import {redactSensitiveDetails,reviewAgyPermission,type AgyReviewRequest} from './managed-agy-review.js';
-import {AgyAcp,offeredOptions,verifyConfig,verifyPromptResult,type AcpMessage,type RpcId} from './agy-acp.js';
+import {AcpStdio,offeredOptions,verifyConfig,verifyPromptResult,type AcpMessage,type RpcId} from './acp-stdio.js';
 
 export const DEFAULT_MAX_REVIEWS_PER_RUN=6;
 type Choice={optionId:string;name:string;kind:string};
@@ -60,10 +60,10 @@ async function authorized(state:State,tx:Tx,chat:ConversationId,run:Run){
  const expected={deviceId:run.deviceId,revision:owner.revision,fingerprint:owner.fingerprint};controlFence(state,expected);return expected;
 }
 
-export function createManagedAgy(state:State,getHarness:()=>Harness,options:{transport?:(cwd:string,receive:(m:AcpMessage)=>void,onDeath:(e:Error)=>void)=>AgyAcp;maxReviews?:number;autoApprove?:boolean}={}){
+export function createManagedAgy(state:State,getHarness:()=>Harness,options:{transport?:(cwd:string,receive:(m:AcpMessage)=>void,onDeath:(e:Error)=>void)=>AcpStdio;maxReviews?:number;autoApprove?:boolean}={}){
  const maxReviews=Math.max(1,Math.min(20,Math.floor(options.maxReviews??DEFAULT_MAX_REVIEWS_PER_RUN)));
  const shouldAutoApprove=()=>options.autoApprove??(state.get<boolean>('agyAutoApprove')??!options.transport);
- const instance=randomUUID(),controllers=new Map<string,AbortController>(),clients=new Set<AgyAcp>();let closed=false;
+ const instance=randomUUID(),controllers=new Map<string,AbortController>(),clients=new Set<AcpStdio>();let closed=false;
  const reviewLimitReason=(budget:ReviewBudget)=>`Automatic Bob review limit reached (${budget.used}/${budget.limit} reviews for this run); source-phone owner decision required`;
  const cancelLocal=(id:string)=>controllers.get(id)?.abort();
  async function recover(){
@@ -103,7 +103,7 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
   let latestConfig:unknown,configReady=false;
   const controller=new AbortController(),id=randomUUID();controllers.set(id,controller);
   let monitor:NodeJS.Timeout|undefined,monitorBusy=false,stopping:Promise<void>|undefined;
-  let run:Run|undefined,client:AgyAcp|undefined,session:string|undefined,permission:{rpcId:RpcId;approval:Approval}|undefined;
+  let run:Run|undefined,client:AcpStdio|undefined,session:string|undefined,permission:{rpcId:RpcId;approval:Approval}|undefined;
   const reviews=new Set<string>();
   let output='',progress='Initializing AGY',protocolError:Error|undefined,interrupted=false,prompting=false,promptDone=false;
   const abort=()=>controller.abort();context.abortSignal?.addEventListener('abort',abort,{once:true});
@@ -293,7 +293,7 @@ export function createManagedAgy(state:State,getHarness:()=>Harness,options:{tra
    if(!options.transport&&!executable)throw Error('AGY executable not found in ~/.local/bin or absolute PATH entries');
    const acpArgs=autoApprove?['acp','--dangerously-skip-permissions','--disable-telemetry','--log-file','/dev/null']:['acp','--disable-telemetry','--log-file','/dev/null'];
    await handoff(()=>{
-    client=options.transport?options.transport(run!.cwd,receive,onDeath):new AgyAcp(run!.cwd,receive,onDeath,executable!,acpArgs);
+    client=options.transport?options.transport(run!.cwd,receive,onDeath):new AcpStdio(run!.cwd,receive,onDeath,executable!,acpArgs);
     clients.add(client);controller.signal.addEventListener('abort',()=>{void stopClient();},{once:true});
    });
    const init=await guardedRpc('initialize',{protocolVersion:1,clientCapabilities:{},clientInfo:{name:'bob-managed-agy',version:'1'}});
