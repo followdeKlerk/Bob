@@ -23,8 +23,8 @@ There is no hosted Bob service. The backend runs on your machine, keeps your con
 - **Agents with faces.** Switch between Bob and saved Agent profiles, give each agent an uploaded photo or a customizable **32×32 shaded, animated pixel mascot** (mix-and-match characters, eyes, hats, and palettes, including auto-inverting 1-bit Ink), message other local agents, and delegate to bounded helpers or a managed AGY agent.
 - **See what the agent is doing.** Concise inline chain-of-thought progress with an expandable Activity sheet—tool calls, reasoning, plans, and context reports—plus Work & queue status.
 - **Tools, memory, and your phone.** File, shell, web, and browser tools, native Android phone tools (location, attachments, diagnostics), MCP servers with OAuth, codemode tool execution, reusable native skills, and optional Hindsight long-term memory.
-- **Voice and a real terminal.** Push-to-talk dictation with a live waveform, local Android TTS (including downloadable on-device Kokoro voice models), and an embedded Mosh/tmux terminal.
-- **Runs itself, mostly.** Recurring cron jobs on your backend, a shared Markdown notebook synced across chats and the app, and supervised backend updates plus signed Android APK builds from **Settings → App & updates**.
+- **Voice and a real terminal.** Push-to-talk dictation with a live waveform, local Android TTS (including downloadable on-device Kokoro voice models), and an embedded Mosh/tmux terminal (arm64 Android).
+- **Runs itself, mostly.** Reminders and recurring read-only checks on your backend, a shared Markdown notebook synced across chats and the app, and supervised backend updates plus signed Android APK builds from **Settings → App & updates**.
 
 The full, exhaustive list lives in [FEATURES.md](FEATURES.md).
 
@@ -33,10 +33,10 @@ The full, exhaustive list lives in [FEATURES.md](FEATURES.md).
 
 ## You'll need
 
-- A Linux `x86_64` machine with a systemd user session, left running
-- An Android phone
-- A [Tailscale](https://tailscale.com/) account, with both devices on the same tailnet
-- Your own AI provider account (or a local CLI runtime such as `omp` / `agy`)
+- A Linux `x86_64` machine with a systemd user session and a glibc-based distribution, left running
+- An Android phone running Android 7 or later
+- [Tailscale](https://tailscale.com/) on both devices, on the same tailnet
+- A supported OpenAI or Anthropic model account (model use may cost money)
 
 ## How it's wired
 
@@ -83,7 +83,7 @@ Everyday commands: `bob` (menu), `bob setup`, `bob pair`, `bob runtimes`, `bob e
 
 ### 2. Android app
 
-Install Tailscale on your phone and sign in to the same tailnet, then grab a signed APK from [GitHub Releases](https://github.com/followdeKlerk/Bob/releases) or [build it yourself](INSTALL.md#android-installation). Once paired, you can also trigger supervised backend updates and signed APK builds directly from **Settings → App & updates** (or via `npm run ship:apk` from a configured checkout). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
+Install Tailscale on your phone and sign in to the same tailnet, then get the Android APK via `bob extras` on the backend (scannable QR code or `--download`), use a trusted signed APK if one is available, or [build it yourself](INSTALL.md#android-installation). Once paired, you can also trigger supervised backend updates and signed APK builds directly from **Settings → App & updates** (or via `npm run ship:apk` from a configured checkout). Ordinary backend setup does not install Java, the Android SDK, or the NDK.
 
 For terminal chat, build and pair the optional [Rust TUI](apps/tui/README.md) to the same backend.
 
