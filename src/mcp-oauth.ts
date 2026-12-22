@@ -74,12 +74,26 @@ export function hasMcpCredential(
   return mcpAuthType(store, id, endpoint) !== 'none';
 }
 
+export type StaticOAuthClient = {
+  client_id: string;
+  client_secret?: string;
+};
+
+export function resolveStaticOAuthClientFromEnv(serverId: string): StaticOAuthClient | undefined {
+  const upperSnake = serverId.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  const clientId = process.env[`BOB_CONNECTOR_${upperSnake}_CLIENT_ID`]?.trim();
+  if (!clientId) return undefined;
+  const clientSecret = process.env[`BOB_CONNECTOR_${upperSnake}_CLIENT_SECRET`]?.trim();
+  return clientSecret ? { client_id: clientId, client_secret: clientSecret } : { client_id: clientId };
+}
+
 export type BobMcpOAuthProviderOptions = {
   serverId: string;
   endpoint: string;
   store: McpCredentialStore;
   redirectUrl?: string;
   stateNonce?: string;
+  staticClient?: StaticOAuthClient;
   onRedirect?: (authorizationUrl: URL) => void | Promise<void>;
 };
 
@@ -93,9 +107,11 @@ export type BobMcpOAuthProviderOptions = {
  */
 export class BobMcpOAuthProvider implements OAuthClientProvider {
   private readonly key: string;
+  private readonly staticClient?: StaticOAuthClient;
 
   constructor(private readonly opts: BobMcpOAuthProviderOptions) {
     this.key = mcpOAuthKey(opts.serverId);
+    this.staticClient = opts.staticClient ?? resolveStaticOAuthClientFromEnv(opts.serverId);
   }
 
   private read(): StoredMcpOAuthState {
@@ -118,7 +134,6 @@ export class BobMcpOAuthProvider implements OAuthClientProvider {
       redirect_uris: redirect ? [redirect] : [],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
-      token_endpoint_auth_method: 'none',
     };
   }
 
@@ -127,6 +142,12 @@ export class BobMcpOAuthProvider implements OAuthClientProvider {
   }
 
   clientInformation(ctx?: OAuthClientInformationContext): StoredOAuthClientInformation | undefined {
+    if (this.staticClient) {
+      return {
+        ...this.staticClient,
+        ...(ctx?.issuer ? { issuer: ctx.issuer } : {}),
+      };
+    }
     const data = this.read();
     if (ctx?.issuer && data.clients?.[ctx.issuer]) return data.clients[ctx.issuer];
     return data.latestClient;
@@ -323,9 +344,9 @@ export async function authorizeMcpConnection(
   const timeoutMs = opts.timeoutMs ?? 5 * 60 * 1000;
   const expectedState = randomBytes(32).toString('base64url');
 
-  let resolveCallback!: (value: { code: string; state: string | null }) => void;
+  let resolveCallback!: (value: { code: string; state: string | null; iss?: string }) => void;
   let rejectCallback!: (err: Error) => void;
-  const callbackPromise = new Promise<{ code: string; state: string | null }>((resolve, reject) => {
+  const callbackPromise = new Promise<{ code: string; state: string | null; iss?: string }>((resolve, reject) => {
     resolveCallback = resolve;
     rejectCallback = reject;
   });
@@ -333,7 +354,7 @@ export async function authorizeMcpConnection(
   callbackPromise.catch(() => {});
 
   let settled = false;
-  const finishOk = (value: { code: string; state: string | null }) => {
+  const finishOk = (value: { code: string; state: string | null; iss?: string }) => {
     if (settled) return;
     settled = true;
     resolveCallback(value);
@@ -364,6 +385,7 @@ export async function authorizeMcpConnection(
     }
     const code = reqUrl.searchParams.get('code');
     const returnedState = reqUrl.searchParams.get('state');
+    const iss = reqUrl.searchParams.get('iss') ?? undefined;
     if (!code) {
       res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' });
       res.end(
@@ -384,7 +406,7 @@ export async function authorizeMcpConnection(
     res.end(
       '<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h2>Authorization received</h2><p>You may close this tab and return to Bob.</p></body></html>',
     );
-    finishOk({ code, state: returnedState });
+    finishOk({ code, state: returnedState, iss });
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -436,10 +458,11 @@ export async function authorizeMcpConnection(
         throw new Error('OAuth provider requested redirect without producing an authorization URL');
       }
       await opts.onAuthorizationUrl(capturedAuthUrl);
-      const { code } = await callbackPromise;
+      const { code, iss } = await callbackPromise;
       const completed = await auth(provider, {
         serverUrl,
         authorizationCode: code,
+        iss,
         resourceMetadataUrl: challenge.resourceMetadataUrl,
         scope,
         fetchFn,
@@ -546,6 +569,7 @@ export type FinishMcpOAuthRedirectOptions = {
   store: McpCredentialStore;
   redirectUrl: string;
   authorizationCode: string;
+  iss?: string;
   scope?: string;
   fetchImpl?: FetchLike;
 };
@@ -577,6 +601,7 @@ export async function finishMcpOAuthRedirect(
   const completed = await auth(provider, {
     serverUrl,
     authorizationCode: opts.authorizationCode,
+    iss: opts.iss,
     scope: opts.scope,
     fetchFn,
   });

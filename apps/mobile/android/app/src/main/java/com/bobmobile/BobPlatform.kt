@@ -2,11 +2,19 @@ package com.bobmobile
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.*
 import com.facebook.react.uimanager.ViewManager
 import com.google.zxing.integration.android.IntentIntegrator
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.UUID
 
 class BobPlatform(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     private val fullscreenListener = object : com.facebook.react.interfaces.ExtraWindowEventListener {
@@ -15,6 +23,8 @@ class BobPlatform(private val context: ReactApplicationContext) : ReactContextBa
     }
     private var scanPromise: Promise? = null
     private var notificationTarget: WritableMap? = null
+    private val oauthLoopbackSockets = mutableMapOf<String, ServerSocket>()
+    private val oauthLoopbackTimeoutMs = 300_000
     private fun target(intent: Intent?): WritableMap? {
         val raw = intent?.data ?: return null
         if (raw.scheme != "bob" || raw.query != null || raw.fragment != null) return null
@@ -49,9 +59,26 @@ class BobPlatform(private val context: ReactApplicationContext) : ReactContextBa
         })
     }
     override fun invalidate() {
+        closeAllOAuthLoopbacks()
         context.removeExtraWindowEventListener(fullscreenListener)
         UiThreadUtil.runOnUiThread { BobHaptics.clear() }
         super.invalidate()
+    }
+    private fun closeAllOAuthLoopbacks() {
+        val sockets = synchronized(oauthLoopbackSockets) {
+            val copy = oauthLoopbackSockets.values.toList()
+            oauthLoopbackSockets.clear()
+            copy
+        }
+        for (socket in sockets) {
+            try { socket.close() } catch (_: Exception) {}
+        }
+    }
+    private fun closeOAuthLoopback(sessionId: String) {
+        val socket = synchronized(oauthLoopbackSockets) { oauthLoopbackSockets.remove(sessionId) }
+        if (socket != null) {
+            try { socket.close() } catch (_: Exception) {}
+        }
     }
     override fun getName() = "BobPlatform"
     override fun getConstants(): Map<String, Any> = mapOf("loopbackTesting" to BuildConfig.DEBUG, "initialAppearance" to BobAppearance.preference(context))
@@ -129,6 +156,113 @@ class BobPlatform(private val context: ReactApplicationContext) : ReactContextBa
             notificationTarget = null
             promise.resolve(selected)
         }
+    }
+    @ReactMethod fun startOAuthLoopback(promise: Promise) {
+        try {
+            closeAllOAuthLoopbacks()
+            val socket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).apply {
+                soTimeout = oauthLoopbackTimeoutMs
+            }
+            val sessionId = UUID.randomUUID().toString()
+            synchronized(oauthLoopbackSockets) { oauthLoopbackSockets[sessionId] = socket }
+            val result = Arguments.createMap().apply {
+                putString("sessionId", sessionId)
+                putString("redirectUrl", "http://127.0.0.1:${socket.localPort}/callback")
+            }
+            promise.resolve(result)
+        } catch (e: Exception) {
+            promise.reject("OAUTH_LOOPBACK_START", "Unable to start OAuth loopback listener", e)
+        }
+    }
+    @ReactMethod fun awaitOAuthLoopback(sessionId: String, promise: Promise) {
+        Thread {
+            val serverSocket = synchronized(oauthLoopbackSockets) { oauthLoopbackSockets[sessionId] }
+            if (serverSocket == null || serverSocket.isClosed) {
+                promise.reject("OAUTH_CANCELLED", "OAuth loopback session is not active")
+                return@Thread
+            }
+            val deadline = System.currentTimeMillis() + oauthLoopbackTimeoutMs
+            try {
+                while (true) {
+                    val remaining = (deadline - System.currentTimeMillis()).toInt()
+                    if (remaining <= 0) throw SocketTimeoutException("OAuth loopback timed out")
+                    serverSocket.soTimeout = remaining
+                    val client = serverSocket.accept()
+                    val callbackResult = try {
+                        client.soTimeout = 10_000
+                        val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
+                        val requestLine = reader.readLine()
+                        if (requestLine.isNullOrBlank()) {
+                            null
+                        } else {
+                            // Consume headers so the browser receives our response cleanly.
+                            while (true) {
+                                val header = reader.readLine()
+                                if (header.isNullOrEmpty()) break
+                            }
+                            val parts = requestLine.split(" ")
+                            val rawPath = if (parts.size >= 2) parts[1] else ""
+                            val uri = Uri.parse("http://127.0.0.1$rawPath")
+                            val out = client.getOutputStream()
+                            if (uri.path != "/callback") {
+                                val notFound = "Not Found".toByteArray(Charsets.UTF_8)
+                                val resp = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${notFound.size}\r\nConnection: close\r\n\r\n"
+                                out.write(resp.toByteArray(Charsets.UTF_8))
+                                out.write(notFound)
+                                out.flush()
+                                null
+                            } else {
+                                val code = uri.getQueryParameter("code")
+                                val state = uri.getQueryParameter("state")
+                                val iss = uri.getQueryParameter("iss")
+                                val error = uri.getQueryParameter("error")
+                                val errorDescription = uri.getQueryParameter("error_description")
+                                val message = if (error != null) {
+                                    "Authorization cancelled — you can return to Bob."
+                                } else {
+                                    "Authorization received — you can return to Bob."
+                                }
+                                val html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Bob</title><style>:root{color-scheme:light dark}body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center}p{font-size:17px;line-height:1.5;max-width:340px}</style></head><body><p>$message</p><script>window.close()</script></body></html>"
+                                val bodyBytes = html.toByteArray(Charsets.UTF_8)
+                                val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+                                out.write(resp.toByteArray(Charsets.UTF_8))
+                                out.write(bodyBytes)
+                                out.flush()
+                                Arguments.createMap().apply {
+                                    if (code != null) putString("code", code) else putNull("code")
+                                    if (state != null) putString("state", state) else putNull("state")
+                                    if (iss != null) putString("iss", iss) else putNull("iss")
+                                    if (error != null) putString("error", error) else putNull("error")
+                                    if (errorDescription != null) putString("errorDescription", errorDescription) else putNull("errorDescription")
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        try { client.close() } catch (_: Exception) {}
+                    }
+                    if (callbackResult != null) {
+                        closeOAuthLoopback(sessionId)
+                        promise.resolve(callbackResult)
+                        return@Thread
+                    }
+                }
+            } catch (_: SocketTimeoutException) {
+                closeOAuthLoopback(sessionId)
+                promise.reject("OAUTH_TIMEOUT", "OAuth authorization timed out")
+            } catch (_: SocketException) {
+                closeOAuthLoopback(sessionId)
+                promise.reject("OAUTH_CANCELLED", "OAuth authorization cancelled")
+            } catch (e: Exception) {
+                closeOAuthLoopback(sessionId)
+                promise.reject("OAUTH_CANCELLED", "OAuth authorization failed", e)
+            }
+        }.start()
+    }
+    @ReactMethod fun cancelOAuthLoopback(sessionId: String?, promise: Promise) {
+        if (sessionId.isNullOrEmpty()) closeAllOAuthLoopbacks() else closeOAuthLoopback(sessionId)
+        promise.resolve(true)
     }
     @ReactMethod fun scanPairing(promise: Promise) {
         val activity = context.currentActivity

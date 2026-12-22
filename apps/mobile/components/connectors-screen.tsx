@@ -217,10 +217,26 @@ function ConnectorsScreenContent({
 
  const mounted=useRef(true);
  const refreshInFlight=useRef(false);
+ const oauthLoopbackSessionRef=useRef<string|null>(null);
+
+ const cancelActiveOAuthLoopback=useCallback(()=>{
+  const sessionId=oauthLoopbackSessionRef.current;
+  if(!sessionId)return;
+  oauthLoopbackSessionRef.current=null;
+  try{
+   void NativeModules.BobPlatform?.cancelOAuthLoopback?.(sessionId)?.catch?.(()=>{});
+  }catch{
+   // Best-effort cleanup.
+  }
+ },[]);
+
  useEffect(()=>{
   mounted.current=true;
-  return()=>{mounted.current=false;};
- },[]);
+  return()=>{
+   mounted.current=false;
+   cancelActiveOAuthLoopback();
+  };
+ },[cancelActiveOAuthLoopback]);
 
  const loadConnectors=useCallback(async(silent=false)=>{
   if(refreshInFlight.current)return;
@@ -313,10 +329,11 @@ function ConnectorsScreenContent({
  },[]);
 
  const closeConnectorDetail=useCallback(()=>{
+  cancelActiveOAuthLoopback();
   setSelectedId(null);
   setSheetError('');
   setSheetNotice('');
- },[]);
+ },[cancelActiveOAuthLoopback]);
 
  const mergeConnector=useCallback((updated:ConnectorView)=>{
   setConnectors(prev=>{
@@ -326,11 +343,27 @@ function ConnectorsScreenContent({
   });
  },[]);
 
+ const discoverTools=useCallback(async(connectorId:string)=>{
+  setDiscovering(true);
+  try{
+   const res=await apiRef.current(`connectors/${connectorId}/discover`,'POST');
+   if(!mounted.current)return;
+   const tools=Array.isArray(res?.tools)?(res.tools as DiscoveredTool[]):[];
+   setDiscoveredTools(prev=>({...prev,[connectorId]:tools}));
+   if(Array.isArray(res?.allowedTools)){
+    setConnectors(prev=>prev.map(item=>item.id===connectorId?{...item,allowedTools:res.allowedTools as string[]}:item));
+   }
+  }finally{
+   if(mounted.current)setDiscovering(false);
+  }
+ },[]);
+
  const handleConnect=useCallback(async(connector:ConnectorView,options?:{useToken?:boolean;mode?:'device_code'})=>{
   if(sheetBusy||readOnly)return;
   setSheetBusy(true);
   setSheetError('');
   setSheetNotice('');
+  let loopbackSessionId:string|null=null;
   try{
    const body:Record<string,unknown>={};
    const trimmedEndpoint=endpointDraft.trim();
@@ -342,6 +375,11 @@ function ConnectorsScreenContent({
      options?.useToken||
      (connector.authKind==='device_code'&&!connector.deviceCodeReady)
     );
+   const isOAuthFlow=connector.authKind==='oauth'&&!wantsDeviceCode&&!needsToken;
+   const hasNativeLoopback=
+    isOAuthFlow&&
+    typeof NativeModules.BobPlatform?.startOAuthLoopback==='function'&&
+    typeof NativeModules.BobPlatform?.awaitOAuthLoopback==='function';
    if(wantsDeviceCode){
     body.mode='device_code';
    }else if(needsToken){
@@ -352,6 +390,19 @@ function ConnectorsScreenContent({
      return;
     }
     body.apiKey=key;
+   }else if(hasNativeLoopback){
+    cancelActiveOAuthLoopback();
+    const loopback=await NativeModules.BobPlatform.startOAuthLoopback();
+    if(!mounted.current){
+     if(loopback?.sessionId){
+      void NativeModules.BobPlatform?.cancelOAuthLoopback?.(loopback.sessionId)?.catch?.(()=>{});
+     }
+     return;
+    }
+    loopbackSessionId=loopback.sessionId;
+    oauthLoopbackSessionRef.current=loopbackSessionId;
+    body.mode='oauth';
+    body.redirectUrl=loopback.redirectUrl;
    }
    const res=await apiRef.current(`connectors/${connector.id}/connect`,'POST',body);
    if(!mounted.current)return;
@@ -368,7 +419,44 @@ function ConnectorsScreenContent({
    }else if(res?.status==='authorize'&&typeof res.authorizationUrl==='string'){
     setAuthorizingId(connector.id);
     setSheetNotice('Finish sign-in in your browser, then return to Bob.');
-    await Linking.openURL(res.authorizationUrl);
+    if(hasNativeLoopback&&loopbackSessionId){
+     const callbackPromise=Promise.resolve(
+      NativeModules.BobPlatform.awaitOAuthLoopback(loopbackSessionId),
+     );
+     callbackPromise.catch(()=>{});
+     await Linking.openURL(res.authorizationUrl);
+     const callbackResult=await callbackPromise;
+     if(oauthLoopbackSessionRef.current===loopbackSessionId){
+      oauthLoopbackSessionRef.current=null;
+     }
+     loopbackSessionId=null;
+     if(!mounted.current)return;
+     const exchangeBody:Record<string,unknown>={
+      ...(callbackResult?.state!=null?{state:callbackResult.state}:{}),
+      ...(callbackResult?.code!=null?{code:callbackResult.code}:{}),
+      ...(callbackResult?.iss!=null?{iss:callbackResult.iss}:{}),
+      ...(callbackResult?.error!=null?{error:callbackResult.error}:{}),
+      ...(callbackResult?.errorDescription!=null?{errorDescription:callbackResult.errorDescription}:{}),
+     };
+     const exchangeRes=await apiRef.current('connectors/oauth/exchange','POST',exchangeBody);
+     if(!mounted.current)return;
+     if(exchangeRes?.connector)mergeConnector(exchangeRes.connector as ConnectorView);
+     if(Array.isArray(exchangeRes?.discoveredTools)){
+      setDiscoveredTools(prev=>({...prev,[connector.id]:exchangeRes.discoveredTools as DiscoveredTool[]}));
+     }
+     setAuthorizingId(prev=>prev===connector.id?null:prev);
+     setApiKeyDraft('');
+     setShowTokenFallback(false);
+     setSheetNotice('Connected.');
+     await loadConnectors(true);
+     try{
+      await discoverTools(connector.id);
+     }catch{
+      // Non-fatal; connector is already connected.
+     }
+    }else{
+     await Linking.openURL(res.authorizationUrl);
+    }
    }else{
     setAuthorizingId(prev=>prev===connector.id?null:prev);
     setLocalDeviceCodes(prev=>{
@@ -387,6 +475,9 @@ function ConnectorsScreenContent({
    }
   }catch(err){
    if(mounted.current){
+    if((err as any)?.code==='OAUTH_CANCELLED'){
+     return;
+    }
     const msg=errorMessage(err);
     setSheetError(msg);
     if((connector.authKind==='oauth'||connector.authKind==='device_code')&&!options?.useToken&&/api token|dynamic client registration/i.test(msg)){
@@ -394,9 +485,19 @@ function ConnectorsScreenContent({
     }
    }
   }finally{
+   if(loopbackSessionId){
+    if(oauthLoopbackSessionRef.current===loopbackSessionId){
+     oauthLoopbackSessionRef.current=null;
+    }
+    try{
+     void NativeModules.BobPlatform?.cancelOAuthLoopback?.(loopbackSessionId)?.catch?.(()=>{});
+    }catch{
+     // Best-effort cleanup.
+    }
+   }
    if(mounted.current)setSheetBusy(false);
   }
- },[sheetBusy,readOnly,endpointDraft,apiKeyDraft,mergeConnector]);
+ },[sheetBusy,readOnly,endpointDraft,apiKeyDraft,cancelActiveOAuthLoopback,mergeConnector,loadConnectors,discoverTools]);
 
  const handleCopyAndOpenDeviceCode=useCallback(async(pending:PendingDeviceCode)=>{
   setSheetError('');
@@ -475,22 +576,13 @@ function ConnectorsScreenContent({
 
  const handleDiscover=useCallback(async(connector:ConnectorView)=>{
   if(discovering||sheetBusy)return;
-  setDiscovering(true);
   setSheetError('');
   try{
-   const res=await apiRef.current(`connectors/${connector.id}/discover`,'POST');
-   if(!mounted.current)return;
-   const tools=Array.isArray(res?.tools)?(res.tools as DiscoveredTool[]):[];
-   setDiscoveredTools(prev=>({...prev,[connector.id]:tools}));
-   if(Array.isArray(res?.allowedTools)){
-    setConnectors(prev=>prev.map(item=>item.id===connector.id?{...item,allowedTools:res.allowedTools as string[]}:item));
-   }
+   await discoverTools(connector.id);
   }catch(err){
    if(mounted.current)setSheetError(errorMessage(err));
-  }finally{
-   if(mounted.current)setDiscovering(false);
   }
- },[discovering,sheetBusy]);
+ },[discovering,sheetBusy,discoverTools]);
 
  const handleToggleEnabled=useCallback(async(connector:ConnectorView)=>{
   if(sheetBusy||readOnly)return;

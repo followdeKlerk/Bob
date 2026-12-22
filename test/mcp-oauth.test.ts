@@ -36,9 +36,19 @@ type MockOAuthServer = {
   close: () => Promise<void>;
 };
 
-async function startMockOAuthMcpServer(): Promise<MockOAuthServer> {
+async function startMockOAuthMcpServer(opts: {
+  issParameterSupported?: boolean;
+  requireClientSecretPost?: boolean;
+  preRegisteredClient?: { clientId: string; clientSecret?: string };
+} = {}): Promise<MockOAuthServer> {
   const stats = { registrations: 0, codeExchanges: 0, refreshes: 0, mcpRequests: 0 };
-  const registeredClients = new Map<string, { redirectUris: string[] }>();
+  const registeredClients = new Map<string, { redirectUris: string[]; clientSecret?: string }>();
+  if (opts.preRegisteredClient) {
+    registeredClients.set(opts.preRegisteredClient.clientId, {
+      redirectUris: [],
+      clientSecret: opts.preRegisteredClient.clientSecret,
+    });
+  }
   const pendingCodes = new Map<string, { clientId: string; redirectUri: string; codeChallenge: string; scope?: string }>();
   let activeAccessToken = '';
   let activeRefreshToken = '';
@@ -72,9 +82,12 @@ async function startMockOAuthMcpServer(): Promise<MockOAuthServer> {
           registration_endpoint: `${baseUrl}/oauth/register`,
           response_types_supported: ['code'],
           grant_types_supported: ['authorization_code', 'refresh_token'],
-          token_endpoint_auth_methods_supported: ['none'],
+          token_endpoint_auth_methods_supported: opts.requireClientSecretPost
+            ? ['client_secret_post']
+            : ['none'],
           code_challenge_methods_supported: ['S256'],
           scopes_supported: ['prototyper.read', 'prototyper.write'],
+          ...(opts.issParameterSupported ? { authorization_response_iss_parameter_supported: true } : {}),
         }),
       );
       return;
@@ -82,17 +95,29 @@ async function startMockOAuthMcpServer(): Promise<MockOAuthServer> {
 
     if (url.pathname === '/oauth/register' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req));
+      if (opts.requireClientSecretPost && body.token_endpoint_auth_method === 'none') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: 'invalid_client_metadata',
+            error_description: 'token_endpoint_auth_method=none is not supported',
+          }),
+        );
+        return;
+      }
       stats.registrations++;
       const clientId = `client-${stats.registrations}`;
-      registeredClients.set(clientId, { redirectUris: body.redirect_uris ?? [] });
+      const clientSecret = opts.requireClientSecretPost ? `secret-${stats.registrations}` : undefined;
+      registeredClients.set(clientId, { redirectUris: body.redirect_uris ?? [], clientSecret });
       res.writeHead(201, { 'content-type': 'application/json' });
       res.end(
         JSON.stringify({
           client_id: clientId,
+          ...(clientSecret ? { client_secret: clientSecret } : {}),
           redirect_uris: body.redirect_uris,
           grant_types: body.grant_types,
           response_types: body.response_types,
-          token_endpoint_auth_method: 'none',
+          token_endpoint_auth_method: opts.requireClientSecretPost ? 'client_secret_post' : 'none',
         }),
       );
       return;
@@ -111,6 +136,7 @@ async function startMockOAuthMcpServer(): Promise<MockOAuthServer> {
       const cb = new URL(redirectUri);
       cb.searchParams.set('code', code);
       if (state) cb.searchParams.set('state', state);
+      if (opts.issParameterSupported) cb.searchParams.set('iss', baseUrl);
       res.writeHead(302, { location: cb.href });
       res.end();
       return;
@@ -127,6 +153,17 @@ async function startMockOAuthMcpServer(): Promise<MockOAuthServer> {
           res.writeHead(400, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: 'invalid_grant' }));
           return;
+        }
+        const regClient = registeredClients.get(pending.clientId);
+        if (regClient?.clientSecret) {
+          const postSecret = params.get('client_secret');
+          const authHeader = req.headers.authorization;
+          const expectedBasic = `Basic ${Buffer.from(`${pending.clientId}:${regClient.clientSecret}`).toString('base64')}`;
+          if (postSecret !== regClient.clientSecret && authHeader !== expectedBasic) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'invalid_client', error_description: 'Missing or invalid client_secret' }));
+            return;
+          }
         }
         const computed = createHash('sha256').update(verifier).digest('base64url');
         if (computed !== pending.codeChallenge) {
@@ -376,5 +413,74 @@ test('Static bearer MCP credentials remain preserved alongside OAuth support', (
     assert.ok(provider && 'token' in provider);
   } finally {
     state.close();
+  }
+});
+
+test('MCP OAuth forwards RFC 9207 iss and supports AS requiring client_secret_post when token_endpoint_auth_method is omitted', { timeout: 30000 }, async () => {
+  const mock = await startMockOAuthMcpServer({
+    issParameterSupported: true,
+    requireClientSecretPost: true,
+  });
+  const state = new State(mkdtempSync(join(process.env.TMPDIR!, 'bob-mcp-oauth-iss-')));
+  try {
+    const result = await authorizeMcpConnection({
+      serverId: 'strict-as',
+      endpoint: mock.mcpUrl,
+      store: state,
+      onAuthorizationUrl: async (authUrl) => {
+        const r = await fetch(authUrl.href, { redirect: 'manual' });
+        assert.equal(r.status, 302);
+        const location = r.headers.get('location')!;
+        assert.equal(new URL(location).searchParams.get('iss'), mock.baseUrl);
+        const cbRes = await fetch(location);
+        assert.equal(cbRes.status, 200);
+      },
+    });
+    assert.equal(result.authorized, true);
+    assert.equal(mock.stats.registrations, 1);
+    assert.equal(mock.stats.codeExchanges, 1);
+    const stored = readMcpOAuthState(state, 'strict-as', mock.mcpUrl);
+    assert.equal(stored?.latestClient?.token_endpoint_auth_method, 'client_secret_post');
+    assert.ok(stored?.latestClient?.client_secret);
+  } finally {
+    state.close();
+    await mock.close();
+  }
+});
+
+test('MCP OAuth skips DCR when BOB_CONNECTOR_<ID>_CLIENT_ID static client env vars are configured', { timeout: 30000 }, async () => {
+  const mock = await startMockOAuthMcpServer({
+    issParameterSupported: true,
+    requireClientSecretPost: true,
+    preRegisteredClient: { clientId: 'static-cid-1', clientSecret: 'static-csec-1' },
+  });
+  const state = new State(mkdtempSync(join(process.env.TMPDIR!, 'bob-mcp-oauth-static-')));
+  const prevId = process.env.BOB_CONNECTOR_MY_APP_CLIENT_ID;
+  const prevSecret = process.env.BOB_CONNECTOR_MY_APP_CLIENT_SECRET;
+  process.env.BOB_CONNECTOR_MY_APP_CLIENT_ID = 'static-cid-1';
+  process.env.BOB_CONNECTOR_MY_APP_CLIENT_SECRET = 'static-csec-1';
+  try {
+    const result = await authorizeMcpConnection({
+      serverId: 'my-app',
+      endpoint: mock.mcpUrl,
+      store: state,
+      onAuthorizationUrl: async (authUrl) => {
+        assert.equal(authUrl.searchParams.get('client_id'), 'static-cid-1');
+        const r = await fetch(authUrl.href, { redirect: 'manual' });
+        assert.equal(r.status, 302);
+        const cbRes = await fetch(r.headers.get('location')!);
+        assert.equal(cbRes.status, 200);
+      },
+    });
+    assert.equal(result.authorized, true);
+    assert.equal(mock.stats.registrations, 0, 'DCR must be skipped for static client');
+    assert.equal(mock.stats.codeExchanges, 1);
+  } finally {
+    if (prevId === undefined) delete process.env.BOB_CONNECTOR_MY_APP_CLIENT_ID;
+    else process.env.BOB_CONNECTOR_MY_APP_CLIENT_ID = prevId;
+    if (prevSecret === undefined) delete process.env.BOB_CONNECTOR_MY_APP_CLIENT_SECRET;
+    else process.env.BOB_CONNECTOR_MY_APP_CLIENT_SECRET = prevSecret;
+    state.close();
+    await mock.close();
   }
 });

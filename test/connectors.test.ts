@@ -100,7 +100,11 @@ async function startSimpleMcpServer(opts: { expectedBearer?: string; tools?: str
   };
 }
 
-async function startMockOAuthServer(opts: { omitRegistrationEndpoint?: boolean } = {}) {
+async function startMockOAuthServer(opts: {
+  omitRegistrationEndpoint?: boolean;
+  issParameterSupported?: boolean;
+  rejectRegistrationError?: { status?: number; error: string; error_description?: string };
+} = {}) {
   const registeredClients = new Map<string, { redirectUris: string[] }>();
   const pendingCodes = new Map<string, { clientId: string; redirectUri: string; codeChallenge: string }>();
   let issuedAccessToken = '';
@@ -148,6 +152,7 @@ async function startMockOAuthServer(opts: { omitRegistrationEndpoint?: boolean }
           grant_types_supported: ['authorization_code', 'refresh_token'],
           token_endpoint_auth_methods_supported: ['none'],
           code_challenge_methods_supported: ['S256'],
+          ...(opts.issParameterSupported ? { authorization_response_iss_parameter_supported: true } : {}),
         }),
       );
       return;
@@ -155,6 +160,18 @@ async function startMockOAuthServer(opts: { omitRegistrationEndpoint?: boolean }
 
     if (url.pathname === '/oauth/register' && req.method === 'POST') {
       const payload = JSON.parse(await readBodyText(req));
+      if (opts.rejectRegistrationError) {
+        res.writeHead(opts.rejectRegistrationError.status ?? 400, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: opts.rejectRegistrationError.error,
+            ...(opts.rejectRegistrationError.error_description
+              ? { error_description: opts.rejectRegistrationError.error_description }
+              : {}),
+          }),
+        );
+        return;
+      }
       const clientId = `client-${++clientCounter}`;
       registeredClients.set(clientId, { redirectUris: payload.redirect_uris ?? [] });
       res.writeHead(201, { 'content-type': 'application/json' });
@@ -181,6 +198,7 @@ async function startMockOAuthServer(opts: { omitRegistrationEndpoint?: boolean }
       const cb = new URL(redirectUri);
       cb.searchParams.set('code', code);
       if (state) cb.searchParams.set('state', state);
+      if (opts.issParameterSupported) cb.searchParams.set('iss', baseUrl);
       res.writeHead(302, { location: cb.href });
       res.end();
       return;
@@ -373,6 +391,9 @@ test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog
     assert.equal(linear.pendingOAuth, true);
 
     const figma = views.find((v) => v.id === 'figma')!;
+    assert.equal(figma.authKind, 'api_key');
+    assert.equal(figma.keyLabel, 'Personal Access Token');
+    assert.equal(figma.keyHint, 'figd_...');
     assert.equal(figma.configured, false);
     assert.equal(figma.enabled, false);
     assert.equal(figma.connected, false);
@@ -829,6 +850,192 @@ test('RFC 8628 Device Code flow transitions connector from pendingDeviceCode to 
     mockDeviceServer.closeAllConnections();
     await new Promise<void>((resolve) => mockDeviceServer.close(() => resolve()));
     await bearerMcp.close();
+    state.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('OAuth loopback redirectUrl + POST /v1/connectors/oauth/exchange + RFC 9207 iss + registration error surfacing', { timeout: 25000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bob-connectors-loopback-'));
+  const state = new State(dir);
+  const runtime = await openRuntime(state);
+  const app = await serve(state, { port: 0, runtime });
+  const issOAuthMcp = await startMockOAuthServer({ issParameterSupported: true });
+  const badRedirectMcp = await startMockOAuthServer({
+    rejectRegistrationError: {
+      status: 400,
+      error: 'invalid_redirect_uri',
+      error_description: 'Redirect URI must be loopback or HTTPS',
+    },
+  });
+  const regNotSupportedMcp = await startMockOAuthServer({
+    rejectRegistrationError: {
+      status: 400,
+      error: 'registration_not_supported',
+      error_description: 'Dynamic registration disabled',
+    },
+  });
+
+  const port = (app.server.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+  const device = state.pair(state.invite().token, 'Phone');
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${device.credential}`,
+    'x-bob-backend': state.id,
+  };
+
+  try {
+    // 1. Reject invalid / non-loopback redirectUrl values with 400.
+    for (const badRedirect of [
+      'https://evil.example:443/callback',
+      'http://127.0.0.1/callback',
+      'http://127.0.0.1:12345/other',
+      'http://127.0.0.1:12345/callback?foo=1',
+      'http://127.0.0.1:12345/callback#frag',
+      'http://user:pass@127.0.0.1:12345/callback',
+      'not-a-url',
+    ]) {
+      const badRes = await fetch(`${base}/v1/connectors/notion/connect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ endpoint: issOAuthMcp.endpoint, redirectUrl: badRedirect }),
+      });
+      assert.equal(badRes.status, 400, `expected 400 for redirectUrl=${badRedirect}`);
+      const badJson = (await badRes.json()) as { error: string };
+      assert.equal(badJson.error, 'Invalid loopback redirectUrl');
+    }
+
+    // 2. Unauthenticated POST /v1/connectors/oauth/exchange is rejected with 401.
+    const unauthExchange = await fetch(`${base}/v1/connectors/oauth/exchange`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state: 'abc', code: 'def' }),
+    });
+    assert.equal(unauthExchange.status, 401);
+
+    // 3. Valid loopback redirectUrl + RFC 9207 iss validation failure when wrong iss is supplied.
+    const loopbackRedirect = 'http://127.0.0.1:43210/callback';
+    const beginBadIss = await fetch(`${base}/v1/connectors/notion/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: issOAuthMcp.endpoint, redirectUrl: loopbackRedirect }),
+    });
+    assert.equal(beginBadIss.status, 200);
+    const beginBadIssJson = (await beginBadIss.json()) as { status: string; authorizationUrl: string };
+    assert.equal(beginBadIssJson.status, 'authorize');
+    assert.equal(new URL(beginBadIssJson.authorizationUrl).searchParams.get('redirect_uri'), loopbackRedirect);
+
+    const idpBadIss = await fetch(beginBadIssJson.authorizationUrl, { redirect: 'manual' });
+    assert.equal(idpBadIss.status, 302);
+    const cbBadIssUrl = new URL(idpBadIss.headers.get('location')!);
+    assert.equal(`${cbBadIssUrl.origin}${cbBadIssUrl.pathname}`, loopbackRedirect);
+    assert.ok(cbBadIssUrl.searchParams.get('iss'), 'mock AS must include iss');
+
+    const wrongIssRes = await fetch(`${base}/v1/connectors/oauth/exchange`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        state: cbBadIssUrl.searchParams.get('state'),
+        code: cbBadIssUrl.searchParams.get('code'),
+        iss: 'https://wrong-issuer.invalid',
+      }),
+    });
+    assert.equal(wrongIssRes.status, 400);
+
+    // 4. Valid loopback redirectUrl + POST /v1/connectors/oauth/exchange with matching iss succeeds.
+    const beginRes = await fetch(`${base}/v1/connectors/notion/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: issOAuthMcp.endpoint, redirectUrl: loopbackRedirect }),
+    });
+    assert.equal(beginRes.status, 200);
+    const beginJson = (await beginRes.json()) as { status: string; authorizationUrl: string };
+    assert.equal(beginJson.status, 'authorize');
+
+    const idpRes = await fetch(beginJson.authorizationUrl, { redirect: 'manual' });
+    assert.equal(idpRes.status, 302);
+    const cbUrl = new URL(idpRes.headers.get('location')!);
+    const exchangeState = cbUrl.searchParams.get('state')!;
+    const exchangeCode = cbUrl.searchParams.get('code')!;
+    const exchangeIss = cbUrl.searchParams.get('iss')!;
+
+    const exchangeRes = await fetch(`${base}/v1/connectors/oauth/exchange`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        state: exchangeState,
+        code: exchangeCode,
+        iss: exchangeIss,
+      }),
+    });
+    assert.equal(exchangeRes.status, 200);
+    const exchangeJson = (await exchangeRes.json()) as {
+      status: string;
+      serverId: string;
+      connector: { id: string; connected: boolean; authType: string; allowedTools: string[]; pendingOAuth?: boolean };
+    };
+    assert.equal(exchangeJson.status, 'connected');
+    assert.equal(exchangeJson.serverId, 'notion');
+    assert.equal(exchangeJson.connector.id, 'notion');
+    assert.equal(exchangeJson.connector.connected, true);
+    assert.equal(exchangeJson.connector.authType, 'oauth');
+    assert.equal(exchangeJson.connector.pendingOAuth, undefined);
+    assert.deepEqual(exchangeJson.connector.allowedTools, ['list_messages']);
+
+    // 5. OAuth error reported to POST /v1/connectors/oauth/exchange consumes state and returns 400.
+    const beginCancel = await fetch(`${base}/v1/connectors/canva/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: issOAuthMcp.endpoint, redirectUrl: loopbackRedirect }),
+    });
+    const beginCancelJson = (await beginCancel.json()) as { authorizationUrl: string };
+    const cancelState = new URL(beginCancelJson.authorizationUrl).searchParams.get('state')!;
+    const errExchange = await fetch(`${base}/v1/connectors/oauth/exchange`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        state: cancelState,
+        error: 'access_denied',
+        errorDescription: 'User cancelled consent',
+      }),
+    });
+    assert.equal(errExchange.status, 400);
+    const errExchangeJson = (await errExchange.json()) as { error: string };
+    assert.equal(errExchangeJson.error, 'User cancelled consent');
+
+    // 6. invalid_redirect_uri from DCR is NOT masked as "does not support automatic OAuth sign-in".
+    const invalidRedirectRes = await fetch(`${base}/v1/connectors/miro/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: badRedirectMcp.endpoint }),
+    });
+    assert.equal(invalidRedirectRes.status, 422);
+    const invalidRedirectJson = (await invalidRedirectRes.json()) as { error: string };
+    assert.ok(
+      !invalidRedirectJson.error.includes('does not support automatic OAuth sign-in'),
+      `unexpectedly masked error: ${invalidRedirectJson.error}`,
+    );
+    assert.match(invalidRedirectJson.error, /invalid_redirect_uri/);
+    assert.match(invalidRedirectJson.error, /Redirect URI must be loopback or HTTPS/);
+
+    // 7. registration_not_supported from DCR still maps to the friendly 400 message.
+    const regNotSupportedRes = await fetch(`${base}/v1/connectors/webflow/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: regNotSupportedMcp.endpoint }),
+    });
+    assert.equal(regNotSupportedRes.status, 400);
+    const regNotSupportedJson = (await regNotSupportedRes.json()) as { error: string };
+    assert.equal(
+      regNotSupportedJson.error,
+      'This server does not support automatic OAuth sign-in. Use an API token instead.',
+    );
+  } finally {
+    await regNotSupportedMcp.close();
+    await badRedirectMcp.close();
+    await issOAuthMcp.close();
+    await app.close();
     state.close();
     rmSync(dir, { recursive: true, force: true });
   }

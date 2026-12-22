@@ -72,6 +72,7 @@ import {
   getPendingConnectorDeviceCodes,
   startConnectorDeviceFlow,
 } from "./connector-device-flow.js";
+import { RegistrationRejectedError } from "@modelcontextprotocol/client";
 import {
   beginMcpOAuthRedirect,
   clearMcpCredentials,
@@ -98,6 +99,35 @@ function validateDirectory(cwd: string | undefined) {
   if (cwd === undefined) return;
   try { if (isAbsolute(cwd) && statSync(cwd).isDirectory()) return; } catch { /* reported as a scoped input error below */ }
   throw new HttpError(400, "Working directory must be an existing absolute backend directory");
+}
+function validateLoopbackRedirectUrl(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, "Invalid loopback redirectUrl");
+  }
+  const portNum = parsed.port ? Number(parsed.port) : NaN;
+  const validPort =
+    /^\d+$/.test(parsed.port) &&
+    Number.isInteger(portNum) &&
+    portNum >= 1 &&
+    portNum <= 65535;
+  if (
+    parsed.protocol !== "http:" ||
+    (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") ||
+    !validPort ||
+    parsed.pathname !== "/callback" ||
+    parsed.search !== "" ||
+    parsed.hash !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    raw.includes("?") ||
+    raw.includes("#")
+  ) {
+    throw new HttpError(400, "Invalid loopback redirectUrl");
+  }
+  return parsed.toString();
 }
 async function body(req: IncomingMessage, maxSize = 300000) {
   let size = 0;
@@ -361,6 +391,7 @@ export async function serve(
           return sendConnectorOAuthHtml(res, 400, `${connectorName} authorization denied`, detail);
         }
         const code = url.searchParams.get("code");
+        const iss = url.searchParams.get("iss") ?? undefined;
         if (!code) {
           return sendConnectorOAuthHtml(
             res,
@@ -376,13 +407,20 @@ export async function serve(
             store: state,
             redirectUrl: pending.redirectUrl,
             authorizationCode: code,
+            iss,
           });
         } catch (err) {
+          const rawMessage = err instanceof Error ? err.message : "OAuth token exchange failed.";
+          console.warn("[connectors] oauth error", {
+            connectorId: pending.serverId,
+            redirectUrl: pending.redirectUrl,
+            error: rawMessage,
+          });
           return sendConnectorOAuthHtml(
             res,
             400,
             `${connectorName} authorization failed`,
-            err instanceof Error ? err.message : "OAuth token exchange failed."
+            rawMessage
           );
         }
         await tryDiscoverConnectorTools(pending.serverId, pending.endpoint);
@@ -615,6 +653,88 @@ export async function serve(
           ),
         });
       }
+      if (path === "/v1/connectors/oauth/exchange" && req.method === "POST") {
+        const input = z
+          .object({
+            state: z.string().optional(),
+            code: z.string().optional(),
+            iss: z.string().optional(),
+            error: z.string().optional(),
+            errorDescription: z.string().optional(),
+          })
+          .strict()
+          .parse(await body(req));
+        const stateToken = input.state?.trim();
+        if (!stateToken) {
+          throw new HttpError(400, "OAuth state is required");
+        }
+        prunePendingConnectorOAuth();
+        const pending = pendingConnectorOAuth.get(stateToken);
+        pendingConnectorOAuth.delete(stateToken);
+        const oauthError = input.error?.trim();
+        if (oauthError) {
+          const detail = input.errorDescription?.trim() || oauthError;
+          console.warn("[connectors] oauth error", {
+            connectorId: pending?.serverId,
+            redirectUrl: pending?.redirectUrl,
+            error: detail,
+          });
+          throw new HttpError(400, detail);
+        }
+        if (!pending || pending.expiresAt <= Date.now()) {
+          throw new HttpError(
+            400,
+            "This authorization session is invalid or has expired. Please start again from Bob."
+          );
+        }
+        const code = input.code?.trim();
+        if (!code) {
+          throw new HttpError(400, "OAuth authorization code is required");
+        }
+        try {
+          await finishMcpOAuthRedirect({
+            serverId: pending.serverId,
+            endpoint: pending.endpoint,
+            store: state,
+            redirectUrl: pending.redirectUrl,
+            authorizationCode: code,
+            iss: input.iss?.trim() || undefined,
+          });
+        } catch (err) {
+          const rawMessage = err instanceof Error ? err.message : "OAuth token exchange failed.";
+          console.warn("[connectors] oauth error", {
+            connectorId: pending.serverId,
+            redirectUrl: pending.redirectUrl,
+            error: rawMessage,
+          });
+          throw new HttpError(400, rawMessage);
+        }
+        const latestEntries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+        const current = latestEntries.find((c) => c.id === pending.serverId);
+        const enabledConn: McpConnectionConfig = current
+          ? { ...current, endpoint: pending.endpoint, enabled: true }
+          : {
+              id: pending.serverId,
+              endpoint: pending.endpoint,
+              allowedTools: [],
+              enabled: true,
+            };
+        state.set("mcpConnections", [
+          ...latestEntries.filter((c) => c.id !== pending.serverId),
+          enabledConn,
+        ]);
+        const { discoveredTools, discoveryError } = await tryDiscoverConnectorTools(
+          pending.serverId,
+          pending.endpoint
+        );
+        return send(res, 200, {
+          status: "connected",
+          serverId: pending.serverId,
+          connector: getConnectorView(pending.serverId),
+          ...(discoveredTools ? { discoveredTools } : {}),
+          ...(discoveryError ? { discoveryError } : {}),
+        });
+      }
       const connectorMatch =
         /^\/v1\/connectors\/([^/]+)\/(connect|disconnect|discover|tools|device-cancel)$/.exec(path);
       if (connectorMatch) {
@@ -629,9 +749,14 @@ export async function serve(
               name: z.string().min(1).max(120).optional(),
               skipOAuth: z.boolean().optional(),
               mode: z.enum(["oauth", "device_code", "api_key"]).optional(),
+              redirectUrl: z.string().min(1).max(2048).optional(),
             })
             .strict()
             .parse(await optionalBody(req));
+          const validatedRedirectUrl =
+            input.redirectUrl !== undefined
+              ? validateLoopbackRedirectUrl(input.redirectUrl)
+              : undefined;
           const catalogEntry = findCatalogConnector(connectorId);
           const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
           const existing = entries.find((c) => c.id === connectorId);
@@ -779,7 +904,8 @@ export async function serve(
           const fallbackHost =
             addr && typeof addr === "object" ? `${host}:${addr.port}` : `${host}:${options.port}`;
           const reqHost = req.headers.host || fallbackHost;
-          const redirectUrl = `${proto}://${reqHost}/v1/connectors/oauth/callback`;
+          const redirectUrl =
+            validatedRedirectUrl ?? `${proto}://${reqHost}/v1/connectors/oauth/callback`;
 
           let oauthResult: Awaited<ReturnType<typeof beginMcpOAuthRedirect>>;
           try {
@@ -791,6 +917,11 @@ export async function serve(
             });
           } catch (err) {
             const rawMessage = err instanceof Error ? err.message : "OAuth discovery failed";
+            console.warn("[connectors] oauth error", {
+              connectorId,
+              redirectUrl,
+              error: rawMessage,
+            });
             const cause =
               err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
             const causeCode =
@@ -800,7 +931,39 @@ export async function serve(
             const causeMessage = cause instanceof Error ? cause.message : "";
             const combined = `${rawMessage} ${causeCode} ${causeMessage}`;
 
-            if (/dynamic client registration/i.test(combined)) {
+            if (err instanceof RegistrationRejectedError) {
+              let parsedBody: { error?: unknown; error_description?: unknown } | undefined;
+              try {
+                const candidate = JSON.parse(err.body);
+                if (candidate && typeof candidate === "object") {
+                  parsedBody = candidate as { error?: unknown; error_description?: unknown };
+                }
+              } catch {
+                // Non-JSON registration error body; fall through to rawMessage.
+              }
+              const errCode = typeof parsedBody?.error === "string" ? parsedBody.error.trim() : "";
+              const errDesc =
+                typeof parsedBody?.error_description === "string"
+                  ? parsedBody.error_description.trim()
+                  : "";
+              if (errCode === "registration_not_supported") {
+                return send(res, 400, {
+                  error:
+                    "This server does not support automatic OAuth sign-in. Use an API token instead.",
+                });
+              }
+              const surfaced =
+                errDesc && errCode
+                  ? `${errCode}: ${errDesc}`
+                  : errDesc || errCode || rawMessage;
+              return send(res, 422, { error: surfaced });
+            }
+
+            if (
+              /does not support dynamic client registration|registration_not_supported/i.test(
+                combined
+              )
+            ) {
               return send(res, 400, {
                 error:
                   "This server does not support automatic OAuth sign-in. Use an API token instead.",

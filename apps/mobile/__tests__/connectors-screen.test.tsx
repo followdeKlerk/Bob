@@ -533,3 +533,160 @@ test('device_code connector with deviceCodeReady=false shows API token input dir
  expect(findButton(sheet,'Connect GitHub')).toBeDefined();
  expect(allText(sheet)).toContain('BOB_GITHUB_CLIENT_ID');
 });
+
+test('uses Android native OAuth loopback listener when available, exchanges callback code, refreshes connectors, and discovers tools',async()=>{
+ const prevBobPlatform=NativeModules.BobPlatform;
+ try{
+  const callOrder:string[]=[];
+  const startOAuthLoopback=jest.fn(async()=>{
+   callOrder.push('startOAuthLoopback');
+   return {sessionId:'sess-1',redirectUrl:'http://127.0.0.1:43210/callback'};
+  });
+  const awaitOAuthLoopback=jest.fn(async(sessionId:string)=>{
+   callOrder.push(`awaitOAuthLoopback:${sessionId}`);
+   return {
+    code:'auth_code_xyz',
+    state:'st_123',
+    iss:'https://auth.notion.so',
+    error:null,
+    errorDescription:null,
+   };
+  });
+  const cancelOAuthLoopback=jest.fn(async()=>true);
+  NativeModules.BobPlatform={
+   ...prevBobPlatform,
+   startOAuthLoopback,
+   awaitOAuthLoopback,
+   cancelOAuthLoopback,
+  };
+
+  const openUrl=jest.spyOn(Linking,'openURL').mockImplementation(async(url:string)=>{
+   callOrder.push(`openURL:${url}`);
+   return true as any;
+  });
+
+  let current=sampleConnectors();
+  const request=jest.fn(async(path:string,method='GET',body?:any)=>{
+   if(path==='connectors'&&method==='GET')return {connectors:current};
+   if(path==='connectors/notion/connect'&&method==='POST'){
+    const updated:ConnectorView={...current.find(c=>c.id==='notion')!,pendingOAuth:true};
+    current=current.map(c=>c.id==='notion'?updated:c);
+    return {status:'authorize',authorizationUrl:'https://auth.notion.so/authorize?state=st_123',connector:updated};
+   }
+   if(path==='connectors/oauth/exchange'&&method==='POST'){
+    const updated:ConnectorView={
+     ...current.find(c=>c.id==='notion')!,
+     connected:true,
+     configured:true,
+     enabled:true,
+     credentialPresent:true,
+     pendingOAuth:false,
+     allowedTools:['search_pages'],
+    };
+    current=current.map(c=>c.id==='notion'?updated:c);
+    return {status:'connected',connector:updated};
+   }
+   if(path==='connectors/notion/discover'&&method==='POST'){
+    return {
+     tools:[{name:'search_pages',description:'Search Notion pages'}],
+     allowedTools:['search_pages'],
+    };
+   }
+   return {};
+  });
+
+  const tree=await renderScreen({request});
+
+  await act(async()=>tree.root.findByProps({testID:'connector-row-notion'}).props.onPress());
+  await act(async()=>findButton(tree.root,'Connect Notion').props.onPress());
+
+  expect(startOAuthLoopback).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith('connectors/notion/connect','POST',{
+   mode:'oauth',
+   redirectUrl:'http://127.0.0.1:43210/callback',
+  });
+  expect(openUrl).toHaveBeenCalledWith('https://auth.notion.so/authorize?state=st_123');
+  // awaitOAuthLoopback must start BEFORE Linking.openURL
+  expect(callOrder.indexOf('awaitOAuthLoopback:sess-1')).toBeGreaterThan(-1);
+  expect(callOrder.indexOf('awaitOAuthLoopback:sess-1')).toBeLessThan(
+   callOrder.indexOf('openURL:https://auth.notion.so/authorize?state=st_123'),
+  );
+  expect(request).toHaveBeenCalledWith('connectors/oauth/exchange','POST',{
+   state:'st_123',
+   code:'auth_code_xyz',
+   iss:'https://auth.notion.so',
+  });
+  expect(request).toHaveBeenCalledWith('connectors/notion/discover','POST');
+  expect(request.mock.calls.filter(c=>c[0]==='connectors'&&c[1]==='GET').length).toBeGreaterThanOrEqual(2);
+  expect(cancelOAuthLoopback).not.toHaveBeenCalled();
+
+  const sheet=tree.root.findByProps({testID:'connector-detail-sheet'});
+  expect(allText(sheet)).toContain('Connected');
+  expect(allText(sheet)).toContain('search_pages');
+ }finally{
+  NativeModules.BobPlatform=prevBobPlatform;
+ }
+});
+
+test('falls back cleanly to backend-hosted OAuth flow when native startOAuthLoopback is absent',async()=>{
+ const prevBobPlatform=NativeModules.BobPlatform;
+ try{
+  NativeModules.BobPlatform={...prevBobPlatform,startOAuthLoopback:undefined,awaitOAuthLoopback:undefined};
+  const openUrl=jest.spyOn(Linking,'openURL').mockResolvedValue(true as any);
+  let current=sampleConnectors();
+  const request=jest.fn(async(path:string,method='GET')=>{
+   if(path==='connectors'&&method==='GET')return {connectors:current};
+   if(path==='connectors/notion/connect'&&method==='POST'){
+    const updated:ConnectorView={...current.find(c=>c.id==='notion')!,pendingOAuth:true};
+    current=current.map(c=>c.id==='notion'?updated:c);
+    return {status:'authorize',authorizationUrl:'https://auth.notion.so/authorize?state=fallback',connector:updated};
+   }
+   return {};
+  });
+
+  const tree=await renderScreen({request});
+
+  await act(async()=>tree.root.findByProps({testID:'connector-row-notion'}).props.onPress());
+  await act(async()=>findButton(tree.root,'Connect Notion').props.onPress());
+
+  expect(request).toHaveBeenCalledWith('connectors/notion/connect','POST',{});
+  expect(openUrl).toHaveBeenCalledWith('https://auth.notion.so/authorize?state=fallback');
+  expect(request.mock.calls.some(c=>c[0]==='connectors/oauth/exchange')).toBe(false);
+  expect(allText(tree.root.findByProps({testID:'connector-detail-sheet'}))).toContain('Finish sign-in in your browser');
+ }finally{
+  NativeModules.BobPlatform=prevBobPlatform;
+ }
+});
+
+test('cancels native OAuth loopback session if Linking.openURL fails',async()=>{
+ const prevBobPlatform=NativeModules.BobPlatform;
+ try{
+  const startOAuthLoopback=jest.fn(async()=>({sessionId:'sess-err',redirectUrl:'http://127.0.0.1:43211/callback'}));
+  const awaitOAuthLoopback=jest.fn(()=>new Promise(()=>{}));
+  const cancelOAuthLoopback=jest.fn(async()=>true);
+  NativeModules.BobPlatform={
+   ...prevBobPlatform,
+   startOAuthLoopback,
+   awaitOAuthLoopback,
+   cancelOAuthLoopback,
+  };
+  jest.spyOn(Linking,'openURL').mockRejectedValue(new Error('No browser available'));
+
+  const request=jest.fn(async(path:string,method='GET')=>{
+   if(path==='connectors'&&method==='GET')return {connectors:sampleConnectors()};
+   if(path==='connectors/notion/connect'&&method==='POST'){
+    return {status:'authorize',authorizationUrl:'https://auth.notion.so/authorize?state=err'};
+   }
+   return {};
+  });
+
+  const tree=await renderScreen({request});
+  await act(async()=>tree.root.findByProps({testID:'connector-row-notion'}).props.onPress());
+  await act(async()=>findButton(tree.root,'Connect Notion').props.onPress());
+
+  expect(cancelOAuthLoopback).toHaveBeenCalledWith('sess-err');
+  expect(allText(tree.root.findByProps({testID:'connector-detail-sheet'}))).toContain('No browser available');
+ }finally{
+  NativeModules.BobPlatform=prevBobPlatform;
+ }
+});
