@@ -1,0 +1,539 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { CONNECTOR_CATALOG, buildConnectorViews } from '../src/connector-catalog.js';
+import { McpConnection, validateMcpEndpoint, type McpConnectionConfig } from '../src/interactive.js';
+import { mcpBearerKey, mcpOAuthKey, type McpCredentialStore } from '../src/mcp-oauth.js';
+import { openRuntime } from '../src/runtime.js';
+import { serve } from '../src/server.js';
+import { State } from '../src/state.js';
+
+function createMemoryStore(initial: Record<string, unknown> = {}): McpCredentialStore {
+  const map = new Map<string, unknown>(Object.entries(initial));
+  return {
+    get<T>(key: string): T | undefined {
+      return map.get(key) as T | undefined;
+    },
+    set(key: string, value: unknown) {
+      map.set(key, value);
+    },
+    delete(key: string) {
+      map.delete(key);
+    },
+  };
+}
+
+async function readBodyText(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function startSimpleMcpServer(opts: { expectedBearer?: string; tools?: string[] } = {}) {
+  const toolNames = opts.tools ?? ['search_docs', 'fetch_item'];
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: 'Test Connector MCP', version: '1.0.0' });
+      for (const name of toolNames) {
+        server.registerTool(
+          name,
+          { description: `Tool ${name}`, inputSchema: z.object({}) },
+          async () => ({ content: [{ type: 'text', text: `ok:${name}` }] }),
+        );
+      }
+      return server;
+    },
+    { responseMode: 'json', keepAliveMs: 0 },
+  );
+
+  const httpServer = createServer(async (req, res) => {
+    if (opts.expectedBearer && req.headers.authorization !== `Bearer ${opts.expectedBearer}`) {
+      res.writeHead(401, { 'content-type': 'text/plain' });
+      res.end('Unauthorized');
+      return;
+    }
+    const addr = httpServer.address() as AddressInfo;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (v === undefined) continue;
+      for (const item of Array.isArray(v) ? v : [v]) headers.append(k, item);
+    }
+    const request = new Request(`http://127.0.0.1:${addr.port}/mcp`, {
+      method: req.method,
+      headers,
+      ...(req.method === 'GET' || req.method === 'HEAD'
+        ? {}
+        : { body: new Uint8Array(Buffer.concat(chunks)) }),
+    });
+    const response = await handler.fetch(request);
+    const body = Buffer.from(await response.arrayBuffer());
+    res.writeHead(response.status, Object.fromEntries(response.headers));
+    res.end(body);
+  });
+
+  httpServer.listen(0, '127.0.0.1');
+  await once(httpServer, 'listening');
+  const addr = httpServer.address() as AddressInfo;
+  return {
+    endpoint: `http://127.0.0.1:${addr.port}/mcp`,
+    async close() {
+      await handler.close();
+      httpServer.closeAllConnections();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    },
+  };
+}
+
+async function startMockOAuthServer() {
+  const registeredClients = new Map<string, { redirectUris: string[] }>();
+  const pendingCodes = new Map<string, { clientId: string; redirectUri: string; codeChallenge: string }>();
+  let issuedAccessToken = '';
+  let clientCounter = 0;
+
+  const mcpHandler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: 'OAuth MCP', version: '1.0.0' });
+      server.registerTool(
+        'list_messages',
+        { description: 'List messages', inputSchema: z.object({}) },
+        async () => ({ content: [{ type: 'text', text: '[]' }] }),
+      );
+      return server;
+    },
+    { responseMode: 'json', keepAliveMs: 0 },
+  );
+
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const url = new URL(req.url ?? '/', baseUrl);
+
+    if (url.pathname === '/.well-known/oauth-protected-resource') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          resource: `${baseUrl}/mcp`,
+          authorization_servers: [baseUrl],
+          bearer_methods_supported: ['header'],
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: baseUrl,
+          authorization_endpoint: `${baseUrl}/oauth/authorize`,
+          token_endpoint: `${baseUrl}/oauth/token`,
+          registration_endpoint: `${baseUrl}/oauth/register`,
+          response_types_supported: ['code'],
+          grant_types_supported: ['authorization_code', 'refresh_token'],
+          token_endpoint_auth_methods_supported: ['none'],
+          code_challenge_methods_supported: ['S256'],
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === '/oauth/register' && req.method === 'POST') {
+      const payload = JSON.parse(await readBodyText(req));
+      const clientId = `client-${++clientCounter}`;
+      registeredClients.set(clientId, { redirectUris: payload.redirect_uris ?? [] });
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          client_id: clientId,
+          redirect_uris: payload.redirect_uris,
+          grant_types: payload.grant_types,
+          response_types: payload.response_types,
+          token_endpoint_auth_method: 'none',
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === '/oauth/authorize' && req.method === 'GET') {
+      const clientId = url.searchParams.get('client_id') ?? '';
+      const redirectUri = url.searchParams.get('redirect_uri') ?? '';
+      const state = url.searchParams.get('state') ?? '';
+      const codeChallenge = url.searchParams.get('code_challenge') ?? '';
+      assert.ok(registeredClients.has(clientId));
+      const code = `code-${randomBytes(8).toString('hex')}`;
+      pendingCodes.set(code, { clientId, redirectUri, codeChallenge });
+      const cb = new URL(redirectUri);
+      cb.searchParams.set('code', code);
+      if (state) cb.searchParams.set('state', state);
+      res.writeHead(302, { location: cb.href });
+      res.end();
+      return;
+    }
+
+    if (url.pathname === '/oauth/token' && req.method === 'POST') {
+      const params = new URLSearchParams(await readBodyText(req));
+      const code = params.get('code') ?? '';
+      const verifier = params.get('code_verifier') ?? '';
+      const record = pendingCodes.get(code);
+      if (!record) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      const expectedChallenge = createHash('sha256').update(verifier).digest('base64url');
+      if (expectedChallenge !== record.codeChallenge) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      pendingCodes.delete(code);
+      issuedAccessToken = `access-${randomBytes(8).toString('hex')}`;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: issuedAccessToken,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          refresh_token: `refresh-${randomBytes(8).toString('hex')}`,
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === '/mcp') {
+      if (!issuedAccessToken || req.headers.authorization !== `Bearer ${issuedAccessToken}`) {
+        res.writeHead(401, {
+          'www-authenticate': `Bearer resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`,
+        });
+        res.end('Unauthorized');
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (v === undefined) continue;
+        for (const item of Array.isArray(v) ? v : [v]) headers.append(k, item);
+      }
+      const request = new Request(`${baseUrl}/mcp`, {
+        method: req.method,
+        headers,
+        ...(req.method === 'GET' || req.method === 'HEAD'
+          ? {}
+          : { body: new Uint8Array(Buffer.concat(chunks)) }),
+      });
+      const response = await mcpHandler.fetch(request);
+      const body = Buffer.from(await response.arrayBuffer());
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(body);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const addr = server.address() as AddressInfo;
+  return {
+    endpoint: `http://127.0.0.1:${addr.port}/mcp`,
+    async close() {
+      await mcpHandler.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog and custom MCPs', () => {
+  assert.ok(CONNECTOR_CATALOG.length >= 14);
+  const featuredIds = CONNECTOR_CATALOG.filter((c) => c.featured).map((c) => c.id);
+  for (const id of ['gmail', 'github', 'notion', 'google-calendar']) {
+    assert.ok(featuredIds.includes(id), `expected ${id} to be featured`);
+  }
+  for (const entry of CONNECTOR_CATALOG) {
+    assert.doesNotThrow(() => McpConnection.shape.id.parse(entry.id));
+    const parsed = validateMcpEndpoint(entry.endpoint);
+    assert.equal(parsed.protocol, 'https:');
+  }
+
+  const store = createMemoryStore({
+    [mcpBearerKey('github')]: 'ghp_test_token',
+    [mcpOAuthKey('notion')]: {
+      endpoint: 'https://mcp.notion.com/mcp',
+      latestTokens: { access_token: 'oauth_tok' },
+    },
+    [mcpBearerKey('my-custom')]: 'secret_custom',
+  });
+
+  const connections: McpConnectionConfig[] = [
+    { id: 'github', endpoint: 'https://api.githubcopilot.com/mcp/', allowedTools: ['list_repos'], enabled: true },
+    { id: 'notion', endpoint: 'https://mcp.notion.com/mcp', allowedTools: ['search'], enabled: false },
+    { id: 'context7', endpoint: 'https://mcp.context7.com/mcp', allowedTools: ['query-docs'], enabled: true },
+    { id: 'gmail', endpoint: 'https://gmail.mcp.claude.com/mcp', allowedTools: [], enabled: true },
+    { id: 'my-custom', endpoint: 'https://mcp.example.com/custom', allowedTools: ['ping'], enabled: true },
+    { id: 'open-custom', endpoint: 'https://mcp.example.com/open', allowedTools: ['hello'], enabled: true },
+  ];
+
+  const views = buildConnectorViews(store, connections, new Set(['gmail']));
+
+  // Catalog items appear first, custom items appended at the end.
+  assert.equal(views.length, CONNECTOR_CATALOG.length + 2);
+  assert.equal(views[views.length - 2].id, 'my-custom');
+  assert.equal(views[views.length - 1].id, 'open-custom');
+
+  const github = views.find((v) => v.id === 'github')!;
+  assert.equal(github.source, 'catalog');
+  assert.equal(github.configured, true);
+  assert.equal(github.enabled, true);
+  assert.equal(github.credentialPresent, true);
+  assert.equal(github.authType, 'bearer');
+  assert.equal(github.connected, true);
+  assert.deepEqual(github.allowedTools, ['list_repos']);
+
+  const notion = views.find((v) => v.id === 'notion')!;
+  assert.equal(notion.configured, true);
+  assert.equal(notion.enabled, false);
+  assert.equal(notion.credentialPresent, true);
+  assert.equal(notion.authType, 'oauth');
+  assert.equal(notion.connected, false);
+
+  const context7 = views.find((v) => v.id === 'context7')!;
+  assert.equal(context7.authKind, 'none');
+  assert.equal(context7.authType, 'none');
+  assert.equal(context7.credentialPresent, false);
+  assert.equal(context7.connected, true);
+
+  const gmail = views.find((v) => v.id === 'gmail')!;
+  assert.equal(gmail.configured, true);
+  assert.equal(gmail.enabled, true);
+  assert.equal(gmail.credentialPresent, false);
+  assert.equal(gmail.connected, false);
+  assert.equal(gmail.pendingOAuth, true);
+
+  const figma = views.find((v) => v.id === 'figma')!;
+  assert.equal(figma.configured, false);
+  assert.equal(figma.enabled, false);
+  assert.equal(figma.connected, false);
+  assert.equal(figma.authType, 'none');
+
+  const custom = views.find((v) => v.id === 'my-custom')!;
+  assert.equal(custom.source, 'custom');
+  assert.equal(custom.category, 'other');
+  assert.equal(custom.iconKey, 'custom');
+  assert.equal(custom.accentColor, '#6B7280');
+  assert.equal(custom.tagline, 'https://mcp.example.com/custom');
+  assert.equal(custom.authType, 'bearer');
+  assert.equal(custom.connected, true);
+
+  const openCustom = views.find((v) => v.id === 'open-custom')!;
+  assert.equal(openCustom.source, 'custom');
+  assert.equal(openCustom.authKind, 'none');
+  assert.equal(openCustom.connected, true);
+});
+
+test('connector HTTP endpoints manage API-key, open, tools, discovery, disconnect, and OAuth callbacks', { timeout: 25000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bob-connectors-http-'));
+  const state = new State(dir);
+  const runtime = await openRuntime(state);
+  const app = await serve(state, { port: 0, runtime });
+  const bearerMcp = await startSimpleMcpServer({ expectedBearer: 'secret-pat-123', tools: ['get_repo', 'list_issues'] });
+  const openMcp = await startSimpleMcpServer({ tools: ['resolve_lib', 'query_docs'] });
+  const oauthMcp = await startMockOAuthServer();
+
+  const port = (app.server.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+  const device = state.pair(state.invite().token, 'Phone');
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${device.credential}`,
+    'x-bob-backend': state.id,
+  };
+
+  try {
+    // Auth fencing on authenticated routes.
+    assert.equal((await fetch(`${base}/v1/connectors`)).status, 401);
+    assert.equal(
+      (await fetch(`${base}/v1/connectors`, { headers: { ...headers, 'x-bob-backend': randomUUID() } })).status,
+      409,
+    );
+
+    // GET /v1/connectors returns catalog.
+    const listRes = await fetch(`${base}/v1/connectors`, { headers });
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as { connectors: Array<{ id: string; connected: boolean }> };
+    assert.equal(listJson.connectors.length, CONNECTOR_CATALOG.length);
+    assert.ok(listJson.connectors.every((c) => !c.connected));
+
+    // POST /v1/connectors/github/connect with API key + local mock MCP server.
+    const connectKeyRes = await fetch(`${base}/v1/connectors/github/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: bearerMcp.endpoint, apiKey: 'secret-pat-123' }),
+    });
+    assert.equal(connectKeyRes.status, 200);
+    const connectKeyJson = (await connectKeyRes.json()) as {
+      status: string;
+      connector: { id: string; connected: boolean; authType: string; allowedTools: string[] };
+      discoveredTools?: Array<{ name: string }>;
+    };
+    assert.equal(connectKeyJson.status, 'connected');
+    assert.equal(connectKeyJson.connector.connected, true);
+    assert.equal(connectKeyJson.connector.authType, 'bearer');
+    assert.deepEqual(connectKeyJson.connector.allowedTools, ['get_repo', 'list_issues']);
+    assert.equal(connectKeyJson.discoveredTools?.length, 2);
+
+    // POST /v1/connectors/context7/connect (open authKind: 'none' connector).
+    const connectOpenRes = await fetch(`${base}/v1/connectors/context7/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: openMcp.endpoint }),
+    });
+    assert.equal(connectOpenRes.status, 200);
+    const connectOpenJson = (await connectOpenRes.json()) as {
+      status: string;
+      connector: { id: string; connected: boolean; authType: string; allowedTools: string[] };
+    };
+    assert.equal(connectOpenJson.status, 'connected');
+    assert.equal(connectOpenJson.connector.connected, true);
+    assert.equal(connectOpenJson.connector.authType, 'none');
+    assert.deepEqual(connectOpenJson.connector.allowedTools, ['resolve_lib', 'query_docs']);
+
+    // POST /v1/connectors/github/discover returns tools + current allowedTools.
+    const discoverRes = await fetch(`${base}/v1/connectors/github/discover`, {
+      method: 'POST',
+      headers,
+    });
+    assert.equal(discoverRes.status, 200);
+    const discoverJson = (await discoverRes.json()) as {
+      tools: Array<{ name: string }>;
+      allowedTools: string[];
+    };
+    assert.deepEqual(discoverJson.tools.map((t) => t.name), ['get_repo', 'list_issues']);
+    assert.deepEqual(discoverJson.allowedTools, ['get_repo', 'list_issues']);
+
+    // PUT /v1/connectors/github/tools updates allowedTools and enabled.
+    const toolsRes = await fetch(`${base}/v1/connectors/github/tools`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ allowedTools: ['get_repo'], enabled: true }),
+    });
+    assert.equal(toolsRes.status, 200);
+    const toolsJson = (await toolsRes.json()) as {
+      connector: { id: string; allowedTools: string[]; enabled: boolean; connected: boolean };
+    };
+    assert.deepEqual(toolsJson.connector.allowedTools, ['get_repo']);
+    assert.equal(toolsJson.connector.enabled, true);
+    assert.equal(toolsJson.connector.connected, true);
+
+    // POST /v1/connectors/github/disconnect clears credentials and disables catalog connector.
+    const disconnectRes = await fetch(`${base}/v1/connectors/github/disconnect`, {
+      method: 'POST',
+      headers,
+    });
+    assert.equal(disconnectRes.status, 200);
+    const disconnectJson = (await disconnectRes.json()) as {
+      status: string;
+      connector: { id: string; connected: boolean; enabled: boolean; credentialPresent: boolean };
+    };
+    assert.equal(disconnectJson.status, 'disconnected');
+    assert.equal(disconnectJson.connector.connected, false);
+    assert.equal(disconnectJson.connector.enabled, false);
+    assert.equal(disconnectJson.connector.credentialPresent, false);
+    assert.equal(state.get(mcpBearerKey('github')), undefined);
+
+    // Public OAuth callback rejects missing/invalid state without requiring auth.
+    const missingStateRes = await fetch(`${base}/v1/connectors/oauth/callback`);
+    assert.equal(missingStateRes.status, 400);
+    assert.match(missingStateRes.headers.get('content-type') ?? '', /^text\/html/);
+    assert.equal(
+      missingStateRes.headers.get('content-security-policy'),
+      "default-src 'none'; style-src 'unsafe-inline'",
+    );
+
+    const invalidStateRes = await fetch(`${base}/v1/connectors/oauth/callback?state=bogus&code=123`);
+    assert.equal(invalidStateRes.status, 400);
+    const invalidHtml = await invalidStateRes.text();
+    assert.match(invalidHtml, /expired/i);
+
+    // End-to-end OAuth redirect + callback flow + single-use state enforcement.
+    const beginOAuthRes = await fetch(`${base}/v1/connectors/gmail/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: oauthMcp.endpoint }),
+    });
+    assert.equal(beginOAuthRes.status, 200);
+    const beginOAuthJson = (await beginOAuthRes.json()) as {
+      status: string;
+      authorizationUrl: string;
+      connector: { id: string; pendingOAuth?: boolean; connected: boolean };
+    };
+    assert.equal(beginOAuthJson.status, 'authorize');
+    assert.equal(beginOAuthJson.connector.pendingOAuth, true);
+    assert.equal(beginOAuthJson.connector.connected, false);
+
+    // Follow mock IdP authorize -> redirect to /v1/connectors/oauth/callback (no auth headers).
+    const idpRes = await fetch(beginOAuthJson.authorizationUrl, { redirect: 'manual' });
+    assert.equal(idpRes.status, 302);
+    const callbackUrl = idpRes.headers.get('location')!;
+    assert.ok(callbackUrl.startsWith(`${base}/v1/connectors/oauth/callback`));
+
+    const callbackRes = await fetch(callbackUrl);
+    assert.equal(callbackRes.status, 200);
+    assert.equal(
+      callbackRes.headers.get('content-security-policy'),
+      "default-src 'none'; style-src 'unsafe-inline'",
+    );
+    const callbackHtml = await callbackRes.text();
+    assert.match(callbackHtml, /Gmail connected/);
+
+    // Replaying the same callback state must fail (single-use).
+    const replayRes = await fetch(callbackUrl);
+    assert.equal(replayRes.status, 400);
+
+    // Verify gmail is now connected with OAuth and auto-discovered tools.
+    const afterListRes = await fetch(`${base}/v1/connectors`, { headers });
+    const afterList = (await afterListRes.json()) as {
+      connectors: Array<{ id: string; connected: boolean; authType: string; allowedTools: string[]; pendingOAuth?: boolean }>;
+    };
+    const gmailView = afterList.connectors.find((c) => c.id === 'gmail')!;
+    assert.equal(gmailView.connected, true);
+    assert.equal(gmailView.authType, 'oauth');
+    assert.equal(gmailView.pendingOAuth, undefined);
+    assert.deepEqual(gmailView.allowedTools, ['list_messages']);
+
+    // Error callback escapes HTML safely.
+    const beginErrOAuth = await fetch(`${base}/v1/connectors/notion/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: oauthMcp.endpoint }),
+    });
+    const beginErrJson = (await beginErrOAuth.json()) as { authorizationUrl: string };
+    const authState = new URL(beginErrJson.authorizationUrl).searchParams.get('state')!;
+    const errCbRes = await fetch(
+      `${base}/v1/connectors/oauth/callback?state=${encodeURIComponent(authState)}&error=access_denied&error_description=${encodeURIComponent('<script>alert(1)</script>')}`,
+    );
+    assert.equal(errCbRes.status, 400);
+    const errCbHtml = await errCbRes.text();
+    assert.ok(!errCbHtml.includes('<script>'));
+    assert.ok(errCbHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  } finally {
+    await oauthMcp.close();
+    await openMcp.close();
+    await bearerMcp.close();
+    await app.close();
+    state.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

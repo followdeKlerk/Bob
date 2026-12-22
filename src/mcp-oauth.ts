@@ -471,6 +471,137 @@ export async function authorizeMcpConnection(
   }
 }
 
+export type BeginMcpOAuthRedirectOptions = {
+  serverId: string;
+  endpoint: string;
+  store: McpCredentialStore;
+  redirectUrl: string;
+  scope?: string;
+  fetchImpl?: FetchLike;
+};
+
+export type BeginMcpOAuthRedirectResult =
+  | { status: 'authorized' }
+  | { status: 'redirect'; authorizationUrl: string; state: string };
+
+/**
+ * Starts a backend-hosted (mobile-friendly) OAuth 2.0 + PKCE S256 redirect flow
+ * without opening a loopback listener. Returns either an immediate `'authorized'`
+ * status (when valid/refreshable tokens already exist) or a `'redirect'` payload
+ * containing the authorization URL and anti-CSRF `state` nonce.
+ */
+export async function beginMcpOAuthRedirect(
+  opts: BeginMcpOAuthRedirectOptions,
+): Promise<BeginMcpOAuthRedirectResult> {
+  const serverUrl = new URL(opts.endpoint);
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const stateNonce = randomBytes(32).toString('base64url');
+  const challenge = await probeMcpAuthChallenge(serverUrl, fetchFn);
+  const scope = opts.scope ?? challenge.scope;
+
+  let capturedAuthUrl: URL | undefined;
+  const provider = new BobMcpOAuthProvider({
+    serverId: opts.serverId,
+    endpoint: opts.endpoint,
+    store: opts.store,
+    redirectUrl: opts.redirectUrl,
+    stateNonce,
+    onRedirect: async (url) => {
+      capturedAuthUrl = url;
+    },
+  });
+
+  const existing = readMcpOAuthState(opts.store, opts.serverId, opts.endpoint);
+  if (existing?.redirectUrl && existing.redirectUrl !== opts.redirectUrl) {
+    provider.invalidateCredentials('client');
+  }
+
+  const result = await auth(provider, {
+    serverUrl,
+    resourceMetadataUrl: challenge.resourceMetadataUrl,
+    scope,
+    fetchFn,
+  });
+
+  if (result === 'AUTHORIZED') {
+    provider.invalidateCredentials('verifier');
+    opts.store.delete?.(mcpBearerKey(opts.serverId));
+    return { status: 'authorized' };
+  }
+
+  if (result === 'REDIRECT' && capturedAuthUrl) {
+    return {
+      status: 'redirect',
+      authorizationUrl: capturedAuthUrl.toString(),
+      state: stateNonce,
+    };
+  }
+
+  throw new Error('OAuth provider requested redirect without producing an authorization URL');
+}
+
+export type FinishMcpOAuthRedirectOptions = {
+  serverId: string;
+  endpoint: string;
+  store: McpCredentialStore;
+  redirectUrl: string;
+  authorizationCode: string;
+  scope?: string;
+  fetchImpl?: FetchLike;
+};
+
+export type FinishMcpOAuthRedirectResult = {
+  serverId: string;
+  authorized: true;
+  scope?: string;
+  hasRefreshToken: boolean;
+  expiresAt?: number;
+};
+
+/**
+ * Completes a backend-hosted OAuth 2.0 redirect flow by exchanging the callback's
+ * authorization code for tokens and storing them in Bob's State store.
+ */
+export async function finishMcpOAuthRedirect(
+  opts: FinishMcpOAuthRedirectOptions,
+): Promise<FinishMcpOAuthRedirectResult> {
+  const serverUrl = new URL(opts.endpoint);
+  const fetchFn = opts.fetchImpl ?? fetch;
+  const provider = new BobMcpOAuthProvider({
+    serverId: opts.serverId,
+    endpoint: opts.endpoint,
+    store: opts.store,
+    redirectUrl: opts.redirectUrl,
+  });
+
+  const completed = await auth(provider, {
+    serverUrl,
+    authorizationCode: opts.authorizationCode,
+    scope: opts.scope,
+    fetchFn,
+  });
+
+  if (completed !== 'AUTHORIZED') {
+    throw new Error('OAuth token exchange did not complete authorization');
+  }
+
+  provider.invalidateCredentials('verifier');
+  opts.store.delete?.(mcpBearerKey(opts.serverId));
+
+  const stored = provider.tokens();
+  if (!stored?.access_token) {
+    throw new Error('OAuth flow finished without storing an access token');
+  }
+
+  return {
+    serverId: opts.serverId,
+    authorized: true,
+    scope: stored.scope,
+    hasRefreshToken: Boolean(stored.refresh_token),
+    expiresAt: stored.expires_in ? Date.now() + stored.expires_in * 1000 : undefined,
+  };
+}
+
 export type ListedMcpTool = {
   name: string;
   title?: string;

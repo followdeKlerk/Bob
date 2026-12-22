@@ -7,7 +7,7 @@ import React,{memo,useCallback,useLayoutEffect,useMemo,useRef} from 'react';
 import {Animated,Modal,PanResponder,Pressable,ScrollView,StyleSheet,View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 const AnimatedSafeAreaView=Animated.createAnimatedComponent(SafeAreaView);
-import {Menu as NavigationMenu,SquareTerminal,NotebookPen,Monitor,Users,Wrench,Settings,Clock3,ArrowLeft,Check,Search,X,type LucideIcon} from 'lucide-react-native';
+import {Menu as NavigationMenu,SquareTerminal,NotebookPen,Monitor,Users,Wrench,Plug,Settings,Clock3,ArrowLeft,Check,Search,X,type LucideIcon} from 'lucide-react-native';
 import {IconBadge} from './kinetic-chrome';
 import {Text} from './app-text';
 import type {BottomDestination} from './bottom-tabs';
@@ -20,6 +20,7 @@ const destinations:{id:BottomDestination;label?:string;icon:LucideIcon}[]=[
  {id:'Notes',icon:NotebookPen},
  {id:'Schedules',icon:Clock3},
  {id:'Tools',icon:Wrench},
+ {id:'Connectors',icon:Plug},
  {id:'Workstations',icon:Monitor},
  {id:'Settings',icon:Settings},
 ];

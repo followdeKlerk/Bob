@@ -1,0 +1,297 @@
+jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
+jest.mock('react-native-safe-area-context',()=>({SafeAreaView:require('react-native').View,useSafeAreaInsets:()=>({top:0,bottom:0,left:0,right:0})}));
+jest.mock('../components/ui/button',()=>({Button:require('react-native').Pressable}));
+jest.mock('../components/ui/text',()=>({Text:require('react-native').Text,TextClassContext:require('react').createContext(undefined)}));
+
+import React from 'react';
+import Renderer,{act} from 'react-test-renderer';
+import {AppState,Linking,Text as NativeText} from 'react-native';
+import {ConnectorsScreen,type ConnectorView,type ConnectorsScreenProps} from '../components/connectors-screen';
+import type {PhoneToolsState} from '../phone-tools';
+
+const allText=(node:Renderer.ReactTestInstance)=>
+ node.findAllByType(NativeText)
+  .map(n=>React.Children.toArray(n.props.children).filter(c=>typeof c==='string'||typeof c==='number').join(''))
+  .join(' ');
+
+const findButton=(root:Renderer.ReactTestInstance,label:string)=>
+ root.findAll(n=>n.props?.accessibilityLabel===label&&typeof n.props?.onPress==='function')[0];
+
+const findInput=(root:Renderer.ReactTestInstance,label:string)=>
+ root.findAll(n=>n.props?.accessibilityLabel===label&&typeof n.props?.onChangeText==='function')[0];
+
+const sampleConnectors=():ConnectorView[]=>[
+ {
+  id:'notion',
+  name:'Notion',
+  tagline:'Search docs, update pages, and manage databases.',
+  category:'productivity',
+  featured:true,
+  endpoint:'https://mcp.notion.com/mcp',
+  authKind:'oauth',
+  accentColor:'#111111',
+  iconKey:'notion',
+  source:'catalog',
+  connected:false,
+  configured:false,
+  enabled:false,
+  credentialPresent:false,
+  authType:'oauth',
+  allowedTools:[],
+ },
+ {
+  id:'linear',
+  name:'Linear',
+  tagline:'Create issues and track project cycles.',
+  category:'productivity',
+  featured:false,
+  endpoint:'https://mcp.linear.app/mcp',
+  authKind:'api_key',
+  keyLabel:'Linear API key',
+  keyHint:'lin_api_...',
+  accentColor:'#5E6AD2',
+  iconKey:'linear',
+  source:'catalog',
+  connected:true,
+  configured:true,
+  enabled:true,
+  credentialPresent:true,
+  authType:'bearer',
+  allowedTools:['list_issues','create_issue'],
+ },
+ {
+  id:'github',
+  name:'GitHub',
+  tagline:'Inspect repos, pull requests, and issues.',
+  category:'coding',
+  featured:true,
+  endpoint:'https://api.githubcopilot.com/mcp',
+  authKind:'api_key',
+  keyLabel:'Personal access token',
+  keyHint:'ghp_...',
+  accentColor:'#24292F',
+  iconKey:'github',
+  source:'catalog',
+  connected:false,
+  configured:false,
+  enabled:false,
+  credentialPresent:false,
+  authType:'bearer',
+  allowedTools:[],
+ },
+];
+
+const mockPhoneTools=(overrides:Partial<PhoneToolsState>={}):PhoneToolsState=>({
+ enabled:false,
+ busy:false,
+ error:'',
+ permissions:'2 of 3 granted',
+ permissionDetail:{calendar:true,contacts:true,camera:false},
+ availability:'off',
+ supported:true,
+ toggle:jest.fn(async()=>{}),
+ refresh:jest.fn(async()=>{}),
+ requestPermissions:jest.fn(async()=>{}),
+ ...overrides,
+});
+
+let trees:Renderer.ReactTestRenderer[]=[];
+async function renderScreen(props:ConnectorsScreenProps){
+ let tree!:Renderer.ReactTestRenderer;
+ await act(async()=>{tree=Renderer.create(<ConnectorsScreen {...props}/>);});
+ trees.push(tree);
+ return tree;
+}
+
+afterEach(async()=>{
+ await act(async()=>{for(const tree of trees)tree.unmount();});
+ trees=[];
+ jest.restoreAllMocks();
+});
+
+test('renders Available/Connected tabs, Featured cards, Productivity rows (Connect vs View), and From this device rows',async()=>{
+ const connectors=sampleConnectors();
+ const request=jest.fn(async(path:string)=>{
+  if(path==='connectors')return {connectors};
+  return {};
+ });
+ const phoneTools=mockPhoneTools({enabled:true});
+ const tree=await renderScreen({request,phoneTools});
+
+ const body=allText(tree.root);
+ expect(body).toContain('Connectors');
+ expect(body).toContain('Available');
+ expect(body).toContain('Connected');
+
+ // Featured section
+ const featured=tree.root.findByProps({testID:'connectors-featured-section'});
+ expect(allText(featured)).toContain('Notion');
+ expect(allText(featured)).toContain('GitHub');
+
+ // Productivity section: Notion -> Connect, Linear -> View
+ const productivity=tree.root.findByProps({testID:'connectors-category-productivity'});
+ expect(allText(productivity)).toContain('Productivity');
+ expect(allText(productivity.findByProps({testID:'connector-row-notion'}))).toContain('Connect');
+ expect(allText(productivity.findByProps({testID:'connector-row-linear'}))).toContain('View');
+
+ // From this device rows
+ const device=tree.root.findByProps({testID:'connectors-device-section'});
+ const deviceText=allText(device);
+ for(const label of ['Calendar','Contacts','Messages','Phone dialler','Notifications','Location']){
+  expect(deviceText).toContain(label);
+ }
+
+ // Switch to Connected tab
+ await act(async()=>tree.root.findByProps({testID:'connectors-tab-connected'}).props.onPress());
+ const connectedTab=tree.root.findByProps({testID:'connectors-connected-tab'});
+ const connectedText=allText(connectedTab);
+ expect(connectedText).toContain('Linear');
+ expect(connectedText).not.toContain('Notion');
+ expect(connectedText).toContain('Calendar');
+ expect(connectedText).toContain('Phone dialler');
+});
+
+test('live search filters connectors and device items and hides Featured',async()=>{
+ const request=jest.fn(async()=>({connectors:sampleConnectors()}));
+ const tree=await renderScreen({request});
+
+ expect(tree.root.findAllByProps({testID:'connectors-featured-section'}).length).toBeGreaterThan(0);
+
+ const searchInput=findInput(tree.root,'Search connectors');
+ await act(async()=>searchInput.props.onChangeText('github'));
+
+ expect(tree.root.findAllByProps({testID:'connectors-featured-section'})).toHaveLength(0);
+ expect(tree.root.findAllByProps({testID:'connector-row-github'}).length).toBeGreaterThan(0);
+ expect(tree.root.findAllByProps({testID:'connector-row-notion'})).toHaveLength(0);
+ expect(tree.root.findAllByProps({testID:'connector-row-linear'})).toHaveLength(0);
+
+ // Clear search restores Featured
+ await act(async()=>findButton(tree.root,'Clear connector search').props.onPress());
+ expect(tree.root.findAllByProps({testID:'connectors-featured-section'}).length).toBeGreaterThan(0);
+});
+
+test('connects an API key connector and triggers OAuth Linking.openURL with AppState refresh',async()=>{
+ let current=sampleConnectors();
+ const openUrl=jest.spyOn(Linking,'openURL').mockResolvedValue(true as any);
+ let appStateHandler:((state:string)=>void)|undefined;
+ jest.spyOn(AppState,'addEventListener').mockImplementation((_type:any,handler:any)=>{
+  appStateHandler=handler;
+  return {remove:jest.fn()} as any;
+ });
+
+ const request=jest.fn(async(path:string,method='GET',body?:any)=>{
+  if(path==='connectors'&&method==='GET')return {connectors:current};
+  if(path==='connectors/github/connect'&&method==='POST'){
+   const updated:ConnectorView={...current.find(c=>c.id==='github')!,connected:true,configured:true,enabled:true,credentialPresent:true,allowedTools:['list_repos']};
+   current=current.map(c=>c.id==='github'?updated:c);
+   return {status:'connected',connector:updated,discoveredTools:[{name:'list_repos',description:'List repositories'}]};
+  }
+  if(path==='connectors/notion/connect'&&method==='POST'){
+   const updated:ConnectorView={...current.find(c=>c.id==='notion')!,pendingOAuth:true};
+   current=current.map(c=>c.id==='notion'?updated:c);
+   return {status:'authorize',authorizationUrl:'https://auth.notion.so/authorize?state=123',connector:updated};
+  }
+  return {};
+ });
+
+ const tree=await renderScreen({request});
+
+ // 1. Connect GitHub via API key
+ await act(async()=>tree.root.findByProps({testID:'connector-row-github'}).props.onPress());
+ const keyInput=findInput(tree.root,'Personal access token');
+ await act(async()=>keyInput.props.onChangeText('ghp_secret_token'));
+ await act(async()=>findButton(tree.root,'Connect GitHub').props.onPress());
+
+ expect(request).toHaveBeenCalledWith('connectors/github/connect','POST',{apiKey:'ghp_secret_token'});
+ const detailText=allText(tree.root.findByProps({testID:'connector-detail-sheet'}));
+ expect(detailText).toContain('Connected');
+ expect(detailText).toContain('list_repos');
+
+ // Close sheet
+ await act(async()=>findButton(tree.root,'Dismiss connector details').props.onPress());
+
+ // 2. Connect Notion via OAuth -> opens browser URL
+ await act(async()=>tree.root.findByProps({testID:'connector-row-notion'}).props.onPress());
+ await act(async()=>findButton(tree.root,'Connect Notion').props.onPress());
+
+ expect(request).toHaveBeenCalledWith('connectors/notion/connect','POST',{});
+ expect(openUrl).toHaveBeenCalledWith('https://auth.notion.so/authorize?state=123');
+ expect(allText(tree.root.findByProps({testID:'connector-detail-sheet'}))).toContain('Finish sign-in in your browser');
+
+ // Returning to foreground refreshes connectors
+ const callsBefore=request.mock.calls.filter(c=>c[0]==='connectors').length;
+ await act(async()=>{appStateHandler?.('active');});
+ expect(request.mock.calls.filter(c=>c[0]==='connectors').length).toBeGreaterThan(callsBefore);
+});
+
+test('discovers tools, toggles tool allowlist, and disconnects a connected connector',async()=>{
+ let current=sampleConnectors();
+ const request=jest.fn(async(path:string,method='GET',body?:any)=>{
+  if(path==='connectors'&&method==='GET')return {connectors:current};
+  if(path==='connectors/linear/discover'&&method==='POST'){
+   return {
+    tools:[
+     {name:'list_issues',description:'List Linear issues'},
+     {name:'create_issue',description:'Create a new issue'},
+     {name:'delete_issue',description:'Delete an issue'},
+    ],
+    allowedTools:['list_issues','create_issue'],
+   };
+  }
+  if(path==='connectors/linear/tools'&&method==='PUT'){
+   const updated:ConnectorView={...current.find(c=>c.id==='linear')!,allowedTools:body.allowedTools,enabled:body.enabled};
+   current=current.map(c=>c.id==='linear'?updated:c);
+   return {connector:updated};
+  }
+  if(path==='connectors/linear/disconnect'&&method==='POST'){
+   const updated:ConnectorView={...current.find(c=>c.id==='linear')!,connected:false,configured:false,enabled:false,credentialPresent:false};
+   current=current.map(c=>c.id==='linear'?updated:c);
+   return {status:'disconnected',connector:updated};
+  }
+  return {};
+ });
+
+ const tree=await renderScreen({request});
+
+ // Open Linear detail sheet
+ await act(async()=>tree.root.findByProps({testID:'connector-row-linear'}).props.onPress());
+
+ // Refresh tools
+ await act(async()=>findButton(tree.root,'Refresh tools').props.onPress());
+ expect(request).toHaveBeenCalledWith('connectors/linear/discover','POST');
+ expect(allText(tree.root.findByProps({testID:'connector-detail-sheet'}))).toContain('delete_issue');
+
+ // Toggle delete_issue ON
+ await act(async()=>tree.root.findByProps({testID:'connector-tool-delete_issue'}).props.onPress());
+ expect(request).toHaveBeenCalledWith('connectors/linear/tools','PUT',{
+  allowedTools:['list_issues','create_issue','delete_issue'],
+  enabled:true,
+ });
+
+ // Disconnect Linear
+ await act(async()=>findButton(tree.root,'Disconnect Linear').props.onPress());
+ expect(request).toHaveBeenCalledWith('connectors/linear/disconnect','POST',{remove:false});
+ expect(allText(tree.root.findByProps({testID:'connector-detail-sheet'}))).toContain('Not connected');
+});
+
+test('opens From this device sheet and invokes phoneTools toggle, permissions, and settings navigation',async()=>{
+ const request=jest.fn(async()=>({connectors:[]}));
+ const phoneTools=mockPhoneTools({enabled:false});
+ const onOpenPhoneSettings=jest.fn();
+ const tree=await renderScreen({request,phoneTools,onOpenPhoneSettings});
+
+ await act(async()=>tree.root.findByProps({testID:'device-connector-calendar'}).props.onPress());
+ const sheet=tree.root.findByProps({testID:'device-connector-sheet'});
+ expect(allText(sheet)).toContain('Calendar');
+ expect(allText(sheet)).toContain('2 of 3 granted');
+ expect(allText(sheet)).toContain('foreground');
+
+ await act(async()=>findButton(sheet,'Enable phone tools').props.onPress());
+ expect(phoneTools.toggle).toHaveBeenCalledTimes(1);
+
+ await act(async()=>findButton(sheet,'Request permissions').props.onPress());
+ expect(phoneTools.requestPermissions).toHaveBeenCalledTimes(1);
+
+ await act(async()=>findButton(sheet,'Open Phone & location settings').props.onPress());
+ expect(onOpenPhoneSettings).toHaveBeenCalledTimes(1);
+});

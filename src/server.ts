@@ -65,6 +65,16 @@ import { Subagents } from "./subagents.js";
 import {presentSubagentReports} from './subagent-presentation.js';
 import {presentMemoryStatuses} from './memory-presentation.js';
 import {McpConnection, validateMcpEndpoint, type McpConnectionConfig} from "./interactive.js";
+import {buildConnectorViews, findCatalogConnector} from "./connector-catalog.js";
+import {
+  beginMcpOAuthRedirect,
+  clearMcpCredentials,
+  finishMcpOAuthRedirect,
+  listMcpServerTools,
+  mcpBearerKey,
+  mcpOAuthKey,
+  type ListedMcpTool,
+} from "./mcp-oauth.js";
 import {
   Configure,
   CreateChat,
@@ -96,6 +106,41 @@ async function body(req: IncomingMessage, maxSize = 300000) {
   } catch {
     throw new HttpError(400, "Invalid JSON");
   }
+}
+async function optionalBody(req: IncomingMessage, maxSize = 300000) {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxSize) throw new HttpError(413, "Body too large");
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString().trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "Invalid JSON");
+  }
+}
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+function sendConnectorOAuthHtml(res: ServerResponse, status: number, title: string, detail: string) {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;padding:32px 20px;background:#0f1115;color:#f3f4f6;display:flex;justify-content:center}main{max-width:440px;width:100%;background:#181b22;border:1px solid #2a2f3a;border-radius:16px;padding:24px}h1{font-size:20px;margin:0 0 10px}p{font-size:15px;line-height:1.5;color:#cbd5e1;margin:0 0 12px}</style></head><body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p><p>You can close this tab and return to Bob.</p></main></body></html>`
+  );
 }
 function send(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, {
@@ -141,6 +186,63 @@ export async function serve(
   const codexLimits=createCodexLimits(options.readCodexLimits);
   const agyUsage=createAgyUsage(options.readAgyUsage);
   const usageTrackers=createUsageTrackers({readCodex:codexLimits,readAgy:agyUsage});
+  const PENDING_OAUTH_TTL_MS = 10 * 60 * 1000;
+  const PENDING_OAUTH_MAX = 32;
+  const pendingConnectorOAuth = new Map<
+    string,
+    { serverId: string; endpoint: string; redirectUrl: string; expiresAt: number }
+  >();
+  const prunePendingConnectorOAuth = (now = Date.now()) => {
+    for (const [k, v] of pendingConnectorOAuth) {
+      if (v.expiresAt <= now) pendingConnectorOAuth.delete(k);
+    }
+  };
+  const setPendingConnectorOAuth = (
+    stateNonce: string,
+    entry: { serverId: string; endpoint: string; redirectUrl: string; expiresAt: number }
+  ) => {
+    prunePendingConnectorOAuth();
+    while (pendingConnectorOAuth.size >= PENDING_OAUTH_MAX) {
+      const oldest = pendingConnectorOAuth.keys().next().value;
+      if (oldest === undefined) break;
+      pendingConnectorOAuth.delete(oldest);
+    }
+    pendingConnectorOAuth.set(stateNonce, entry);
+  };
+  const purgePendingConnectorOAuthForServer = (serverId: string) => {
+    for (const [k, v] of pendingConnectorOAuth) {
+      if (v.serverId === serverId) pendingConnectorOAuth.delete(k);
+    }
+  };
+  const pendingConnectorServerIds = () => {
+    prunePendingConnectorOAuth();
+    return new Set([...pendingConnectorOAuth.values()].map((v) => v.serverId));
+  };
+  const getConnectorView = (serverId: string) => {
+    const connections = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+    return buildConnectorViews(state, connections, pendingConnectorServerIds()).find(
+      (c) => c.id === serverId
+    );
+  };
+  const tryDiscoverConnectorTools = async (serverId: string, endpoint: string) => {
+    let discoveredTools: ListedMcpTool[] | undefined;
+    let discoveryError: string | undefined;
+    try {
+      discoveredTools = await listMcpServerTools({ serverId, endpoint, store: state });
+      const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+      const current = entries.find((c) => c.id === serverId);
+      if (current && current.allowedTools.length === 0 && discoveredTools.length > 0) {
+        const updated: McpConnectionConfig = {
+          ...current,
+          allowedTools: discoveredTools.slice(0, 64).map((t) => t.name),
+        };
+        state.set("mcpConnections", [...entries.filter((c) => c.id !== serverId), updated]);
+      }
+    } catch (err) {
+      discoveryError = err instanceof Error ? err.message : "Tool discovery failed";
+    }
+    return { discoveredTools, discoveryError };
+  };
   let activeNotes=0,activeTerminals=0;
   // Upstream ConversationView deliberately contains BUILT-IN docs only.
   // Add Bob's native document snapshots explicitly; never assume watch exposes them.
@@ -223,6 +325,59 @@ export async function serve(
       if(req.method==='POST'&&path.startsWith('/v1/peer/')){
         try { const result=await peerOperation(state,runtime,String(req.headers['x-bob-peer']??''),req.headers.authorization?.replace(/^Bearer /,'')??'',path.slice(9),await body(req));return send(res,200,result); }
         catch { throw new HttpError(403,'Peer operation denied'); }
+      }
+      if (req.method === "GET" && path === "/v1/connectors/oauth/callback") {
+        prunePendingConnectorOAuth();
+        const stateParam = url.searchParams.get("state");
+        const pending = stateParam ? pendingConnectorOAuth.get(stateParam) : undefined;
+        if (stateParam) pendingConnectorOAuth.delete(stateParam);
+        if (!pending || pending.expiresAt <= Date.now()) {
+          return sendConnectorOAuthHtml(
+            res,
+            400,
+            "Authorization link expired",
+            "This authorization session is invalid or has expired. Please start again from Bob."
+          );
+        }
+        const connectorName = findCatalogConnector(pending.serverId)?.name ?? pending.serverId;
+        const oauthError = url.searchParams.get("error");
+        const oauthErrorDesc = url.searchParams.get("error_description");
+        if (oauthError) {
+          const detail = oauthErrorDesc ? `${oauthError}: ${oauthErrorDesc}` : oauthError;
+          return sendConnectorOAuthHtml(res, 400, `${connectorName} authorization denied`, detail);
+        }
+        const code = url.searchParams.get("code");
+        if (!code) {
+          return sendConnectorOAuthHtml(
+            res,
+            400,
+            `${connectorName} authorization incomplete`,
+            "The provider did not return an authorization code."
+          );
+        }
+        try {
+          await finishMcpOAuthRedirect({
+            serverId: pending.serverId,
+            endpoint: pending.endpoint,
+            store: state,
+            redirectUrl: pending.redirectUrl,
+            authorizationCode: code,
+          });
+        } catch (err) {
+          return sendConnectorOAuthHtml(
+            res,
+            400,
+            `${connectorName} authorization failed`,
+            err instanceof Error ? err.message : "OAuth token exchange failed."
+          );
+        }
+        await tryDiscoverConnectorTools(pending.serverId, pending.endpoint);
+        return sendConnectorOAuthHtml(
+          res,
+          200,
+          `${connectorName} connected`,
+          `${connectorName} is now connected to Bob.`
+        );
       }
       const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
       if (!state.authenticate(token))
@@ -434,6 +589,199 @@ export async function serve(
         const targetRuntime=runtimeModelsMatch[1] as 'omp'|'agy';
         const refresh=url.searchParams.get('refresh')==='1';
         return send(res, 200, await runtime.chatRuntime.discoverModels(targetRuntime, { refresh }));
+      }
+      if (path === "/v1/connectors" && req.method === "GET") {
+        const connections = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+        return send(res, 200, {
+          connectors: buildConnectorViews(state, connections, pendingConnectorServerIds()),
+        });
+      }
+      const connectorMatch = /^\/v1\/connectors\/([^/]+)\/(connect|disconnect|discover|tools)$/.exec(path);
+      if (connectorMatch) {
+        const connectorId = McpConnection.shape.id.parse(connectorMatch[1]);
+        const connectorAction = connectorMatch[2];
+        if (connectorAction === "connect" && req.method === "POST") {
+          const input = z
+            .object({
+              endpoint: z.string().min(1).max(2048).optional(),
+              apiKey: z.string().max(10000).optional(),
+              allowedTools: z.array(z.string().min(1).max(200)).max(100).optional(),
+              name: z.string().min(1).max(120).optional(),
+              skipOAuth: z.boolean().optional(),
+            })
+            .strict()
+            .parse(await optionalBody(req));
+          const catalogEntry = findCatalogConnector(connectorId);
+          const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+          const existing = entries.find((c) => c.id === connectorId);
+          const endpoint = input.endpoint?.trim() || existing?.endpoint || catalogEntry?.endpoint;
+          if (!endpoint) {
+            throw new HttpError(400, "Endpoint URL is required for custom connectors");
+          }
+          validateMcpEndpoint(endpoint);
+          if (existing && existing.endpoint !== endpoint) {
+            clearMcpCredentials(state, connectorId);
+          }
+          const nextConnection: McpConnectionConfig = {
+            id: connectorId,
+            endpoint,
+            allowedTools: input.allowedTools ?? existing?.allowedTools ?? [],
+            enabled: true,
+          };
+          state.set("mcpConnections", [
+            ...entries.filter((c) => c.id !== connectorId),
+            nextConnection,
+          ]);
+
+          const trimmedKey = input.apiKey?.trim();
+          if (trimmedKey) {
+            state.delete(mcpOAuthKey(connectorId));
+            state.set(mcpBearerKey(connectorId), trimmedKey);
+            purgePendingConnectorOAuthForServer(connectorId);
+            const { discoveredTools, discoveryError } = await tryDiscoverConnectorTools(
+              connectorId,
+              endpoint
+            );
+            return send(res, 200, {
+              status: "connected",
+              connector: getConnectorView(connectorId),
+              ...(discoveredTools ? { discoveredTools } : {}),
+              ...(discoveryError ? { discoveryError } : {}),
+            });
+          }
+
+          if (catalogEntry?.authKind === "none" || input.skipOAuth === true) {
+            purgePendingConnectorOAuthForServer(connectorId);
+            const { discoveredTools, discoveryError } = await tryDiscoverConnectorTools(
+              connectorId,
+              endpoint
+            );
+            return send(res, 200, {
+              status: "connected",
+              connector: getConnectorView(connectorId),
+              ...(discoveredTools ? { discoveredTools } : {}),
+              ...(discoveryError ? { discoveryError } : {}),
+            });
+          }
+
+          const proto =
+            options.tls || Boolean((req.socket as { encrypted?: boolean }).encrypted)
+              ? "https"
+              : "http";
+          const addr = server.address();
+          const fallbackHost =
+            addr && typeof addr === "object" ? `${host}:${addr.port}` : `${host}:${options.port}`;
+          const reqHost = req.headers.host || fallbackHost;
+          const redirectUrl = `${proto}://${reqHost}/v1/connectors/oauth/callback`;
+
+          let oauthResult: Awaited<ReturnType<typeof beginMcpOAuthRedirect>>;
+          try {
+            oauthResult = await beginMcpOAuthRedirect({
+              serverId: connectorId,
+              endpoint,
+              store: state,
+              redirectUrl,
+            });
+          } catch (err) {
+            return send(res, 422, {
+              error: err instanceof Error ? err.message : "OAuth discovery failed",
+            });
+          }
+
+          if (oauthResult.status === "authorized") {
+            const { discoveredTools, discoveryError } = await tryDiscoverConnectorTools(
+              connectorId,
+              endpoint
+            );
+            return send(res, 200, {
+              status: "connected",
+              connector: getConnectorView(connectorId),
+              ...(discoveredTools ? { discoveredTools } : {}),
+              ...(discoveryError ? { discoveryError } : {}),
+            });
+          }
+
+          setPendingConnectorOAuth(oauthResult.state, {
+            serverId: connectorId,
+            endpoint,
+            redirectUrl,
+            expiresAt: Date.now() + PENDING_OAUTH_TTL_MS,
+          });
+          return send(res, 200, {
+            status: "authorize",
+            authorizationUrl: oauthResult.authorizationUrl,
+            connector: getConnectorView(connectorId),
+          });
+        }
+
+        if (connectorAction === "disconnect" && req.method === "POST") {
+          const input = z
+            .object({ remove: z.boolean().optional() })
+            .strict()
+            .parse(await optionalBody(req));
+          clearMcpCredentials(state, connectorId);
+          purgePendingConnectorOAuthForServer(connectorId);
+          const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+          const isCatalog = Boolean(findCatalogConnector(connectorId));
+          if (input.remove === true || !isCatalog) {
+            state.set(
+              "mcpConnections",
+              entries.filter((c) => c.id !== connectorId)
+            );
+          } else if (entries.some((c) => c.id === connectorId)) {
+            state.set(
+              "mcpConnections",
+              entries.map((c) => (c.id === connectorId ? { ...c, enabled: false } : c))
+            );
+          }
+          return send(res, 200, {
+            status: "disconnected",
+            connector: getConnectorView(connectorId) ?? null,
+          });
+        }
+
+        if (connectorAction === "discover" && req.method === "POST") {
+          const conn = (state.get<McpConnectionConfig[]>("mcpConnections") ?? []).find(
+            (c) => c.id === connectorId
+          );
+          if (!conn) throw new HttpError(404, "Connector is not configured");
+          try {
+            const tools = await listMcpServerTools({
+              serverId: connectorId,
+              endpoint: conn.endpoint,
+              store: state,
+            });
+            return send(res, 200, { tools, allowedTools: conn.allowedTools });
+          } catch (err) {
+            throw new HttpError(
+              502,
+              err instanceof Error ? err.message : "Tool discovery failed"
+            );
+          }
+        }
+
+        if (connectorAction === "tools" && req.method === "PUT") {
+          const input = z
+            .object({
+              allowedTools: z.array(z.string().min(1).max(200)).max(100),
+              enabled: z.boolean().optional(),
+            })
+            .strict()
+            .parse(await body(req));
+          const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+          const existing = entries.find((c) => c.id === connectorId);
+          if (!existing) throw new HttpError(404, "Connector is not configured");
+          const updated: McpConnectionConfig = {
+            ...existing,
+            allowedTools: input.allowedTools,
+            enabled: input.enabled ?? existing.enabled,
+          };
+          state.set("mcpConnections", [
+            ...entries.filter((c) => c.id !== connectorId),
+            updated,
+          ]);
+          return send(res, 200, { connector: getConnectorView(connectorId) });
+        }
       }
       if (path === "/v1/mcp-connections") {
         if (req.method === "GET") return send(res, 200, state.get("mcpConnections") ?? []);

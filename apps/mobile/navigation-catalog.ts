@@ -12,6 +12,7 @@ export type NavigationActionId=
  |'Notes'
  |'Schedules'
  |'Tools'
+ |'Connectors'
  |'MCP'
  |'Skills'
  |'Workstations'
@@ -169,6 +170,14 @@ const BASE_ACTIONS:readonly NavigationActionMetadata[]=[
   subtitle:'Reminders & recurring checks',
   group:'Workspace',
   keywords:['reminders','recurring','checks','cron','timer','jobs'],
+  requiresBackend:true,
+ },
+ {
+  id:'Connectors',
+  title:'Connectors',
+  subtitle:'Cloud apps, MCP servers & device tools',
+  group:'Workspace',
+  keywords:['connectors','integrations','mcp','oauth','apps','notion','github','gmail','slack','calendar','contacts'],
   requiresBackend:true,
  },
  {

@@ -54,6 +54,7 @@ const ACTION_ICONS:Record<NavigationActionId,LucideIcon>={
  Schedules:Clock3,
  Workstations:Monitor,
  Tools:Wrench,
+ Connectors:Plug,
  MCP:Plug,
  Skills:BookOpen,
  Settings:Settings,

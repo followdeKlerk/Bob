@@ -10,6 +10,7 @@ import {BtwSheet} from './components/btw-sheet';
 import {btwCommand} from './btw';
 import {menuButtonChrome} from './menu-button-style';
 import {SchedulesScreen,ScheduleReceipt,ScheduleAlert} from './components/schedules-screen';
+import {ConnectorsScreen} from './components/connectors-screen';
 import {Text,TextInput} from './components/app-text';
 import {FileAttachment} from './components/file-attachment';
 import {ImageAttachments} from './components/image-attachments';
@@ -1295,7 +1296,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     setNavigationOpen(false);
     if(screen===tab)return;
     Keyboard.dismiss();setActions(false);setDrawer(false);sectionTrail.current=[];
-    if(tab==='Settings'||tab==='Notes'||tab==='Tools'||tab==='Schedules'){run(()=>openSection(tab,false));return;}
+    if(tab==='Settings'||tab==='Notes'||tab==='Tools'||tab==='Schedules'||tab==='Connectors'){run(()=>openSection(tab,false));return;}
     sectionRequest.current++;setSectionLoading(false);setScreen(tab);
   }
   // The menu is explicit navigation intent. Overlap its interaction time with
@@ -1547,7 +1548,7 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
     if(id==='SearchMessages'){if(backend&&chat&&scope){showChat();setWorkQueueScope(undefined);setMessageSearchScope(scope);}return;}
     if(id==='WorkQueue'){if(backend&&chat&&scope){showChat();setMessageSearchScope(undefined);setWorkQueueScope(scope);}return;}
     if(id==='Terminal'){if(terminalSupported)navigate('Terminal');return;}
-    if(id==='Notes'||id==='Schedules'||id==='Tools'){if(backend)navigate(id);return;}
+    if(id==='Notes'||id==='Schedules'||id==='Tools'||id==='Connectors'){if(backend)navigate(id);return;}
     if(id==='Workstations'||id==='Settings'){navigate(id);return;}
     if(id==='MCP'){if(backend)run(()=>openSection('MCP'));return;}
     if(id==='Skills'){if(backend&&skillsAllowed)run(()=>openSection('Skills'));return;}
@@ -1852,7 +1853,8 @@ const SessionMain=React.memo(function SessionMain({target,active,command,destina
         retryComposerDraft();
       }}:undefined}/>}
       {backend&&<SchedulesScreen key={'schedules:'+backend.backendId} visible={active&&screen==='Schedules'} conversationId={chat} onBack={backSection} request={(path,method,body,signal)=>request(path,method,body,backend,signal)} onCompose={text=>{setDraft(previous=>previous.trim()?`${previous}\n\n${text}`:text);showChat();}} onOpenChat={id=>{setChat(id);showChat();}}/>}
-      {screen!=='Terminal'&&screen!=='Schedules'&&screen!=='Chat'&&screen!=='Notes'&&screen!=='Workstations'&&screen!=='Agents'&&(
+      {backend&&<ConnectorsScreen key={'connectors:'+backend.backendId} visible={active&&screen==='Connectors'} request={(path,method,body,signal)=>request(path,method,body,backend,signal)} phoneTools={phoneTools} location={phoneLocation} readOnly={readOnly} onOpenPhoneSettings={()=>run(()=>openSection('Phone & location'))} onBack={backSection} onOpenMenu={()=>{Keyboard.dismiss();setActions(false);setNavigationOpen(true);}}/>}
+      {screen!=='Terminal'&&screen!=='Schedules'&&screen!=='Connectors'&&screen!=='Chat'&&screen!=='Notes'&&screen!=='Workstations'&&screen!=='Agents'&&(
         <MenuTheme><MotionSurface transitionKey={screen} testID="section-overlay" style={[StyleSheet.absoluteFill,{backgroundColor:menuColors.background,zIndex:25,bottom:Math.max(0,keyboardInset-insets.bottom)}]}>
           <SectionViewport>
           <SectionHeading title={screen==='Storage & cache'?'Caching':screen}/>
