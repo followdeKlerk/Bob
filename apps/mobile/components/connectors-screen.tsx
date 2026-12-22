@@ -10,6 +10,7 @@ import {
  View,
 } from 'react-native';
 import {
+ Activity,
  Bell,
  BookOpen,
  Bug,
@@ -18,6 +19,7 @@ import {
  CheckSquare,
  ChevronDown,
  ChevronRight,
+ Cloud,
  Code,
  CreditCard,
  Database,
@@ -26,6 +28,10 @@ import {
  GitBranch,
  Globe,
  HardDrive,
+ Inbox,
+ Layers,
+ Layout,
+ ListTodo,
  Mail,
  MapPin,
  Menu,
@@ -40,8 +46,11 @@ import {
  Share2,
  ShieldCheck,
  SlidersHorizontal,
+ Sparkles,
+ Triangle,
  Users,
  X,
+ Zap,
  type LucideIcon,
 } from 'lucide-react-native';
 import {MenuTheme,withMenuTheme} from '../menu-theme';
@@ -137,6 +146,7 @@ const ICON_MAP:Record<string,LucideIcon>={
  'file-text':FileText,
  obsidian:BookOpen,
  notes:BookOpen,
+ context7:BookOpen,
  github:GitBranch,
  'git-branch':GitBranch,
  code:Code,
@@ -144,28 +154,37 @@ const ICON_MAP:Record<string,LucideIcon>={
  jira:CheckSquare,
  trello:CheckSquare,
  'check-square':CheckSquare,
+ todoist:ListTodo,
+ atlassian:Layers,
  gmail:Mail,
  mail:Mail,
  calendar:Calendar,
  gcal:Calendar,
  drive:HardDrive,
  gdrive:HardDrive,
+ dropbox:HardDrive,
  folder:Folder,
  slack:MessageSquare,
  discord:MessageSquare,
  'message-square':MessageSquare,
+ intercom:Inbox,
  figma:Palette,
  palette:Palette,
  design:Palette,
+ canva:Sparkles,
+ webflow:Layout,
  sentry:Bug,
  bug:Bug,
  supabase:Database,
  postgres:Database,
  database:Database,
- cloudflare:Globe,
- vercel:Globe,
+ neon:Zap,
+ posthog:Activity,
+ cloudflare:Cloud,
+ vercel:Triangle,
  globe:Globe,
  stripe:CreditCard,
+ paypal:CreditCard,
  'credit-card':CreditCard,
  twitter:Share2,
  x:Share2,
@@ -389,7 +408,13 @@ function ConnectorsScreenContent({
     }
    }
   }catch(err){
-   if(mounted.current)setSheetError(errorMessage(err));
+   if(mounted.current){
+    const msg=errorMessage(err);
+    setSheetError(msg);
+    if(connector.authKind==='oauth'&&!options?.useToken&&/api token|dynamic client registration/i.test(msg)){
+     setShowTokenFallback(true);
+    }
+   }
   }finally{
    if(mounted.current)setSheetBusy(false);
   }

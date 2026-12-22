@@ -4,7 +4,7 @@ import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
 import {AccessibilityInfo,Animated,AppState,BackHandler,Modal,ScrollView,StyleSheet,Text} from 'react-native';
 import {SectionHeading,SectionActions} from '../components/section-ui';
-import {ChatNavigation} from '../components/chat-navigation';
+import {ChatNavigation,ChatNavigationOverlay,ChatNavigationTrigger} from '../components/chat-navigation';
 import {AppMotionProvider} from '../app-motion';
 import {useDrawerTransition} from '../components/modal-transition';
 import {Menu as NavigationMenu} from 'lucide-react-native';
@@ -465,5 +465,66 @@ test('hosted drawer pushes main content aside in lockstep and explicitly resets 
   await act(async()=>finish(2));
   await act(async()=>tree.update(view(false,false)));
   expect(StyleSheet.flatten(content().props.style).transform).toEqual([{translateX:0}]);
+ }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
+});
+
+test('ChatNavigationTrigger renders standalone menu trigger with badge, compact label, and readOnly suppression without mounting a drawer',async()=>{
+ const onOpen=jest.fn();
+ let tree!:Renderer.ReactTestRenderer;
+ try{
+  await act(async()=>{tree=Renderer.create(<ChatNavigationTrigger compactLabel="Menu" open={false} onOpen={onOpen} activeAgentCount={5}/>);});
+  const trigger=tree.root.findByProps({accessibilityLabel:'Menu'});
+  expect(trigger.props.accessibilityState).toEqual({expanded:false});
+  expect(trigger.props.accessibilityValue).toEqual({text:'5 active agents'});
+  expect(trigger.findByProps({testID:'chat-menu-agent-badge'}).findByType(Text).props.children).toBe(5);
+  expect(trigger.findAllByType(Text).map(node=>node.props.children)).toContain('Menu');
+  expect(tree.root.findAllByType(Modal)).toHaveLength(0);
+  expect(tree.root.findAllByProps({testID:'chat-navigation-sheet'})).toHaveLength(0);
+  act(()=>trigger.props.onPress());
+  expect(onOpen).toHaveBeenCalledTimes(1);
+
+  await act(async()=>tree.update(<ChatNavigationTrigger compactLabel="Menu" open readOnly activeAgentCount={5} onOpen={onOpen}/>));
+  const updated=tree.root.findByProps({accessibilityLabel:'Menu'});
+  expect(updated.props.accessibilityState).toEqual({expanded:true});
+  expect(updated.props.accessibilityValue).toEqual({text:'0 active agents'});
+  expect(updated.findAllByProps({testID:'chat-menu-agent-badge'})).toHaveLength(0);
+ }finally{if(tree)await act(async()=>tree.unmount());}
+});
+
+test('persistent ChatNavigationOverlay paired with hostOverlay=false trigger animates content back to 0 when switching from Agents to Connectors',async()=>{
+ const {OverlayHost}=require('../components/overlay-host'),{phases,finish}=controlledDrawerMotion();
+ const onOpen=jest.fn(),onClose=jest.fn(),onSelect=jest.fn();
+ let tree!:Renderer.ReactTestRenderer;
+ const view=(screen:'Agents'|'Connectors',open:boolean)=>(
+  <AppMotionProvider active>
+   <OverlayHost>
+    {screen==='Agents'&&<ChatNavigation selected="Agents" compactLabel="Menu" hostOverlay={false} open={open} onOpen={onOpen} onClose={onClose} onSelect={onSelect} activeAgentCount={2}/>}
+    <ChatNavigationOverlay selected={screen} open={open} onClose={onClose} onSelect={onSelect} activeAgentCount={2}/>
+   </OverlayHost>
+  </AppMotionProvider>
+ );
+ try{
+  await act(async()=>{tree=Renderer.create(view('Agents',true));});
+  // Only one drawer sheet is hosted and ChatNavigation trigger is present on Agents.
+  expect(tree.root.findAll(node=>typeof node.type==='string'&&node.props.testID==='chat-navigation-sheet')).toHaveLength(1);
+  expect(tree.root.findAllByType(ChatNavigation).find(node=>node.props.showTrigger!==false)).toBeDefined();
+  const sheet=tree.root.findByProps({testID:'chat-navigation-sheet'});
+  await act(async()=>sheet.props.onLayout({nativeEvent:{layout:{width:320,height:700}}}));
+  await act(async()=>finish(0));
+  const content=()=>tree.root.findByProps({testID:'overlay-host-content'});
+  expect(StyleSheet.flatten(content().props.style).transform[0].translateX.__getValue()).toBeCloseTo(-320);
+
+  // Switch destination to Connectors and close drawer simultaneously; overlay stays mounted and finishes closing cleanly.
+  await act(async()=>tree.update(view('Connectors',false)));
+  expect(tree.root.findAllByType(ChatNavigation)).toHaveLength(0);
+  expect(tree.root.findAllByProps({accessibilityLabel:'Menu'})).toHaveLength(0);
+  await act(async()=>finish(1));
+  expect(StyleSheet.flatten(content().props.style).transform).toEqual([{translateX:0}]);
+  expect(tree.root.findAllByProps({testID:'chat-navigation-sheet'})).toHaveLength(0);
+
+  // Reopening from Connectors marks Connectors selected.
+  await act(async()=>tree.update(view('Connectors',true)));
+  const connectorsRow=tree.root.findByProps({accessibilityLabel:'Connectors'});
+  expect(connectorsRow.props.accessibilityState.selected).toBe(true);
  }finally{if(tree)await act(async()=>tree.unmount());jest.restoreAllMocks();}
 });

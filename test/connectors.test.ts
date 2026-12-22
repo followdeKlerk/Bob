@@ -94,7 +94,7 @@ async function startSimpleMcpServer(opts: { expectedBearer?: string; tools?: str
   };
 }
 
-async function startMockOAuthServer() {
+async function startMockOAuthServer(opts: { omitRegistrationEndpoint?: boolean } = {}) {
   const registeredClients = new Map<string, { redirectUris: string[] }>();
   const pendingCodes = new Map<string, { clientId: string; redirectUri: string; codeChallenge: string }>();
   let issuedAccessToken = '';
@@ -137,7 +137,7 @@ async function startMockOAuthServer() {
           issuer: baseUrl,
           authorization_endpoint: `${baseUrl}/oauth/authorize`,
           token_endpoint: `${baseUrl}/oauth/token`,
-          registration_endpoint: `${baseUrl}/oauth/register`,
+          ...(opts.omitRegistrationEndpoint ? {} : { registration_endpoint: `${baseUrl}/oauth/register` }),
           response_types_supported: ['code'],
           grant_types_supported: ['authorization_code', 'refresh_token'],
           token_endpoint_auth_methods_supported: ['none'],
@@ -257,15 +257,22 @@ async function startMockOAuthServer() {
 }
 
 test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog and custom MCPs', () => {
-  assert.ok(CONNECTOR_CATALOG.length >= 14);
+  assert.equal(CONNECTOR_CATALOG.length, 18);
   const featuredIds = CONNECTOR_CATALOG.filter((c) => c.featured).map((c) => c.id);
-  for (const id of ['gmail', 'github', 'notion', 'google-calendar']) {
-    assert.ok(featuredIds.includes(id), `expected ${id} to be featured`);
-  }
+  assert.deepEqual(featuredIds, ['notion', 'github', 'linear', 'dropbox']);
+
+  const githubCatalog = CONNECTOR_CATALOG.find((c) => c.id === 'github')!;
+  assert.equal(githubCatalog.authKind, 'api_key');
+  assert.equal(githubCatalog.endpoint, 'https://api.githubcopilot.com/mcp/');
+
   for (const entry of CONNECTOR_CATALOG) {
     assert.doesNotThrow(() => McpConnection.shape.id.parse(entry.id));
     const parsed = validateMcpEndpoint(entry.endpoint);
     assert.equal(parsed.protocol, 'https:');
+    assert.ok(
+      !entry.endpoint.includes('.mcp.claude.com'),
+      `unexpected broken claude endpoint: ${entry.endpoint}`,
+    );
   }
 
   const store = createMemoryStore({
@@ -281,12 +288,12 @@ test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog
     { id: 'github', endpoint: 'https://api.githubcopilot.com/mcp/', allowedTools: ['list_repos'], enabled: true },
     { id: 'notion', endpoint: 'https://mcp.notion.com/mcp', allowedTools: ['search'], enabled: false },
     { id: 'context7', endpoint: 'https://mcp.context7.com/mcp', allowedTools: ['query-docs'], enabled: true },
-    { id: 'gmail', endpoint: 'https://gmail.mcp.claude.com/mcp', allowedTools: [], enabled: true },
+    { id: 'linear', endpoint: 'https://mcp.linear.app/mcp', allowedTools: [], enabled: true },
     { id: 'my-custom', endpoint: 'https://mcp.example.com/custom', allowedTools: ['ping'], enabled: true },
     { id: 'open-custom', endpoint: 'https://mcp.example.com/open', allowedTools: ['hello'], enabled: true },
   ];
 
-  const views = buildConnectorViews(store, connections, new Set(['gmail']));
+  const views = buildConnectorViews(store, connections, new Set(['linear']));
 
   // Catalog items appear first, custom items appended at the end.
   assert.equal(views.length, CONNECTOR_CATALOG.length + 2);
@@ -295,6 +302,7 @@ test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog
 
   const github = views.find((v) => v.id === 'github')!;
   assert.equal(github.source, 'catalog');
+  assert.equal(github.authKind, 'api_key');
   assert.equal(github.configured, true);
   assert.equal(github.enabled, true);
   assert.equal(github.credentialPresent, true);
@@ -315,12 +323,12 @@ test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog
   assert.equal(context7.credentialPresent, false);
   assert.equal(context7.connected, true);
 
-  const gmail = views.find((v) => v.id === 'gmail')!;
-  assert.equal(gmail.configured, true);
-  assert.equal(gmail.enabled, true);
-  assert.equal(gmail.credentialPresent, false);
-  assert.equal(gmail.connected, false);
-  assert.equal(gmail.pendingOAuth, true);
+  const linear = views.find((v) => v.id === 'linear')!;
+  assert.equal(linear.configured, true);
+  assert.equal(linear.enabled, true);
+  assert.equal(linear.credentialPresent, false);
+  assert.equal(linear.connected, false);
+  assert.equal(linear.pendingOAuth, true);
 
   const figma = views.find((v) => v.id === 'figma')!;
   assert.equal(figma.configured, false);
@@ -468,7 +476,7 @@ test('connector HTTP endpoints manage API-key, open, tools, discovery, disconnec
     assert.match(invalidHtml, /expired/i);
 
     // End-to-end OAuth redirect + callback flow + single-use state enforcement.
-    const beginOAuthRes = await fetch(`${base}/v1/connectors/gmail/connect`, {
+    const beginOAuthRes = await fetch(`${base}/v1/connectors/linear/connect`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ endpoint: oauthMcp.endpoint }),
@@ -496,22 +504,59 @@ test('connector HTTP endpoints manage API-key, open, tools, discovery, disconnec
       "default-src 'none'; style-src 'unsafe-inline'",
     );
     const callbackHtml = await callbackRes.text();
-    assert.match(callbackHtml, /Gmail connected/);
+    assert.match(callbackHtml, /Linear connected/);
 
     // Replaying the same callback state must fail (single-use).
     const replayRes = await fetch(callbackUrl);
     assert.equal(replayRes.status, 400);
 
-    // Verify gmail is now connected with OAuth and auto-discovered tools.
+    // Verify linear is now connected with OAuth and auto-discovered tools.
     const afterListRes = await fetch(`${base}/v1/connectors`, { headers });
     const afterList = (await afterListRes.json()) as {
       connectors: Array<{ id: string; connected: boolean; authType: string; allowedTools: string[]; pendingOAuth?: boolean }>;
     };
-    const gmailView = afterList.connectors.find((c) => c.id === 'gmail')!;
-    assert.equal(gmailView.connected, true);
-    assert.equal(gmailView.authType, 'oauth');
-    assert.equal(gmailView.pendingOAuth, undefined);
-    assert.deepEqual(gmailView.allowedTools, ['list_messages']);
+    const linearView = afterList.connectors.find((c) => c.id === 'linear')!;
+    assert.equal(linearView.connected, true);
+    assert.equal(linearView.authType, 'oauth');
+    assert.equal(linearView.pendingOAuth, undefined);
+    assert.deepEqual(linearView.allowedTools, ['list_messages']);
+
+    // DCR-unsupported OAuth server returns friendly 400 error.
+    const noDcrMcp = await startMockOAuthServer({ omitRegistrationEndpoint: true });
+    try {
+      const noDcrRes = await fetch(`${base}/v1/connectors/dropbox/connect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ endpoint: noDcrMcp.endpoint }),
+      });
+      assert.equal(noDcrRes.status, 400);
+      const noDcrJson = (await noDcrRes.json()) as { error: string };
+      assert.equal(
+        noDcrJson.error,
+        'This server does not support automatic OAuth sign-in. Use an API token instead.',
+      );
+    } finally {
+      await noDcrMcp.close();
+    }
+
+    // Unreachable endpoint returns friendly 502 error.
+    const closedServer = createServer();
+    closedServer.listen(0, '127.0.0.1');
+    await once(closedServer, 'listening');
+    const closedPort = (closedServer.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => closedServer.close(() => resolve()));
+
+    const unreachableRes = await fetch(`${base}/v1/connectors/figma/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: `http://127.0.0.1:${closedPort}/mcp` }),
+    });
+    assert.equal(unreachableRes.status, 502);
+    const unreachableJson = (await unreachableRes.json()) as { error: string };
+    assert.equal(
+      unreachableJson.error,
+      'Could not reach the connector server. Check the endpoint URL or try again.',
+    );
 
     // Error callback escapes HTML safely.
     const beginErrOAuth = await fetch(`${base}/v1/connectors/notion/connect`, {

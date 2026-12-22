@@ -24,9 +24,30 @@ const destinations:{id:BottomDestination;label?:string;icon:LucideIcon}[]=[
  {id:'Workstations',icon:Monitor},
  {id:'Settings',icon:Settings},
 ];
-export function ChatNavigation({open,onOpen,onClose,onSelect,onOpenPalette,activeAgentCount=0,showTrigger=true,readOnly=false,selected='Chat',framedTrigger=false,compactLabel}:{framedTrigger?:boolean;compactLabel?:string;selected?:BottomDestination;open:boolean;onOpen:()=>void;onClose:()=>void;onSelect:(destination:BottomDestination)=>void;onOpenPalette?:()=>void;activeAgentCount?:number;showTrigger?:boolean;readOnly?:boolean}){
- const chatTheme=useTheme(),menuTheme=useMenuTheme();
- const triggerStyles=useThemedValue(sTheme),s=useMemo(()=>sTheme(menuTheme),[menuTheme]);
+export function ChatNavigationTrigger({open,onOpen,activeAgentCount=0,readOnly=false,framedTrigger=false,compactLabel}:{open:boolean;onOpen:()=>void;activeAgentCount?:number;readOnly?:boolean;framedTrigger?:boolean;compactLabel?:string}){
+ const chatTheme=useTheme();
+ const triggerStyles=useThemedValue(sTheme);
+ const count=!readOnly&&Number.isSafeInteger(activeAgentCount)&&activeAgentCount>0?activeAgentCount:0;
+ const agentActivity=`${count} active ${count===1?'agent':'agents'}`;
+ return <TouchTarget accessibilityRole="button" accessibilityLabel="Menu" accessibilityHint="Open navigation" accessibilityValue={{text:agentActivity}} accessibilityState={{expanded:open}} onPress={onOpen} style={[compactLabel?triggerStyles.compactTrigger:triggerStyles.trigger,framedTrigger&&triggerStyles.framedTrigger]}>
+  <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={compactLabel?triggerStyles.compactGlyph:triggerStyles.glyph}>
+   <NavigationMenu size={compactLabel?20:24} color={chatTheme.colors.foreground}/>
+   {count>0&&<View testID="chat-menu-agent-badge" style={[triggerStyles.badge,compactLabel&&triggerStyles.compactBadge]}><Text typography="ui" style={triggerStyles.badgeText}>{count>99?'99+':count}</Text></View>}
+  </View>
+  {!!compactLabel&&<Text typography="ui" accessible={false} numberOfLines={1} style={triggerStyles.compactLabel}>{compactLabel}</Text>}
+ </TouchTarget>;
+}
+type ChatNavigationOverlayProps={selected?:BottomDestination;open:boolean;onClose:()=>void;onSelect:(destination:BottomDestination)=>void;onOpenPalette?:()=>void;activeAgentCount?:number;readOnly?:boolean};
+type ChatNavigationProps=ChatNavigationOverlayProps&{framedTrigger?:boolean;compactLabel?:string;onOpen:()=>void;showTrigger?:boolean;hostOverlay?:boolean};
+export function ChatNavigation({open,onOpen,onClose,onSelect,onOpenPalette,activeAgentCount=0,showTrigger=true,readOnly=false,selected='Chat',framedTrigger=false,compactLabel,hostOverlay=true}:ChatNavigationProps){
+ return <>
+  {showTrigger&&<ChatNavigationTrigger open={open} onOpen={onOpen} activeAgentCount={activeAgentCount} readOnly={readOnly} framedTrigger={framedTrigger} compactLabel={compactLabel}/>}
+  {hostOverlay&&<ChatNavigationOverlay selected={selected} open={open} onClose={onClose} onSelect={onSelect} onOpenPalette={onOpenPalette} activeAgentCount={activeAgentCount} readOnly={readOnly}/>}
+ </>;
+}
+export function ChatNavigationOverlay({open,onClose,onSelect,onOpenPalette,activeAgentCount=0,readOnly=false,selected='Chat'}:ChatNavigationOverlayProps){
+ const menuTheme=useMenuTheme();
+ const s=useMemo(()=>sTheme(menuTheme),[menuTheme]);
  // Session streaming recreates the caller callbacks. Keep the hosted subtree
  // stable without capturing stale navigation/scope callbacks.
  const handlers=useRef({onClose,onSelect,onOpenPalette});
@@ -57,7 +78,6 @@ export function ChatNavigation({open,onOpen,onClose,onSelect,onOpenPalette,activ
   },
  }),[]);
  const count=!readOnly&&Number.isSafeInteger(activeAgentCount)&&activeAgentCount>0?activeAgentCount:0;
- const agentActivity=`${count} active ${count===1?'agent':'agents'}`;
  const overlay=useMemo(()=>transition.mounted?<MenuTheme>  <View {...panResponder.panHandlers} pointerEvents={open?'auto':'none'} accessibilityElementsHidden={!open} importantForAccessibility={open?'auto':'no-hide-descendants'} style={s.overlay}>
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:'#00000055'},transition.backdrop]}/>
     <Pressable accessibilityRole="button" accessibilityLabel="Dismiss navigation menu" onPress={close} style={StyleSheet.absoluteFill}/>
@@ -69,16 +89,7 @@ export function ChatNavigation({open,onOpen,onClose,onSelect,onOpenPalette,activ
  const back=useCallback(()=>{if(open)close();},[open,close]);
  const hostOptions=useMemo(()=>({contentStyle:transition.content}),[transition.content]);
  const hosted=useOverlayHost(open,transition.mounted,overlay,back,hostOptions);
- return <>
-  {showTrigger&&<TouchTarget accessibilityRole="button" accessibilityLabel="Menu" accessibilityHint="Open navigation" accessibilityValue={{text:agentActivity}} accessibilityState={{expanded:open}} onPress={onOpen} style={[compactLabel?triggerStyles.compactTrigger:triggerStyles.trigger,framedTrigger&&triggerStyles.framedTrigger]}>
-   <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={compactLabel?triggerStyles.compactGlyph:triggerStyles.glyph}>
-    <NavigationMenu size={compactLabel?20:24} color={chatTheme.colors.foreground}/>
-    {count>0&&<View testID="chat-menu-agent-badge" style={[triggerStyles.badge,compactLabel&&triggerStyles.compactBadge]}><Text typography="ui" style={triggerStyles.badgeText}>{count>99?'99+':count}</Text></View>}
-   </View>
-   {!!compactLabel&&<Text typography="ui" accessible={false} numberOfLines={1} style={triggerStyles.compactLabel}>{compactLabel}</Text>}
-  </TouchTarget>}
-  {!hosted&&<Modal visible={transition.mounted} transparent animationType="none" onRequestClose={()=>{if(open)onClose();}}>{overlay}</Modal>}
- </>;
+ return !hosted?<Modal visible={transition.mounted} transparent animationType="none" onRequestClose={()=>{if(open)onClose();}}>{overlay}</Modal>:null;
 }
 /** The small static destination list should not reconcile SVG icons, gradients
  * and footer layout on every transcript/status update behind the drawer. */

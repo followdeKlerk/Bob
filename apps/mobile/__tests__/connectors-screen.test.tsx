@@ -295,3 +295,49 @@ test('opens From this device sheet and invokes phoneTools toggle, permissions, a
  await act(async()=>findButton(sheet,'Open Phone & location settings').props.onPress());
  expect(onOpenPhoneSettings).toHaveBeenCalledTimes(1);
 });
+
+test('OAuth failure mentioning dynamic client registration or API token auto-expands token fallback input',async()=>{
+ let current=sampleConnectors();
+ const request=jest.fn(async(path:string,method='GET',body?:any)=>{
+  if(path==='connectors'&&method==='GET')return {connectors:current};
+  if(path==='connectors/notion/connect'&&method==='POST'){
+   if(!body?.apiKey){
+    throw new Error('This server does not support dynamic client registration. Paste an API token instead.');
+   }
+   const updated:ConnectorView={...current.find(c=>c.id==='notion')!,connected:true,configured:true,enabled:true,credentialPresent:true,authType:'bearer'};
+   current=current.map(c=>c.id==='notion'?updated:c);
+   return {status:'connected',connector:updated,discoveredTools:[]};
+  }
+  return {};
+ });
+
+ const tree=await renderScreen({request});
+
+ await act(async()=>tree.root.findByProps({testID:'connector-row-notion'}).props.onPress());
+ // Token input is collapsed initially for OAuth connectors
+ expect(findInput(tree.root,'API token')).toBeUndefined();
+
+ // Attempting OAuth connect fails with DCR error -> auto-expands token fallback
+ await act(async()=>findButton(tree.root,'Connect Notion').props.onPress());
+ const sheet=tree.root.findByProps({testID:'connector-detail-sheet'});
+ expect(allText(sheet)).toContain('dynamic client registration');
+ const tokenInput=findInput(sheet,'API token');
+ expect(tokenInput).toBeDefined();
+
+ // User can immediately paste a token and connect
+ await act(async()=>tokenInput.props.onChangeText('ntn_secret_123'));
+ await act(async()=>findButton(sheet,'Connect Notion with token').props.onPress());
+ expect(request).toHaveBeenLastCalledWith('connectors/notion/connect','POST',{apiKey:'ntn_secret_123'});
+ expect(allText(tree.root.findByProps({testID:'connector-detail-sheet'}))).toContain('Connected');
+});
+
+test('api_key connector shows API token input directly as the primary flow without OAuth toggle',async()=>{
+ const request=jest.fn(async()=>({connectors:sampleConnectors()}));
+ const tree=await renderScreen({request});
+
+ await act(async()=>tree.root.findByProps({testID:'connector-row-github'}).props.onPress());
+ const sheet=tree.root.findByProps({testID:'connector-detail-sheet'});
+ expect(findInput(sheet,'Personal access token')).toBeDefined();
+ expect(findButton(sheet,'Use API token instead')).toBeUndefined();
+ expect(findButton(sheet,'Connect GitHub')).toBeDefined();
+});

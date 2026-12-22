@@ -683,8 +683,30 @@ export async function serve(
               redirectUrl,
             });
           } catch (err) {
+            const rawMessage = err instanceof Error ? err.message : "OAuth discovery failed";
+            const cause =
+              err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+            const causeCode =
+              cause && typeof cause === "object" && "code" in cause
+                ? String((cause as { code?: unknown }).code ?? "")
+                : "";
+            const causeMessage = cause instanceof Error ? cause.message : "";
+            const combined = `${rawMessage} ${causeCode} ${causeMessage}`;
+
+            if (/dynamic client registration/i.test(combined)) {
+              return send(res, 400, {
+                error:
+                  "This server does not support automatic OAuth sign-in. Use an API token instead.",
+              });
+            }
+            if (/\b(fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT)\b/i.test(combined)) {
+              return send(res, 502, {
+                error:
+                  "Could not reach the connector server. Check the endpoint URL or try again.",
+              });
+            }
             return send(res, 422, {
-              error: err instanceof Error ? err.message : "OAuth discovery failed",
+              error: rawMessage,
             });
           }
 
