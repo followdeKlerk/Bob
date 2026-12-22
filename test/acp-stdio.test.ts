@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync,readFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,utimesSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {once} from 'node:events';
+import {pathToFileURL} from 'node:url';
 import {AcpStdio} from '../src/acp-stdio.js';
+import {hasRecentAgySubagentActivity} from '../src/acp-session-driver.js';
 const temp=()=>mkdtempSync(join(process.env.TMPDIR!,'bob-acp-'));
 const running=(pid:number)=>{try{return !readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].startsWith('Z');}catch{return false;}};
 async function waitGone(pid:number){for(let i=0;i<150;i++){if(!running(pid))return;await new Promise(r=>setTimeout(r,20));}assert.fail('Owned fixture process survived: '+pid);}
@@ -105,4 +107,37 @@ test('idle timeout resets on live session/update activity and fires on silence',
   assert.deepEqual(await c.rpc('active',{},2000,undefined,{idleTimeoutMs:250}),{stopReason:'end_turn'});
   await assert.rejects(c.rpc('silent',{},2000,undefined,{idleTimeoutMs:80}),/idle timeout/);
  }finally{await c.close();}
+});
+
+test('idle timeout defers while isActive reports live background work and fails once inactive',{timeout:8000},async()=>{
+ const script=`require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.method==='ready'){console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{ok:true}}));return;}if(m.method==='subagent'){setTimeout(()=>console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{stopReason:'end_turn'}})),240);}});`;
+ const c=new AcpStdio(temp(),()=>{},()=>{},process.execPath,['-e',script]);
+ try{
+  assert.deepEqual(await c.rpc('ready',{},4000),{ok:true});
+  let checks=0;
+  assert.deepEqual(await c.rpc('subagent',{},2000,undefined,{idleTimeoutMs:80,isActive:()=>{checks++;return true;}}),{stopReason:'end_turn'});
+  assert.ok(checks>=2,'expected idle timer to check isActive and re-arm');
+  await assert.rejects(c.rpc('hung',{},2000,undefined,{idleTimeoutMs:80,isActive:()=>false}),/idle timeout/);
+ }finally{await c.close();}
+});
+
+test('hasRecentAgySubagentActivity detects live subagent transcripts and rejects stale ones',async()=>{
+ const root=temp();
+ const now=Date.now();
+ const parentDir=join(root,'parent-session','.system_generated','logs');
+ const subDir=join(root,'subagent-1','.system_generated','logs');
+ mkdirSync(parentDir,{recursive:true});
+ mkdirSync(subDir,{recursive:true});
+ const parentFile=join(parentDir,'transcript.jsonl');
+ const subFile=join(subDir,'transcript.jsonl');
+ writeFileSync(subFile,'{"step_index":1}\n');
+ writeFileSync(parentFile,JSON.stringify({logAbsoluteUri:pathToFileURL(subFile).href})+'\n');
+ const stale=new Date(now-600_000);
+ const fresh=new Date(now-15_000);
+ utimesSync(parentFile,stale,stale);
+ utimesSync(subFile,fresh,fresh);
+ assert.equal(await hasRecentAgySubagentActivity('parent-session',300_000,root,now),true);
+ utimesSync(subFile,stale,stale);
+ assert.equal(await hasRecentAgySubagentActivity('parent-session',300_000,root,now),false);
+ assert.equal(await hasRecentAgySubagentActivity('../escape',300_000,root,now),false);
 });

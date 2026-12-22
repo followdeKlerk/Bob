@@ -63,6 +63,12 @@ export class AcpActivityLog{
  }
  beginPrompt(){this.prompting=true;}
  finishPrompt(){this.promptDone=true;}
+ hasRunningTool():boolean{
+  for(const step of this.tools.values()){
+   if(step.status==='running'||step.status==='waiting')return true;
+  }
+  return false;
+ }
  stopPublishing(){this.suppressed=true;clearTimeout(this.timer);this.timer=undefined;}
  private addStep(kind:RuntimeActivityStep['kind'],text:string,status:RuntimeActivityStep['status']){
   if(this.activity.length>=MAX_ACTIVITY_STEPS){

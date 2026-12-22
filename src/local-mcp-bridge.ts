@@ -29,6 +29,7 @@ export type LocalMcpSession={
  dropped(sentAt:number,limit:number):boolean;
  waitForList(sentAt:number,limit:number,signal:AbortSignal):Promise<void>;
  renew():LocalMcpSession['servers'];
+ hasActiveCalls():boolean;
  suspend():void;
  rebind(extra:LocalMcpTools):void;
  close():void;
@@ -229,6 +230,9 @@ export function createLocalMcpBridge(options:BridgeOptions):LocalMcpBridge{
     revoke(current.token,current.route);
     current=register();
     return current.servers;
+   },
+   hasActiveCalls(){
+    return !closed&&!closing&&current.route.running.size>0;
    },
    suspend(){
     if(closed||closing)return;

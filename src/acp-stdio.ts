@@ -30,11 +30,11 @@ const supervisor=`
 // permission requests, configuration, or text at a byte boundary.
 const controlBytes=128*1024, progressBytes=8*1024*1024, maxBackpressureBytes=progressBytes+262144, stderrTailBytes=2048;
 class FrameLimit extends Error {}
-export type RpcOptions={idleTimeoutMs?:number};
+export type RpcOptions={idleTimeoutMs?:number;isActive?:()=>boolean|Promise<boolean>};
 /** Shared stdio transport for AGY and OMP. Not an OS sandbox, and not an AGY-only client. */
 export class AcpStdio {
  private process:ChildProcess;
- private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;idleTimer?:NodeJS.Timeout;idleTimeoutMs?:number;settled?:(result?:any)=>void}>();
+ private pending=new Map<number,{resolve:(v:any)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout;idleTimer?:NodeJS.Timeout;idleTimeoutMs?:number;isActive?:()=>boolean|Promise<boolean>;settled?:(result?:any)=>void}>();
  private timedOut=new Set<number>();
  private sequence=0;private failed?:Error;private closing?:Promise<void>;
  private stderrTail='';
@@ -137,9 +137,21 @@ export class AcpStdio {
   const p=this.pending.get(id);
   if(!p||p.idleTimer!==timer)return;
   setImmediate(()=>{
-   const current=this.pending.get(id);
-   if(!current||current.idleTimer!==timer)return;
-   this.timeoutRpc(id,'ACP RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.');
+   void (async()=>{
+    const current=this.pending.get(id);
+    if(!current||current.idleTimer!==timer)return;
+    if(current.isActive){
+     let active=false;
+     try{active=Boolean(await current.isActive());}catch{active=false;}
+     const latest=this.pending.get(id);
+     if(!latest||latest.idleTimer!==timer)return;
+     if(active&&latest.idleTimeoutMs){
+      this.armIdle(id,latest.idleTimeoutMs);
+      return;
+     }
+    }
+    this.timeoutRpc(id,'ACP RPC idle timeout; no activity received. Effects may be unknown. No automatic replay.');
+   })();
   });
  }
  private timeoutRpc(id:number,message:string){
@@ -177,7 +189,7 @@ export class AcpStdio {
   const id=++this.sequence;return new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>this.timeoutRpc(id,'ACP RPC timed out; effects may be unknown. No automatic replay.'),timeout);
    const idleTimeoutMs=options?.idleTimeoutMs&&options.idleTimeoutMs<timeout?options.idleTimeoutMs:undefined;
-   this.pending.set(id,{resolve,reject,timer,idleTimeoutMs,settled});
+   this.pending.set(id,{resolve,reject,timer,idleTimeoutMs,isActive:options?.isActive,settled});
    if(idleTimeoutMs)this.armIdle(id,idleTimeoutMs);
    try{this.send({jsonrpc:'2.0',id,method,params});}catch(e){const pending=this.pending.get(id);clearTimeout(timer);if(pending?.idleTimer)clearTimeout(pending.idleTimer);this.pending.delete(id);reject(e);}
   });

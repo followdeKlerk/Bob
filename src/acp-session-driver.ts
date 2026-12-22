@@ -1,7 +1,8 @@
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {mkdtemp,readFile,rm,stat} from 'node:fs/promises';
+import {homedir,tmpdir} from 'node:os';
+import {join,resolve,sep} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {AcpStdio,offeredOptions,verifyPromptResult,type AcpMessage} from './acp-stdio.js';
 import {AcpActivityLog} from './acp-activity-log.js';
 import {
@@ -32,6 +33,7 @@ export type AcpMailbox={
  waitForList(since:number,limit:number,signal:AbortSignal):Promise<void>;
  dropped(since:number,limit:number):boolean;
  renew():void;
+ hasActiveCalls?():boolean;
  suspend?():void;
  rebind?(extra:LocalMcpTools,drain?:()=>Promise<void>):void;
  close():void;
@@ -203,6 +205,48 @@ export async function probeAcpCatalog(input:{
   }
   await rm(probeDir,{recursive:true,force:true}).catch(()=>{});
  }
+}
+
+const SAFE_SESSION_ID=/^[A-Za-z0-9._-]+$/;
+const MAX_TRANSCRIPT_SCAN_BYTES=16*1024*1024;
+const SUBAGENT_TRANSCRIPT_URI=/file:\/\/\/[^\s"'\\]+\/\.system_generated\/logs\/transcript\.jsonl/g;
+
+/**
+ * AGY does not emit parent ACP `session/update` frames while waiting for native
+ * `invoke_subagent` helpers. Before firing the idle timeout, check whether the
+ * parent session transcript or any subagent transcript referenced in it was
+ * modified within the idle window.
+ */
+export async function hasRecentAgySubagentActivity(
+ sessionId:string,
+ windowMs:number,
+ brainRoot=join(homedir(),'.gemini','antigravity-cli','brain'),
+ now=Date.now(),
+):Promise<boolean>{
+ if(!SAFE_SESSION_ID.test(sessionId)||windowMs<=0)return false;
+ const root=resolve(brainRoot);
+ const cutoff=now-windowMs;
+ const parentPath=join(root,sessionId,'.system_generated','logs','transcript.jsonl');
+ let parentStat;
+ try{parentStat=await stat(parentPath);}catch{return false;}
+ if(parentStat.mtimeMs>=cutoff)return true;
+ if(parentStat.size<=0||parentStat.size>MAX_TRANSCRIPT_SCAN_BYTES)return false;
+ let raw:string;
+ try{raw=await readFile(parentPath,'utf8');}catch{return false;}
+ const subagentPaths=new Set<string>();
+ for(const match of raw.matchAll(SUBAGENT_TRANSCRIPT_URI)){
+  try{
+   const resolved=resolve(fileURLToPath(match[0]));
+   if(resolved!==parentPath&&resolved.startsWith(root+sep))subagentPaths.add(resolved);
+  }catch{}
+ }
+ for(const subPath of subagentPaths){
+  try{
+   const subStat=await stat(subPath);
+   if(subStat.mtimeMs>=cutoff)return true;
+  }catch{}
+ }
+ return false;
 }
 
 export async function driveAcpSession(input:{
@@ -399,7 +443,14 @@ export async function driveAcpSession(input:{
   guard();
   log.beginPrompt();
   input.bindPrompt(()=>log.prompting&&!log.promptDone&&input.promptActive());
-  const rawResult=await client.rpc('session/prompt',{sessionId,prompt:prepared.blocks},ACP_TURN_TIMEOUT_MS,()=>log.finishPrompt(),{idleTimeoutMs:ACP_IDLE_TURN_TIMEOUT_MS});
+  const rawResult=await client.rpc('session/prompt',{sessionId,prompt:prepared.blocks},ACP_TURN_TIMEOUT_MS,()=>log.finishPrompt(),{
+   idleTimeoutMs:ACP_IDLE_TURN_TIMEOUT_MS,
+   isActive:async()=>{
+    if(log.hasRunningTool()||mailbox?.hasActiveCalls?.())return true;
+    if(policy.id==='agy'&&sessionId)return hasRecentAgySubagentActivity(sessionId,ACP_IDLE_TURN_TIMEOUT_MS);
+    return false;
+   },
+  });
   guard();
   const result=verifyPromptResult(rawResult);
   const redactedOutput=result.stopReason==='cancelled'?'':log.redactedOutput();

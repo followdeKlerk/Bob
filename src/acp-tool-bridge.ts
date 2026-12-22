@@ -183,6 +183,7 @@ export function createAcpToolBridge(input:{
     waitForList:(since,limit,signal)=>current.waitForList(since,limit,signal),
     dropped:(since,limit)=>current.dropped(since,limit),
     renew(){current.renew();},
+    hasActiveCalls:()=>current.hasActiveCalls(),
     suspend(){current.suspend();},
     rebind(nextExtra,nextDrain){
      current.rebind(nextExtra);
