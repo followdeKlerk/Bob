@@ -67,6 +67,12 @@ import {presentMemoryStatuses} from './memory-presentation.js';
 import {McpConnection, validateMcpEndpoint, type McpConnectionConfig} from "./interactive.js";
 import {buildConnectorViews, findCatalogConnector} from "./connector-catalog.js";
 import {
+  cancelConnectorDeviceFlow,
+  clearAllConnectorDeviceFlows,
+  getPendingConnectorDeviceCodes,
+  startConnectorDeviceFlow,
+} from "./connector-device-flow.js";
+import {
   beginMcpOAuthRedirect,
   clearMcpCredentials,
   finishMcpOAuthRedirect,
@@ -166,6 +172,11 @@ export async function serve(
     voiceProvider?: VoiceProvider;
     readAgyUsage?:()=>Promise<AgyUsage>;
     readCodexLimits?:()=>Promise<CodexLimits>;
+    /** Injectable RFC 8628 endpoint overrides for offline device-flow tests. */
+    deviceFlowEndpoints?: Record<
+      string,
+      { deviceAuthorizationEndpoint: string; tokenEndpoint: string }
+    >;
   }
 ) {
   const host = options.host ?? "127.0.0.1";
@@ -220,9 +231,12 @@ export async function serve(
   };
   const getConnectorView = (serverId: string) => {
     const connections = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
-    return buildConnectorViews(state, connections, pendingConnectorServerIds()).find(
-      (c) => c.id === serverId
-    );
+    return buildConnectorViews(
+      state,
+      connections,
+      pendingConnectorServerIds(),
+      getPendingConnectorDeviceCodes()
+    ).find((c) => c.id === serverId);
   };
   const tryDiscoverConnectorTools = async (serverId: string, endpoint: string) => {
     let discoveredTools: ListedMcpTool[] | undefined;
@@ -593,10 +607,16 @@ export async function serve(
       if (path === "/v1/connectors" && req.method === "GET") {
         const connections = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
         return send(res, 200, {
-          connectors: buildConnectorViews(state, connections, pendingConnectorServerIds()),
+          connectors: buildConnectorViews(
+            state,
+            connections,
+            pendingConnectorServerIds(),
+            getPendingConnectorDeviceCodes()
+          ),
         });
       }
-      const connectorMatch = /^\/v1\/connectors\/([^/]+)\/(connect|disconnect|discover|tools)$/.exec(path);
+      const connectorMatch =
+        /^\/v1\/connectors\/([^/]+)\/(connect|disconnect|discover|tools|device-cancel)$/.exec(path);
       if (connectorMatch) {
         const connectorId = McpConnection.shape.id.parse(connectorMatch[1]);
         const connectorAction = connectorMatch[2];
@@ -608,6 +628,7 @@ export async function serve(
               allowedTools: z.array(z.string().min(1).max(200)).max(100).optional(),
               name: z.string().min(1).max(120).optional(),
               skipOAuth: z.boolean().optional(),
+              mode: z.enum(["oauth", "device_code", "api_key"]).optional(),
             })
             .strict()
             .parse(await optionalBody(req));
@@ -638,6 +659,7 @@ export async function serve(
             state.delete(mcpOAuthKey(connectorId));
             state.set(mcpBearerKey(connectorId), trimmedKey);
             purgePendingConnectorOAuthForServer(connectorId);
+            cancelConnectorDeviceFlow(connectorId);
             const { discoveredTools, discoveryError } = await tryDiscoverConnectorTools(
               connectorId,
               endpoint
@@ -650,8 +672,93 @@ export async function serve(
             });
           }
 
+          if (
+            input.mode === "device_code" ||
+            (!input.mode && catalogEntry?.authKind === "device_code" && input.skipOAuth !== true)
+          ) {
+            if (!catalogEntry?.deviceFlow) {
+              throw new HttpError(
+                400,
+                "Device code sign-in is not supported for this connector."
+              );
+            }
+            const clientId = process.env[catalogEntry.deviceFlow.clientIdEnv]?.trim();
+            if (!clientId) {
+              throw new HttpError(
+                400,
+                `Device code sign-in is not configured on this server (${catalogEntry.deviceFlow.clientIdEnv}). Use an API token instead.`
+              );
+            }
+            purgePendingConnectorOAuthForServer(connectorId);
+            const override = options.deviceFlowEndpoints?.[connectorId];
+            let deviceCode: Awaited<ReturnType<typeof startConnectorDeviceFlow>>;
+            try {
+              deviceCode = await startConnectorDeviceFlow({
+                serverId: connectorId,
+                endpoint,
+                deviceAuthorizationEndpoint:
+                  override?.deviceAuthorizationEndpoint ??
+                  catalogEntry.deviceFlow.deviceAuthorizationEndpoint,
+                tokenEndpoint:
+                  override?.tokenEndpoint ?? catalogEntry.deviceFlow.tokenEndpoint,
+                clientId,
+                scope: catalogEntry.deviceFlow.scope,
+                onAuthorized: async (accessToken) => {
+                  state.delete(mcpOAuthKey(connectorId));
+                  state.set(mcpBearerKey(connectorId), accessToken);
+                  const latestEntries =
+                    state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
+                  const current = latestEntries.find((c) => c.id === connectorId);
+                  const enabledConn: McpConnectionConfig = current
+                    ? { ...current, endpoint, enabled: true }
+                    : {
+                        id: connectorId,
+                        endpoint,
+                        allowedTools: input.allowedTools ?? [],
+                        enabled: true,
+                      };
+                  state.set("mcpConnections", [
+                    ...latestEntries.filter((c) => c.id !== connectorId),
+                    enabledConn,
+                  ]);
+                  await tryDiscoverConnectorTools(connectorId, endpoint);
+                },
+              });
+            } catch (err) {
+              const rawMessage =
+                err instanceof Error ? err.message : "Device authorization failed";
+              const cause =
+                err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+              const causeCode =
+                cause && typeof cause === "object" && "code" in cause
+                  ? String((cause as { code?: unknown }).code ?? "")
+                  : "";
+              const causeMessage = cause instanceof Error ? cause.message : "";
+              const combined = `${rawMessage} ${causeCode} ${causeMessage}`;
+              if (/\b(fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT)\b/i.test(combined)) {
+                return send(res, 502, {
+                  error:
+                    "Could not reach the device authorization server. Check the endpoint URL or try again.",
+                });
+              }
+              return send(res, 422, { error: rawMessage });
+            }
+            return send(res, 200, {
+              status: "device_code",
+              userCode: deviceCode.userCode,
+              verificationUri: deviceCode.verificationUri,
+              ...(deviceCode.verificationUriComplete
+                ? { verificationUriComplete: deviceCode.verificationUriComplete }
+                : {}),
+              expiresAt: deviceCode.expiresAt,
+              intervalSec: deviceCode.intervalSec,
+              connector: getConnectorView(connectorId),
+            });
+          }
+
           if (catalogEntry?.authKind === "none" || input.skipOAuth === true) {
             purgePendingConnectorOAuthForServer(connectorId);
+            cancelConnectorDeviceFlow(connectorId);
             const { discoveredTools, discoveryError } = await tryDiscoverConnectorTools(
               connectorId,
               endpoint
@@ -743,6 +850,7 @@ export async function serve(
             .parse(await optionalBody(req));
           clearMcpCredentials(state, connectorId);
           purgePendingConnectorOAuthForServer(connectorId);
+          cancelConnectorDeviceFlow(connectorId);
           const entries = state.get<McpConnectionConfig[]>("mcpConnections") ?? [];
           const isCatalog = Boolean(findCatalogConnector(connectorId));
           if (input.remove === true || !isCatalog) {
@@ -780,6 +888,14 @@ export async function serve(
               err instanceof Error ? err.message : "Tool discovery failed"
             );
           }
+        }
+
+        if (connectorAction === "device-cancel" && req.method === "POST") {
+          const cancelled = cancelConnectorDeviceFlow(connectorId);
+          return send(res, 200, {
+            cancelled,
+            connector: getConnectorView(connectorId) ?? null,
+          });
         }
 
         if (connectorAction === "tools" && req.method === "PUT") {
@@ -1667,6 +1783,7 @@ export async function serve(
     server,
     runtime,
     async close() {
+      clearAllConnectorDeviceFlows();
       usageTrackers.close();
       voiceAudio.close();
       await sessionActivity.close();

@@ -9,7 +9,13 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { CONNECTOR_CATALOG, buildConnectorViews } from '../src/connector-catalog.js';
+import {
+  CONNECTOR_CATALOG,
+  buildConnectorViews,
+  type ConnectorCategory,
+  type PendingDeviceCodeInfo,
+} from '../src/connector-catalog.js';
+import { clearAllConnectorDeviceFlows } from '../src/connector-device-flow.js';
 import { McpConnection, validateMcpEndpoint, type McpConnectionConfig } from '../src/interactive.js';
 import { mcpBearerKey, mcpOAuthKey, type McpCredentialStore } from '../src/mcp-oauth.js';
 import { openRuntime } from '../src/runtime.js';
@@ -257,15 +263,25 @@ async function startMockOAuthServer(opts: { omitRegistrationEndpoint?: boolean }
 }
 
 test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog and custom MCPs', () => {
-  assert.equal(CONNECTOR_CATALOG.length, 18);
+  assert.equal(CONNECTOR_CATALOG.length, 43);
   const featuredIds = CONNECTOR_CATALOG.filter((c) => c.featured).map((c) => c.id);
-  assert.deepEqual(featuredIds, ['notion', 'github', 'linear', 'dropbox']);
+  assert.deepEqual(featuredIds, ['notion', 'linear', 'dropbox', 'canva']);
+
+  const categories = new Set<ConnectorCategory>(CONNECTOR_CATALOG.map((c) => c.category));
+  assert.deepEqual(
+    [...categories].sort(),
+    ['automation', 'coding', 'design', 'productivity'],
+  );
 
   const githubCatalog = CONNECTOR_CATALOG.find((c) => c.id === 'github')!;
-  assert.equal(githubCatalog.authKind, 'api_key');
+  assert.equal(githubCatalog.authKind, 'device_code');
   assert.equal(githubCatalog.endpoint, 'https://api.githubcopilot.com/mcp/');
+  assert.equal(githubCatalog.deviceFlow?.clientIdEnv, 'BOB_GITHUB_CLIENT_ID');
 
+  const seenIds = new Set<string>();
   for (const entry of CONNECTOR_CATALOG) {
+    assert.ok(!seenIds.has(entry.id), `duplicate catalog id: ${entry.id}`);
+    seenIds.add(entry.id);
     assert.doesNotThrow(() => McpConnection.shape.id.parse(entry.id));
     const parsed = validateMcpEndpoint(entry.endpoint);
     assert.equal(parsed.protocol, 'https:');
@@ -293,62 +309,92 @@ test('CONNECTOR_CATALOG entries are valid and buildConnectorViews merges catalog
     { id: 'open-custom', endpoint: 'https://mcp.example.com/open', allowedTools: ['hello'], enabled: true },
   ];
 
-  const views = buildConnectorViews(store, connections, new Set(['linear']));
+  const prevClientId = process.env.BOB_GITHUB_CLIENT_ID;
+  delete process.env.BOB_GITHUB_CLIENT_ID;
+  try {
+    const viewsWithoutEnv = buildConnectorViews(store, connections, new Set(['linear']));
+    const ghWithoutEnv = viewsWithoutEnv.find((v) => v.id === 'github')!;
+    assert.equal(ghWithoutEnv.deviceCodeSupported, true);
+    assert.equal(ghWithoutEnv.deviceCodeReady, false);
 
-  // Catalog items appear first, custom items appended at the end.
-  assert.equal(views.length, CONNECTOR_CATALOG.length + 2);
-  assert.equal(views[views.length - 2].id, 'my-custom');
-  assert.equal(views[views.length - 1].id, 'open-custom');
+    process.env.BOB_GITHUB_CLIENT_ID = 'test-gh-client-id';
+    const pendingDeviceCodes = new Map<string, PendingDeviceCodeInfo>([
+      [
+        'github',
+        {
+          userCode: 'WXYZ-9876',
+          verificationUri: 'https://github.com/login/device',
+          expiresAt: Date.now() + 60_000,
+          intervalSec: 5,
+        },
+      ],
+    ]);
 
-  const github = views.find((v) => v.id === 'github')!;
-  assert.equal(github.source, 'catalog');
-  assert.equal(github.authKind, 'api_key');
-  assert.equal(github.configured, true);
-  assert.equal(github.enabled, true);
-  assert.equal(github.credentialPresent, true);
-  assert.equal(github.authType, 'bearer');
-  assert.equal(github.connected, true);
-  assert.deepEqual(github.allowedTools, ['list_repos']);
+    const views = buildConnectorViews(store, connections, new Set(['linear']), pendingDeviceCodes);
 
-  const notion = views.find((v) => v.id === 'notion')!;
-  assert.equal(notion.configured, true);
-  assert.equal(notion.enabled, false);
-  assert.equal(notion.credentialPresent, true);
-  assert.equal(notion.authType, 'oauth');
-  assert.equal(notion.connected, false);
+    // Catalog items appear first, custom items appended at the end.
+    assert.equal(views.length, CONNECTOR_CATALOG.length + 2);
+    assert.equal(views[views.length - 2].id, 'my-custom');
+    assert.equal(views[views.length - 1].id, 'open-custom');
 
-  const context7 = views.find((v) => v.id === 'context7')!;
-  assert.equal(context7.authKind, 'none');
-  assert.equal(context7.authType, 'none');
-  assert.equal(context7.credentialPresent, false);
-  assert.equal(context7.connected, true);
+    const github = views.find((v) => v.id === 'github')!;
+    assert.equal(github.source, 'catalog');
+    assert.equal(github.authKind, 'device_code');
+    assert.equal(github.deviceCodeSupported, true);
+    assert.equal(github.deviceCodeReady, true);
+    assert.equal(github.pendingDeviceCode?.userCode, 'WXYZ-9876');
+    assert.equal(github.configured, true);
+    assert.equal(github.enabled, true);
+    assert.equal(github.credentialPresent, true);
+    assert.equal(github.authType, 'bearer');
+    assert.equal(github.connected, true);
+    assert.deepEqual(github.allowedTools, ['list_repos']);
 
-  const linear = views.find((v) => v.id === 'linear')!;
-  assert.equal(linear.configured, true);
-  assert.equal(linear.enabled, true);
-  assert.equal(linear.credentialPresent, false);
-  assert.equal(linear.connected, false);
-  assert.equal(linear.pendingOAuth, true);
+    const notion = views.find((v) => v.id === 'notion')!;
+    assert.equal(notion.configured, true);
+    assert.equal(notion.enabled, false);
+    assert.equal(notion.credentialPresent, true);
+    assert.equal(notion.authType, 'oauth');
+    assert.equal(notion.connected, false);
+    assert.equal(notion.deviceCodeSupported, false);
+    assert.equal(notion.deviceCodeReady, false);
 
-  const figma = views.find((v) => v.id === 'figma')!;
-  assert.equal(figma.configured, false);
-  assert.equal(figma.enabled, false);
-  assert.equal(figma.connected, false);
-  assert.equal(figma.authType, 'none');
+    const context7 = views.find((v) => v.id === 'context7')!;
+    assert.equal(context7.authKind, 'none');
+    assert.equal(context7.authType, 'none');
+    assert.equal(context7.credentialPresent, false);
+    assert.equal(context7.connected, true);
 
-  const custom = views.find((v) => v.id === 'my-custom')!;
-  assert.equal(custom.source, 'custom');
-  assert.equal(custom.category, 'other');
-  assert.equal(custom.iconKey, 'custom');
-  assert.equal(custom.accentColor, '#6B7280');
-  assert.equal(custom.tagline, 'https://mcp.example.com/custom');
-  assert.equal(custom.authType, 'bearer');
-  assert.equal(custom.connected, true);
+    const linear = views.find((v) => v.id === 'linear')!;
+    assert.equal(linear.configured, true);
+    assert.equal(linear.enabled, true);
+    assert.equal(linear.credentialPresent, false);
+    assert.equal(linear.connected, false);
+    assert.equal(linear.pendingOAuth, true);
 
-  const openCustom = views.find((v) => v.id === 'open-custom')!;
-  assert.equal(openCustom.source, 'custom');
-  assert.equal(openCustom.authKind, 'none');
-  assert.equal(openCustom.connected, true);
+    const figma = views.find((v) => v.id === 'figma')!;
+    assert.equal(figma.configured, false);
+    assert.equal(figma.enabled, false);
+    assert.equal(figma.connected, false);
+    assert.equal(figma.authType, 'none');
+
+    const custom = views.find((v) => v.id === 'my-custom')!;
+    assert.equal(custom.source, 'custom');
+    assert.equal(custom.category, 'other');
+    assert.equal(custom.iconKey, 'custom');
+    assert.equal(custom.accentColor, '#6B7280');
+    assert.equal(custom.tagline, 'https://mcp.example.com/custom');
+    assert.equal(custom.authType, 'bearer');
+    assert.equal(custom.connected, true);
+
+    const openCustom = views.find((v) => v.id === 'open-custom')!;
+    assert.equal(openCustom.source, 'custom');
+    assert.equal(openCustom.authKind, 'none');
+    assert.equal(openCustom.connected, true);
+  } finally {
+    if (prevClientId === undefined) delete process.env.BOB_GITHUB_CLIENT_ID;
+    else process.env.BOB_GITHUB_CLIENT_ID = prevClientId;
+  }
 });
 
 test('connector HTTP endpoints manage API-key, open, tools, discovery, disconnect, and OAuth callbacks', { timeout: 25000 }, async () => {
@@ -578,6 +624,211 @@ test('connector HTTP endpoints manage API-key, open, tools, discovery, disconnec
     await openMcp.close();
     await bearerMcp.close();
     await app.close();
+    state.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('RFC 8628 Device Code flow transitions connector from pendingDeviceCode to connected and supports cancel', { timeout: 25000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bob-connectors-device-'));
+  const state = new State(dir);
+  const runtime = await openRuntime(state);
+  const bearerMcp = await startSimpleMcpServer({
+    expectedBearer: 'gho_device_flow_token_999',
+    tools: ['list_repos', 'get_pull_request'],
+  });
+
+  let tokenPollCount = 0;
+  let alwaysPending = false;
+  const mockDeviceServer = createServer(async (req, res) => {
+    const addr = mockDeviceServer.address() as AddressInfo;
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${addr.port}`);
+    if (url.pathname === '/device/code' && req.method === 'POST') {
+      const params = new URLSearchParams(await readBodyText(req));
+      assert.equal(params.get('client_id'), 'test-device-client-id');
+      assert.equal(params.get('scope'), 'read:user repo');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          device_code: 'dev-code-abc123',
+          user_code: 'ABCD-1234',
+          verification_uri: 'https://github.com/login/device',
+          verification_uri_complete: 'https://github.com/login/device?user_code=ABCD-1234',
+          expires_in: 600,
+          interval: 0.05,
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === '/token' && req.method === 'POST') {
+      const params = new URLSearchParams(await readBodyText(req));
+      assert.equal(params.get('grant_type'), 'urn:ietf:params:oauth:grant-type:device_code');
+      assert.equal(params.get('device_code'), 'dev-code-abc123');
+      assert.equal(params.get('client_id'), 'test-device-client-id');
+      tokenPollCount += 1;
+      if (alwaysPending || tokenPollCount === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'authorization_pending' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          access_token: 'gho_device_flow_token_999',
+          token_type: 'bearer',
+          scope: 'read:user repo',
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  mockDeviceServer.listen(0, '127.0.0.1');
+  await once(mockDeviceServer, 'listening');
+  const mockDeviceBase = `http://127.0.0.1:${(mockDeviceServer.address() as AddressInfo).port}`;
+
+  const app = await serve(state, {
+    port: 0,
+    runtime,
+    deviceFlowEndpoints: {
+      github: {
+        deviceAuthorizationEndpoint: `${mockDeviceBase}/device/code`,
+        tokenEndpoint: `${mockDeviceBase}/token`,
+      },
+    },
+  });
+
+  const port = (app.server.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
+  const device = state.pair(state.invite().token, 'Phone');
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${device.credential}`,
+    'x-bob-backend': state.id,
+  };
+
+  const prevClientId = process.env.BOB_GITHUB_CLIENT_ID;
+  delete process.env.BOB_GITHUB_CLIENT_ID;
+
+  try {
+    // Missing BOB_GITHUB_CLIENT_ID returns 400 with helpful guidance.
+    const unconfiguredRes = await fetch(`${base}/v1/connectors/github/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: bearerMcp.endpoint }),
+    });
+    assert.equal(unconfiguredRes.status, 400);
+    const unconfiguredJson = (await unconfiguredRes.json()) as { error: string };
+    assert.equal(
+      unconfiguredJson.error,
+      'Device code sign-in is not configured on this server (BOB_GITHUB_CLIENT_ID). Use an API token instead.',
+    );
+
+    // Configure client ID and start device flow.
+    process.env.BOB_GITHUB_CLIENT_ID = 'test-device-client-id';
+
+    const startRes = await fetch(`${base}/v1/connectors/github/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: bearerMcp.endpoint, mode: 'device_code' }),
+    });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as {
+      status: string;
+      userCode: string;
+      verificationUri: string;
+      verificationUriComplete?: string;
+      expiresAt: number;
+      intervalSec: number;
+      connector: {
+        id: string;
+        connected: boolean;
+        deviceCodeReady?: boolean;
+        pendingDeviceCode?: PendingDeviceCodeInfo;
+      };
+    };
+    assert.equal(startJson.status, 'device_code');
+    assert.equal(startJson.userCode, 'ABCD-1234');
+    assert.equal(startJson.verificationUri, 'https://github.com/login/device');
+    assert.equal(
+      startJson.verificationUriComplete,
+      'https://github.com/login/device?user_code=ABCD-1234',
+    );
+    assert.equal(startJson.connector.connected, false);
+    assert.equal(startJson.connector.deviceCodeReady, true);
+    assert.equal(startJson.connector.pendingDeviceCode?.userCode, 'ABCD-1234');
+
+    // Poll GET /v1/connectors until background poller completes authorization.
+    let finalGithub:
+      | {
+          id: string;
+          connected: boolean;
+          authType: string;
+          allowedTools: string[];
+          pendingDeviceCode?: PendingDeviceCodeInfo;
+        }
+      | undefined;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const listRes = await fetch(`${base}/v1/connectors`, { headers });
+      assert.equal(listRes.status, 200);
+      const listJson = (await listRes.json()) as {
+        connectors: Array<{
+          id: string;
+          connected: boolean;
+          authType: string;
+          allowedTools: string[];
+          pendingDeviceCode?: PendingDeviceCodeInfo;
+        }>;
+      };
+      const gh = listJson.connectors.find((c) => c.id === 'github');
+      if (gh?.connected && gh.allowedTools.length > 0) {
+        finalGithub = gh;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+
+    assert.ok(finalGithub, 'expected github connector to transition to connected');
+    assert.equal(finalGithub.connected, true);
+    assert.equal(finalGithub.authType, 'bearer');
+    assert.equal(finalGithub.pendingDeviceCode, undefined);
+    assert.deepEqual(finalGithub.allowedTools, ['list_repos', 'get_pull_request']);
+    assert.equal(state.get(mcpBearerKey('github')), 'gho_device_flow_token_999');
+    assert.ok(tokenPollCount >= 2, `expected at least 2 token polls, got ${tokenPollCount}`);
+
+    // Verify POST /v1/connectors/github/device-cancel cancels an in-flight device flow.
+    alwaysPending = true;
+    const startCancelRes = await fetch(`${base}/v1/connectors/github/connect`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ endpoint: bearerMcp.endpoint, mode: 'device_code' }),
+    });
+    assert.equal(startCancelRes.status, 200);
+
+    const cancelRes = await fetch(`${base}/v1/connectors/github/device-cancel`, {
+      method: 'POST',
+      headers,
+    });
+    assert.equal(cancelRes.status, 200);
+    const cancelJson = (await cancelRes.json()) as {
+      cancelled: boolean;
+      connector: { pendingDeviceCode?: PendingDeviceCodeInfo } | null;
+    };
+    assert.equal(cancelJson.cancelled, true);
+    assert.equal(cancelJson.connector?.pendingDeviceCode, undefined);
+  } finally {
+    clearAllConnectorDeviceFlows();
+    if (prevClientId === undefined) delete process.env.BOB_GITHUB_CLIENT_ID;
+    else process.env.BOB_GITHUB_CLIENT_ID = prevClientId;
+    await app.close();
+    mockDeviceServer.closeAllConnections();
+    await new Promise<void>((resolve) => mockDeviceServer.close(() => resolve()));
+    await bearerMcp.close();
     state.close();
     rmSync(dir, { recursive: true, force: true });
   }

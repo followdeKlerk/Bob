@@ -4,58 +4,36 @@ import {
  AppState,
  Linking,
  Modal,
+ NativeModules,
  Pressable,
  ScrollView,
  StyleSheet,
  View,
 } from 'react-native';
 import {
- Activity,
  Bell,
- BookOpen,
- Bug,
  Calendar,
  Check,
- CheckSquare,
  ChevronDown,
  ChevronRight,
- Cloud,
- Code,
- CreditCard,
- Database,
- FileText,
- Folder,
- GitBranch,
- Globe,
- HardDrive,
- Inbox,
- Layers,
- Layout,
- ListTodo,
- Mail,
  MapPin,
  Menu,
  MessageSquare,
- Music,
- Palette,
  Phone,
  Plug,
  Plus,
  RefreshCw,
  Search,
- Share2,
  ShieldCheck,
  SlidersHorizontal,
- Sparkles,
- Triangle,
  Users,
  X,
- Zap,
  type LucideIcon,
 } from 'lucide-react-native';
 import {MenuTheme,withMenuTheme} from '../menu-theme';
 import {menuRadii,themed,useTheme,useThemedValue} from '../theme';
 import {Text,TextInput} from './app-text';
+import {ConnectorBrandBadge} from './connector-brand-icon';
 import {EmptyState} from './empty-state';
 import {MotionSurface} from './motion-surface';
 import {RoundAction,SectionAction,SectionActions,SectionBody,SectionHeading,SectionViewport} from './section-ui';
@@ -63,8 +41,15 @@ import {TouchTarget} from './touch-target';
 import {phoneToolsReadiness} from '../connection-diagnostics';
 import type {PhoneToolsState} from '../phone-tools';
 
-export type ConnectorCategory='productivity'|'coding'|'design'|'social'|'other';
-export type ConnectorAuthKind='oauth'|'api_key'|'none';
+export type ConnectorCategory='productivity'|'coding'|'design'|'automation'|'social'|'other';
+export type ConnectorAuthKind='oauth'|'device_code'|'api_key'|'none';
+export type PendingDeviceCode={
+ userCode:string;
+ verificationUri:string;
+ verificationUriComplete?:string;
+ expiresAt:number;
+ intervalSec:number;
+};
 export type ConnectorView={
  id:string;
  name:string;
@@ -86,6 +71,9 @@ export type ConnectorView={
  authType:'oauth'|'bearer'|'none';
  allowedTools:string[];
  pendingOAuth?:boolean;
+ deviceCodeSupported?:boolean;
+ deviceCodeReady?:boolean;
+ pendingDeviceCode?:PendingDeviceCode;
 };
 
 export type DiscoveredTool={name:string;description?:string};
@@ -134,81 +122,12 @@ const CATEGORY_ORDER:readonly {id:ConnectorCategory;title:string}[]=[
  {id:'productivity',title:'Productivity'},
  {id:'coding',title:'Coding'},
  {id:'design',title:'Design'},
+ {id:'automation',title:'Automation & Payments'},
  {id:'social',title:'Social'},
  {id:'other',title:'Other'},
 ];
 
 const COLLAPSED_CATEGORY_LIMIT=5;
-
-const ICON_MAP:Record<string,LucideIcon>={
- notion:FileText,
- book:BookOpen,
- 'file-text':FileText,
- obsidian:BookOpen,
- notes:BookOpen,
- context7:BookOpen,
- github:GitBranch,
- 'git-branch':GitBranch,
- code:Code,
- linear:CheckSquare,
- jira:CheckSquare,
- trello:CheckSquare,
- 'check-square':CheckSquare,
- todoist:ListTodo,
- atlassian:Layers,
- gmail:Mail,
- mail:Mail,
- calendar:Calendar,
- gcal:Calendar,
- drive:HardDrive,
- gdrive:HardDrive,
- dropbox:HardDrive,
- folder:Folder,
- slack:MessageSquare,
- discord:MessageSquare,
- 'message-square':MessageSquare,
- intercom:Inbox,
- figma:Palette,
- palette:Palette,
- design:Palette,
- canva:Sparkles,
- webflow:Layout,
- sentry:Bug,
- bug:Bug,
- supabase:Database,
- postgres:Database,
- database:Database,
- neon:Zap,
- posthog:Activity,
- cloudflare:Cloud,
- vercel:Triangle,
- globe:Globe,
- stripe:CreditCard,
- paypal:CreditCard,
- 'credit-card':CreditCard,
- twitter:Share2,
- x:Share2,
- social:Share2,
- spotify:Music,
- music:Music,
-};
-
-function connectorIcon(iconKey:string):LucideIcon{
- const normalized=iconKey.trim().toLowerCase();
- return ICON_MAP[normalized]??Plug;
-}
-
-function tintedBackground(accentColor:string,fallback:string):string{
- const hex=accentColor.trim();
- if(/^#[0-9a-fA-F]{6}$/.test(hex))return `${hex}22`;
- return fallback;
-}
-
-function accentInk(accentColor:string,fallback:string):string{
- const hex=accentColor.trim();
- if(/^#[0-9a-fA-F]{6}$/.test(hex))return hex;
- return fallback;
-}
 
 function authTypeLabel(authType:ConnectorView['authType']):string{
  if(authType==='oauth')return 'OAuth';
@@ -226,27 +145,26 @@ function matchesSearch(query:string,...fields:(string|undefined)[]):boolean{
  return fields.some(field=>field?.toLowerCase().includes(q));
 }
 
+function extractPendingDeviceCode(res:any):PendingDeviceCode|null{
+ const src=res?.pendingDeviceCode??res?.deviceCode??res?.connector?.pendingDeviceCode??(typeof res?.userCode==='string'?res:null);
+ if(!src||typeof src.userCode!=='string'||typeof src.verificationUri!=='string')return null;
+ return {
+  userCode:src.userCode,
+  verificationUri:src.verificationUri,
+  ...(typeof src.verificationUriComplete==='string'?{verificationUriComplete:src.verificationUriComplete}:{}),
+  expiresAt:typeof src.expiresAt==='number'?src.expiresAt:Date.now()+900_000,
+  intervalSec:typeof src.intervalSec==='number'&&src.intervalSec>0?src.intervalSec:5,
+ };
+}
+
 function BrandBadge({connector,size=34,radius=10}:{connector:ConnectorView;size?:number;radius?:number}){
- const {colors}=useTheme();
- const Icon=connectorIcon(connector.iconKey);
- const bg=tintedBackground(connector.accentColor,colors.iconSurface);
- const fg=accentInk(connector.accentColor,colors.foreground);
  return (
-  <View
-   accessible={false}
-   importantForAccessibility="no-hide-descendants"
-   style={{
-    width:size,
-    height:size,
-    borderRadius:radius,
-    backgroundColor:bg,
-    alignItems:'center',
-    justifyContent:'center',
-    flexShrink:0,
-   }}
-  >
-   <Icon size={Math.round(size*0.52)} color={fg}/>
-  </View>
+  <ConnectorBrandBadge
+   iconKey={connector.iconKey}
+   accentColor={connector.accentColor}
+   size={size}
+   radius={radius}
+  />
  );
 }
 
@@ -278,6 +196,7 @@ function ConnectorsScreenContent({
  const [endpointDraft,setEndpointDraft]=useState('');
  const [showTokenFallback,setShowTokenFallback]=useState(false);
  const [authorizingId,setAuthorizingId]=useState<string|null>(null);
+ const [localDeviceCodes,setLocalDeviceCodes]=useState<Record<string,PendingDeviceCode>>({});
  const [sheetBusy,setSheetBusy]=useState(false);
  const [sheetError,setSheetError]=useState('');
  const [sheetNotice,setSheetNotice]=useState('');
@@ -318,6 +237,20 @@ function ConnectorsScreenContent({
      const found=list.find(c=>c.id===prev);
      return found?.connected?null:prev;
     });
+    setLocalDeviceCodes(prev=>{
+     const keys=Object.keys(prev);
+     if(keys.length===0)return prev;
+     let changed=false;
+     const next={...prev};
+     for(const id of keys){
+      const found=list.find(c=>c.id===id);
+      if(!found||found.connected){
+       delete next[id];
+       changed=true;
+      }
+     }
+     return changed?next:prev;
+    });
    }
   }catch(err){
    if(mounted.current&&!silent)setError(errorMessage(err));
@@ -346,6 +279,30 @@ function ConnectorsScreenContent({
   [connectors,selectedId],
  );
 
+ const activePendingDeviceCode=useMemo(
+  ()=>selectedConnector&&!selectedConnector.connected
+   ?(selectedConnector.pendingDeviceCode??localDeviceCodes[selectedConnector.id]??null)
+   :null,
+  [selectedConnector,localDeviceCodes],
+ );
+
+ // Poll automatically while a device-code authorization is pending in the open sheet
+ useEffect(()=>{
+  if(!visible||!selectedConnector||selectedConnector.connected||!activePendingDeviceCode)return;
+  const intervalMs=Math.max(3,activePendingDeviceCode.intervalSec||5)*1000;
+  const timer=setInterval(()=>{
+   void loadConnectors(true);
+  },intervalMs);
+  return()=>{clearInterval(timer);};
+ },[
+  visible,
+  selectedConnector?.id,
+  selectedConnector?.connected,
+  activePendingDeviceCode?.userCode,
+  activePendingDeviceCode?.intervalSec,
+  loadConnectors,
+ ]);
+
  const openConnectorDetail=useCallback((connector:ConnectorView)=>{
   setSelectedId(connector.id);
   setApiKeyDraft('');
@@ -369,7 +326,7 @@ function ConnectorsScreenContent({
   });
  },[]);
 
- const handleConnect=useCallback(async(connector:ConnectorView,options?:{useToken?:boolean})=>{
+ const handleConnect=useCallback(async(connector:ConnectorView,options?:{useToken?:boolean;mode?:'device_code'})=>{
   if(sheetBusy||readOnly)return;
   setSheetBusy(true);
   setSheetError('');
@@ -378,7 +335,16 @@ function ConnectorsScreenContent({
    const body:Record<string,unknown>={};
    const trimmedEndpoint=endpointDraft.trim();
    if(trimmedEndpoint&&trimmedEndpoint!==connector.endpoint)body.endpoint=trimmedEndpoint;
-   if(connector.authKind==='api_key'||options?.useToken){
+   const wantsDeviceCode=options?.mode==='device_code';
+   const needsToken=
+    !wantsDeviceCode&&(
+     connector.authKind==='api_key'||
+     options?.useToken||
+     (connector.authKind==='device_code'&&!connector.deviceCodeReady)
+    );
+   if(wantsDeviceCode){
+    body.mode='device_code';
+   }else if(needsToken){
     const key=apiKeyDraft.trim();
     if(!key){
      setSheetError(`Enter ${connector.keyLabel||'an API key'} to connect.`);
@@ -393,12 +359,24 @@ function ConnectorsScreenContent({
    if(Array.isArray(res?.discoveredTools)){
     setDiscoveredTools(prev=>({...prev,[connector.id]:res.discoveredTools as DiscoveredTool[]}));
    }
-   if(res?.status==='authorize'&&typeof res.authorizationUrl==='string'){
+   const deviceCode=extractPendingDeviceCode(res);
+   if(res?.status==='device_code'||deviceCode){
+    if(deviceCode){
+     setLocalDeviceCodes(prev=>({...prev,[connector.id]:deviceCode}));
+    }
+    setSheetNotice('Enter this code in your browser to finish sign-in.');
+   }else if(res?.status==='authorize'&&typeof res.authorizationUrl==='string'){
     setAuthorizingId(connector.id);
     setSheetNotice('Finish sign-in in your browser, then return to Bob.');
     await Linking.openURL(res.authorizationUrl);
    }else{
     setAuthorizingId(prev=>prev===connector.id?null:prev);
+    setLocalDeviceCodes(prev=>{
+     if(!prev[connector.id])return prev;
+     const next={...prev};
+     delete next[connector.id];
+     return next;
+    });
     setApiKeyDraft('');
     setShowTokenFallback(false);
     if(res?.discoveryError){
@@ -411,7 +389,7 @@ function ConnectorsScreenContent({
    if(mounted.current){
     const msg=errorMessage(err);
     setSheetError(msg);
-    if(connector.authKind==='oauth'&&!options?.useToken&&/api token|dynamic client registration/i.test(msg)){
+    if((connector.authKind==='oauth'||connector.authKind==='device_code')&&!options?.useToken&&/api token|dynamic client registration/i.test(msg)){
      setShowTokenFallback(true);
     }
    }
@@ -419,6 +397,48 @@ function ConnectorsScreenContent({
    if(mounted.current)setSheetBusy(false);
   }
  },[sheetBusy,readOnly,endpointDraft,apiKeyDraft,mergeConnector]);
+
+ const handleCopyAndOpenDeviceCode=useCallback(async(pending:PendingDeviceCode)=>{
+  setSheetError('');
+  try{
+   await NativeModules.BobPlatform?.copyText?.(pending.userCode);
+  }catch{
+   // Best-effort clipboard copy; still open the verification URL.
+  }
+  try{
+   await Linking.openURL(pending.verificationUriComplete??pending.verificationUri);
+   if(mounted.current)setSheetNotice('Code copied. Finish sign-in in your browser.');
+  }catch(err){
+   if(mounted.current)setSheetError(errorMessage(err));
+  }
+ },[]);
+
+ const handleCancelDeviceCode=useCallback(async(connector:ConnectorView)=>{
+  if(sheetBusy||readOnly)return;
+  setSheetBusy(true);
+  setSheetError('');
+  setSheetNotice('');
+  try{
+   const res=await apiRef.current(`connectors/${connector.id}/device-cancel`,'POST');
+   if(!mounted.current)return;
+   setLocalDeviceCodes(prev=>{
+    if(!prev[connector.id])return prev;
+    const next={...prev};
+    delete next[connector.id];
+    return next;
+   });
+   if(res?.connector){
+    mergeConnector(res.connector as ConnectorView);
+   }else{
+    setConnectors(prev=>prev.map(item=>item.id===connector.id?{...item,pendingDeviceCode:undefined}:item));
+   }
+   setSheetNotice('Sign-in cancelled.');
+  }catch(err){
+   if(mounted.current)setSheetError(errorMessage(err));
+  }finally{
+   if(mounted.current)setSheetBusy(false);
+  }
+ },[sheetBusy,readOnly,mergeConnector]);
 
  const handleDisconnect=useCallback(async(connector:ConnectorView)=>{
   if(sheetBusy||readOnly)return;
@@ -436,10 +456,16 @@ function ConnectorsScreenContent({
     mergeConnector(res.connector as ConnectorView);
     setSheetNotice('Disconnected.');
    }else{
-    setConnectors(prev=>prev.map(item=>item.id===connector.id?{...item,connected:false,configured:false,enabled:false,credentialPresent:false,pendingOAuth:false}:item));
+    setConnectors(prev=>prev.map(item=>item.id===connector.id?{...item,connected:false,configured:false,enabled:false,credentialPresent:false,pendingOAuth:false,pendingDeviceCode:undefined}:item));
     setSheetNotice('Disconnected.');
    }
    setAuthorizingId(prev=>prev===connector.id?null:prev);
+   setLocalDeviceCodes(prev=>{
+    if(!prev[connector.id])return prev;
+    const next={...prev};
+    delete next[connector.id];
+    return next;
+   });
   }catch(err){
    if(mounted.current)setSheetError(errorMessage(err));
   }finally{
@@ -931,7 +957,7 @@ function ConnectorsScreenContent({
        style={StyleSheet.absoluteFill}
       />
       {selectedConnector&&(()=>{
-       const isAuthorizing=authorizingId===selectedConnector.id||!!selectedConnector.pendingOAuth;
+       const isAuthorizing=authorizingId===selectedConnector.id||!!selectedConnector.pendingOAuth||!!activePendingDeviceCode;
        const statusLabel=selectedConnector.connected
         ?'Connected'
         :isAuthorizing
@@ -1029,6 +1055,107 @@ function ConnectorsScreenContent({
                </View>
               )}
              </>
+            )}
+
+            {selectedConnector.authKind==='device_code'&&(
+             activePendingDeviceCode?(
+              <View testID="device-code-card" style={s.deviceCodeCard}>
+               <Text typography="ui" style={s.fieldLabel}>Sign-in code</Text>
+               <Text typography="mono" testID="device-code-value" style={s.deviceCodeValue}>
+                {activePendingDeviceCode.userCode}
+               </Text>
+               <SectionAction
+                label="Copy code & open browser"
+                text="Copy code & open browser"
+                primary
+                busy={sheetBusy}
+                disabled={readOnly}
+                onPress={()=>void handleCopyAndOpenDeviceCode(activePendingDeviceCode)}
+               />
+               <View style={s.deviceCodeStatusRow}>
+                <ActivityIndicator size="small" color={colors.accent}/>
+                <Text typography="ui" style={s.caption}>Waiting for approval…</Text>
+               </View>
+               <SectionAction
+                label="Cancel sign-in"
+                text="Cancel"
+                disabled={sheetBusy||readOnly}
+                onPress={()=>void handleCancelDeviceCode(selectedConnector)}
+               />
+              </View>
+             ):selectedConnector.deviceCodeReady?(
+              <>
+               <SectionAction
+                label="Sign in with a code"
+                text="Sign in with a code"
+                primary
+                busy={sheetBusy}
+                disabled={readOnly}
+                onPress={()=>void handleConnect(selectedConnector,{mode:'device_code'})}
+               />
+               <TouchTarget
+                accessibilityRole="button"
+                accessibilityLabel="Use API token instead"
+                accessibilityState={{expanded:showTokenFallback}}
+                onPress={()=>setShowTokenFallback(prev=>!prev)}
+                style={s.disclosureRow}
+               >
+                <Text typography="ui" style={s.disclosureText}>Use API token instead</Text>
+                {showTokenFallback?<ChevronDown size={16} color={colors.muted}/>:<ChevronRight size={16} color={colors.muted}/>}
+               </TouchTarget>
+               {showTokenFallback&&(
+                <View style={s.fieldGroup}>
+                 <Text typography="ui" style={s.fieldLabel}>{selectedConnector.keyLabel||'API token'}</Text>
+                 <TextInput
+                  typography="ui"
+                  accessibilityLabel={selectedConnector.keyLabel||'API token'}
+                  placeholder={selectedConnector.keyHint||'Paste token'}
+                  placeholderTextColor={colors.muted}
+                  value={apiKeyDraft}
+                  onChangeText={setApiKeyDraft}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={s.input}
+                 />
+                 <SectionAction
+                  label={`Connect ${selectedConnector.name} with token`}
+                  text="Connect with token"
+                  busy={sheetBusy}
+                  disabled={readOnly}
+                  onPress={()=>void handleConnect(selectedConnector,{useToken:true})}
+                 />
+                </View>
+               )}
+              </>
+             ):(
+              <View style={s.fieldGroup}>
+               <Text typography="ui" style={s.fieldLabel}>{selectedConnector.keyLabel||'API token'}</Text>
+               <TextInput
+                typography="ui"
+                accessibilityLabel={selectedConnector.keyLabel||'API token'}
+                placeholder={selectedConnector.keyHint||'Paste token'}
+                placeholderTextColor={colors.muted}
+                value={apiKeyDraft}
+                onChangeText={setApiKeyDraft}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={s.input}
+               />
+               <SectionAction
+                label={`Connect ${selectedConnector.name}`}
+                text="Connect"
+                primary
+                busy={sheetBusy}
+                disabled={readOnly}
+                onPress={()=>void handleConnect(selectedConnector,{useToken:true})}
+               />
+               <Text typography="ui" style={s.caption}>
+                Set BOB_GITHUB_CLIENT_ID on the Bob server to enable one-tap sign-in with a code.
+               </Text>
+              </View>
+             )
             )}
 
             {selectedConnector.authKind==='api_key'&&(
@@ -1587,6 +1714,30 @@ const stylesTheme=themed(({colors,menuChrome,shadows})=>StyleSheet.create({
   paddingVertical:6,
  },
  disclosureText:{fontSize:14,lineHeight:20,fontWeight:'500',color:colors.muted},
+ deviceCodeCard:{
+  borderRadius:menuRadii.card,
+  backgroundColor:colors.surface,
+  borderWidth:StyleSheet.hairlineWidth,
+  borderColor:colors.subtle,
+  padding:16,
+  gap:12,
+ },
+ deviceCodeValue:{
+  fontSize:28,
+  lineHeight:34,
+  fontWeight:'700',
+  letterSpacing:3,
+  textAlign:'center',
+  color:colors.foreground,
+  paddingVertical:8,
+ },
+ deviceCodeStatusRow:{
+  flexDirection:'row',
+  alignItems:'center',
+  justifyContent:'center',
+  gap:8,
+  paddingVertical:2,
+ },
  metaCard:{
   borderRadius:menuRadii.card,
   backgroundColor:colors.surface,

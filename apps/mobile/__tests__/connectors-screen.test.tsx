@@ -1,11 +1,19 @@
 jest.mock('lucide-react-native',()=>new Proxy({},{get:(_,name)=>name==='__esModule'?true:()=>null}));
+jest.mock('react-native-svg',()=>{
+ const React=require('react');
+ const comp=(name:string)=>(props:any)=>React.createElement(name,props,props.children);
+ return new Proxy({__esModule:true,default:comp('Svg')},{
+  get:(target,name:string)=>name in target?(target as any)[name]:comp(String(name)),
+ });
+});
 jest.mock('react-native-safe-area-context',()=>({SafeAreaView:require('react-native').View,useSafeAreaInsets:()=>({top:0,bottom:0,left:0,right:0})}));
 jest.mock('../components/ui/button',()=>({Button:require('react-native').Pressable}));
 jest.mock('../components/ui/text',()=>({Text:require('react-native').Text,TextClassContext:require('react').createContext(undefined)}));
 
 import React from 'react';
 import Renderer,{act} from 'react-test-renderer';
-import {AppState,Linking,Text as NativeText} from 'react-native';
+import {AppState,Linking,NativeModules,Text as NativeText} from 'react-native';
+import {CONNECTOR_BRAND_PATHS,resolveConnectorBadgeColors} from '../components/connector-brand-icon';
 import {ConnectorsScreen,type ConnectorView,type ConnectorsScreenProps} from '../components/connectors-screen';
 import type {PhoneToolsState} from '../phone-tools';
 
@@ -340,4 +348,188 @@ test('api_key connector shows API token input directly as the primary flow witho
  expect(findInput(sheet,'Personal access token')).toBeDefined();
  expect(findButton(sheet,'Use API token instead')).toBeUndefined();
  expect(findButton(sheet,'Connect GitHub')).toBeDefined();
+});
+
+test('renders real SVG brand icons for catalog items and Automation & Payments category',async()=>{
+ const connectors:ConnectorView[]=[
+  ...sampleConnectors(),
+  {
+   id:'stripe',
+   name:'Stripe',
+   tagline:'Inspect payments, subscriptions, and customers.',
+   category:'automation',
+   featured:false,
+   endpoint:'https://mcp.stripe.com',
+   authKind:'api_key',
+   keyLabel:'Stripe API key',
+   keyHint:'sk_live_...',
+   accentColor:'#635BFF',
+   iconKey:'stripe',
+   source:'catalog',
+   connected:false,
+   configured:false,
+   enabled:false,
+   credentialPresent:false,
+   authType:'bearer',
+   allowedTools:[],
+  },
+ ];
+ const request=jest.fn(async()=>({connectors}));
+ const tree=await renderScreen({request});
+
+ // Automation & Payments category renders Stripe
+ const automation=tree.root.findByProps({testID:'connectors-category-automation'});
+ expect(allText(automation)).toContain('Automation & Payments');
+ expect(allText(automation)).toContain('Stripe');
+
+ // Real Simple Icons SVG paths render for notion, github, stripe
+ for(const slug of ['notion','github','stripe'] as const){
+  const svgs=tree.root.findAllByProps({testID:`connector-brand-svg-${slug}`});
+  expect(svgs.length).toBeGreaterThan(0);
+  const pathNode=svgs[0].findByType('Path' as any);
+  expect(pathNode.props.d).toBe(CONNECTOR_BRAND_PATHS[slug]);
+  expect(pathNode.props.d.length).toBeGreaterThan(10);
+ }
+
+ // Dark theme contrast guard flips very dark brand colors to light foreground on iconSurface
+ const darkTheme={background:'#0F1115',foreground:'#F3F4F6',iconSurface:'#1C1F26'};
+ expect(resolveConnectorBadgeColors('#24292F',darkTheme)).toEqual({
+  backgroundColor:'#1C1F26',
+  iconColor:'#F3F4F6',
+ });
+ expect(resolveConnectorBadgeColors('#635BFF',darkTheme)).toEqual({
+  backgroundColor:'#635BFF22',
+  iconColor:'#635BFF',
+ });
+});
+
+test('device_code flow starts sign-in with code, copies & opens browser, and flips to Connected on poll',async()=>{
+ jest.useFakeTimers();
+ try{
+  const copyText=jest.fn(async()=>{});
+  NativeModules.BobPlatform={...NativeModules.BobPlatform,copyText};
+  const openUrl=jest.spyOn(Linking,'openURL').mockResolvedValue(true as any);
+
+  let githubState:ConnectorView={
+   id:'github',
+   name:'GitHub',
+   tagline:'Inspect repos, pull requests, and issues.',
+   category:'coding',
+   featured:true,
+   endpoint:'https://api.githubcopilot.com/mcp',
+   authKind:'device_code',
+   deviceCodeSupported:true,
+   deviceCodeReady:true,
+   keyLabel:'Personal access token',
+   keyHint:'ghp_...',
+   accentColor:'#24292F',
+   iconKey:'github',
+   source:'catalog',
+   connected:false,
+   configured:false,
+   enabled:false,
+   credentialPresent:false,
+   authType:'oauth',
+   allowedTools:[],
+  };
+
+  let pollCount=0;
+  const request=jest.fn(async(path:string,method='GET',body?:any)=>{
+   if(path==='connectors'&&method==='GET'){
+    pollCount+=1;
+    // After device code starts (pollCount >= 2), next poll returns connected: true
+    if(githubState.pendingDeviceCode&&pollCount>=2){
+     githubState={
+      ...githubState,
+      connected:true,
+      configured:true,
+      enabled:true,
+      credentialPresent:true,
+      pendingDeviceCode:undefined,
+     };
+    }
+    return {connectors:[githubState]};
+   }
+   if(path==='connectors/github/connect'&&method==='POST'){
+    expect(body).toEqual({mode:'device_code'});
+    const pending={
+     userCode:'WDJB-MJHT',
+     verificationUri:'https://github.com/login/device',
+     expiresAt:Date.now()+900_000,
+     intervalSec:5,
+    };
+    githubState={...githubState,pendingDeviceCode:pending};
+    return {status:'device_code',pendingDeviceCode:pending,connector:githubState};
+   }
+   return {};
+  });
+
+  const tree=await renderScreen({request});
+
+  // Open GitHub detail sheet
+  await act(async()=>tree.root.findByProps({testID:'connector-row-github'}).props.onPress());
+  expect(findButton(tree.root,'Sign in with a code')).toBeDefined();
+  expect(findButton(tree.root,'Use API token instead')).toBeDefined();
+
+  // Tap Sign in with a code
+  await act(async()=>findButton(tree.root,'Sign in with a code').props.onPress());
+  expect(request).toHaveBeenCalledWith('connectors/github/connect','POST',{mode:'device_code'});
+
+  const codeCard=tree.root.findByProps({testID:'device-code-card'});
+  expect(allText(codeCard)).toContain('WDJB-MJHT');
+  expect(allText(codeCard)).toContain('Waiting for approval');
+
+  // Tap Copy code & open browser
+  await act(async()=>findButton(codeCard,'Copy code & open browser').props.onPress());
+  expect(copyText).toHaveBeenCalledWith('WDJB-MJHT');
+  expect(openUrl).toHaveBeenCalledWith('https://github.com/login/device');
+
+  // Advance timer so the interval poll runs and flips the sheet to Connected
+  await act(async()=>{
+   jest.advanceTimersByTime(5000);
+   await Promise.resolve();
+  });
+
+  const sheet=tree.root.findByProps({testID:'connector-detail-sheet'});
+  expect(allText(sheet)).toContain('Connected');
+  expect(tree.root.findAllByProps({testID:'device-code-card'})).toHaveLength(0);
+ }finally{
+  jest.useRealTimers();
+ }
+});
+
+test('device_code connector with deviceCodeReady=false shows API token input directly with BOB_GITHUB_CLIENT_ID caption',async()=>{
+ const connectors:ConnectorView[]=[
+  {
+   id:'github',
+   name:'GitHub',
+   tagline:'Inspect repos, pull requests, and issues.',
+   category:'coding',
+   featured:true,
+   endpoint:'https://api.githubcopilot.com/mcp',
+   authKind:'device_code',
+   deviceCodeSupported:true,
+   deviceCodeReady:false,
+   keyLabel:'Personal access token',
+   keyHint:'ghp_...',
+   accentColor:'#24292F',
+   iconKey:'github',
+   source:'catalog',
+   connected:false,
+   configured:false,
+   enabled:false,
+   credentialPresent:false,
+   authType:'bearer',
+   allowedTools:[],
+  },
+ ];
+ const request=jest.fn(async()=>({connectors}));
+ const tree=await renderScreen({request});
+
+ await act(async()=>tree.root.findByProps({testID:'connector-row-github'}).props.onPress());
+ const sheet=tree.root.findByProps({testID:'connector-detail-sheet'});
+ expect(findInput(sheet,'Personal access token')).toBeDefined();
+ expect(findButton(sheet,'Sign in with a code')).toBeUndefined();
+ expect(findButton(sheet,'Connect GitHub')).toBeDefined();
+ expect(allText(sheet)).toContain('BOB_GITHUB_CLIENT_ID');
 });
